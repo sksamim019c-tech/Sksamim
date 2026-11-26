@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Segoe UI Variable", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid #67e8f9;
+  outline-offset: 3px;
+}
+
+[data-ui-motion="reduced"] *, [data-ui-motion="reduced"] *::before, [data-ui-motion="reduced"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
+}
+
+/* Custom smooth transition classes */
+.theme-transition {
+  transition: background-color 1.2s cubic-bezier(0.4, 0, 0.2, 1), 
+              background-image 1.2s cubic-bezier(0.4, 0, 0.2, 1),
+              box-shadow 0.8s ease;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+
+
+/* DARK MYRAA — premium cyberpunk glass system */
+:root {
+  color-scheme: dark;
+  --dm-purple: #a855f7;
+  --dm-blue: #38bdf8;
+  --dm-green: #a3e635;
+}
+html, body, #root { min-height: 100%; background: #03030a; }
+#myraa-holographic-desktop {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(91, 33, 182, .18), transparent 38%),
+    radial-gradient(ellipse at 85% 18%, rgba(14, 165, 233, .12), transparent 32%),
+    linear-gradient(145deg, #03030a 0%, #080713 48%, #02050b 100%) !important;
+}
+#myraa-holographic-desktop::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  opacity: .17;
+  background-image: linear-gradient(rgba(56,189,248,.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(168,85,247,.12) 1px, transparent 1px);
+  background-size: 42px 42px;
+  mask-image: linear-gradient(to bottom, transparent, black 18%, black 80%, transparent);
+}
+#myraa-holographic-desktop header {
+  border-color: rgba(168,85,247,.25) !important;
+  background: linear-gradient(120deg, rgba(12,10,27,.88), rgba(5,12,24,.82)) !important;
+  box-shadow: 0 12px 44px rgba(0,0,0,.35), 0 0 26px rgba(124,58,237,.09), inset 0 1px rgba(255,255,255,.06);
+  backdrop-filter: blur(22px);
+}
+.dark-myraa-core { width: min(64vw, 440px); aspect-ratio: 1; top: 50%; left: 50%; transform: translate(-50%,-50%); display:grid; place-items:center; opacity:.8; }
+.dark-myraa-core__sphere {
+  width: 37%; aspect-ratio:1; border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  background: radial-gradient(circle at 34% 28%, rgba(216,180,254,.32), rgba(76,29,149,.16) 35%, rgba(3,7,18,.94) 72%);
+  border:1px solid rgba(192,132,252,.75); box-shadow: 0 0 24px rgba(168,85,247,.42), inset 0 0 30px rgba(56,189,248,.16), 0 0 100px rgba(56,189,248,.14);
+  animation: dm-core-pulse 5s ease-in-out infinite;
+}
+.dark-myraa-core__sphere span { font:700 clamp(12px,2vw,21px)/1 "Space Grotesk",sans-serif; letter-spacing:.24em; color:#f5eaff; text-shadow:0 0 16px #a855f7; }
+.dark-myraa-core__sphere i { margin-top:8px; font:500 8px/1 ui-monospace,monospace; letter-spacing:.36em; color:#67e8f9; font-style:normal; }
+.dark-myraa-core__orbit { position:absolute; width:76%; height:29%; border:1px solid rgba(56,189,248,.34); border-radius:50%; transform:rotate(-28deg); box-shadow:0 0 18px rgba(56,189,248,.12); }
+.dark-myraa-core__orbit--two { width:88%; height:44%; transform:rotate(48deg); border-color:rgba(168,85,247,.38); }
+.dark-myraa-core__scanline { position:absolute; width:100%; height:1px; background:linear-gradient(90deg,transparent,rgba(163,230,53,.7),rgba(56,189,248,.6),transparent); filter:blur(1px); animation:dm-scan 6s linear infinite; }
+@keyframes dm-core-pulse { 0%,100% { transform:scale(.96); filter:brightness(.9); } 50% { transform:scale(1.04); filter:brightness(1.22); } }
+@keyframes dm-scan { 0% { transform:translateY(-130px); opacity:0; } 20%,80% { opacity:.8; } 100% { transform:translateY(130px); opacity:0; } }
+.dark-myraa-community { padding: 0 10px; }
+.dark-myraa-section-heading { display:flex; align-items:center; gap:9px; margin:0 0 8px 2px; font:10px ui-monospace,monospace; letter-spacing:.2em; color:#94a3b8; }
+.dark-myraa-section-heading b { color:#e9d5ff; font-weight:700; }
+.dark-myraa-section-heading i { height:1px; flex:1; background:linear-gradient(90deg,rgba(168,85,247,.55),transparent); }
+.dark-myraa-developers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.dark-myraa-profile { display:flex; align-items:center; gap:12px; min-width:0; padding:11px 13px; border:1px solid rgba(168,85,247,.28); border-radius:16px; background:linear-gradient(125deg,rgba(30,18,54,.72),rgba(7,14,28,.78)); box-shadow:inset 0 1px rgba(255,255,255,.06),0 8px 24px rgba(0,0,0,.22); backdrop-filter:blur(18px); }
+.dark-myraa-profile--blue { border-color:rgba(56,189,248,.3); background:linear-gradient(125deg,rgba(8,35,54,.75),rgba(7,14,28,.8)); }
+.dark-myraa-avatar { position:relative; flex:0 0 38px; width:38px; height:38px; display:grid; place-items:center; border-radius:12px; color:#f5eaff; font:800 20px "Space Grotesk",sans-serif; background:linear-gradient(145deg,#7e22ce,#1e1b4b); box-shadow:0 0 18px rgba(168,85,247,.3); }
+.dark-myraa-profile--blue .dark-myraa-avatar { background:linear-gradient(145deg,#0284c7,#172554); box-shadow:0 0 18px rgba(56,189,248,.28); }
+.dark-myraa-avatar span { position:absolute; right:-3px; bottom:-3px; font-size:9px; color:#a3e635; text-shadow:0 0 8px #a3e635; }
+.dark-myraa-profile-copy { display:flex; flex-direction:column; gap:3px; min-width:0; }
+.dark-myraa-profile-copy small { color:#94a3b8; font:8px ui-monospace,monospace; letter-spacing:.12em; }
+.dark-myraa-profile-copy strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#f8fafc; font:700 12px "Space Grotesk",sans-serif; letter-spacing:.07em; }
+.dark-myraa-profile-copy a, .dark-myraa-groups a { width:fit-content; color:#c4b5fd; font:700 8px ui-monospace,monospace; letter-spacing:.08em; text-decoration:none; }
+.dark-myraa-profile--blue .dark-myraa-profile-copy a { color:#7dd3fc; }
+.dark-myraa-profile-copy a:hover, .dark-myraa-groups a:hover { color:#bef264; }
+.dark-myraa-groups { display:flex; justify-content:center; gap:10px; margin-top:8px; }
+.dark-myraa-groups a { padding:8px 12px; border:1px solid rgba(163,230,53,.24); border-radius:10px; background:rgba(10,24,22,.6); color:#bef264; }
+@media (max-width: 640px) {
+  #myraa-holographic-desktop { padding:12px !important; }
+  .dark-myraa-core { width:min(82vw,360px); top:43%; }
+  .dark-myraa-community { padding:0 2px; margin-bottom:4px; }
+  .dark-myraa-developers { gap:7px; }
+  .dark-myraa-profile { padding:9px 8px; gap:8px; border-radius:13px; }
+  .dark-myraa-avatar { width:32px; height:32px; flex-basis:32px; font-size:17px; }
+  .dark-myraa-profile-copy small { font-size:7px; letter-spacing:.04em; }
+  .dark-myraa-profile-copy strong { font-size:10px; letter-spacing:.02em; }
+  .dark-myraa-profile-copy a { font-size:7px; letter-spacing:0; }
+  .dark-myraa-groups { gap:7px; }
+  .dark-myraa-groups a { padding:7px 9px; font-size:7px; }
+}
+@media (max-height: 760px) {
+  .dark-myraa-community { transform:scale(.92); transform-origin:bottom center; margin-top:-5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dark-myraa-core__sphere, .dark-myraa-core__scanline { animation:none !important; }
+}
