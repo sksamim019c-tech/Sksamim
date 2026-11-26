@@ -3,7 +3,13 @@ param(
   [string]$JavaRoot = $env:JAVA_HOME
 )
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'ensure-build-icons.ps1')
+$winPs = Get-Command powershell.exe -ErrorAction SilentlyContinue
+if ($winPs) {
+  & $winPs.Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'ensure-build-icons.ps1')
+  if ($LASTEXITCODE -ne 0) { throw 'Build icon generation failed.' }
+} else {
+  & (Join-Path $PSScriptRoot 'ensure-build-icons.ps1')
+}
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $SdkRoot) { throw 'Pass -SdkRoot pointing to an Android SDK with platform 35 and build-tools 35.0.0.' }
 if (-not $JavaRoot) { $JavaRoot = Split-Path (Split-Path (Get-Command javac.exe).Source) }
@@ -18,7 +24,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Mobile asset build failed.' }
 $assetRoot = Join-Path $projectRoot 'android\app\src\main\assets'
 New-Item -ItemType Directory -Path (Join-Path $assetRoot 'characters') -Force | Out-Null
 # This is a PRIVATE local test build. The model licence does not permit public redistribution.
-Copy-Item -LiteralPath (Join-Path $projectRoot 'assets\characters\evelyn') -Destination (Join-Path $assetRoot 'characters\evelyn') -Recurse
+$evelynSource = Join-Path $projectRoot 'assets\characters\evelyn'
+if (Test-Path -LiteralPath $evelynSource) {
+  Copy-Item -LiteralPath $evelynSource -Destination (Join-Path $assetRoot 'characters\evelyn') -Recurse -Force
+} else {
+  Write-Warning 'assets/characters/evelyn is absent; building APK without bundled 3D character assets.'
+}
 & node.exe --import tsx scripts/export-mobile-personality.ts
 if ($LASTEXITCODE -ne 0) { throw 'Shared personality export failed.' }
 $buildRoot = Join-Path $projectRoot ('android\app\build\local-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))

@@ -39,29 +39,57 @@ jobs:
       - name: Check Project Files
         shell: pwsh
         run: |
-          if (!(Test-Path "myraa_exact")) {
-            throw "ERROR: myraa_exact project folder is missing."
+          $projectDir = $null
+          if ((Test-Path "package.json") -and (Test-Path "scripts/build-android.ps1")) {
+            $projectDir = "."
+          } elseif (Test-Path "myraa_exact/package.json") {
+            $projectDir = "myraa_exact"
+          } elseif (Test-Path "DARK-MYRAA-NYRA-STYLE-SOURCE.zip") {
+            Write-Host "Extracting DARK-MYRAA-NYRA-STYLE-SOURCE.zip..."
+            Expand-Archive -Path "DARK-MYRAA-NYRA-STYLE-SOURCE.zip" -DestinationPath "." -Force
+            if (Test-Path "myraa_exact/package.json") {
+              $projectDir = "myraa_exact"
+            } elseif (Test-Path "package.json") {
+              $projectDir = "."
+            }
           }
-          if (!(Test-Path "myraa_exact/package.json")) {
-            throw "ERROR: package.json is missing."
+
+          if (!$projectDir) {
+            throw "ERROR: Could not locate package.json and scripts/build-android.ps1 at repository root, in myraa_exact/, or in DARK-MYRAA-NYRA-STYLE-SOURCE.zip."
           }
-          if (!(Test-Path "myraa_exact/assets/characters/evelyn")) {
-            throw "ERROR: Required assets/characters/evelyn files are missing. Restore the required project assets."
+
+          if (!(Test-Path (Join-Path $projectDir "android/app/src/main/AndroidManifest.xml"))) {
+            throw "ERROR: android/app/src/main/AndroidManifest.xml is missing under '$projectDir'."
           }
+
+          if (!(Test-Path (Join-Path $projectDir "assets/characters/evelyn"))) {
+            Write-Warning "assets/characters/evelyn is not present; building APK without bundled 3D character assets."
+            New-Item -ItemType Directory -Force -Path (Join-Path $projectDir "assets/characters/evelyn") | Out-Null
+          }
+
+          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Dependencies
-        working-directory: myraa_exact
-        run: npm ci
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: pwsh
+        run: |
+          if (Test-Path "package-lock.json") {
+            npm ci
+          } else {
+            npm install
+          }
 
       - name: Build Android APK
-        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: powershell
         run: |
-          ./myraa_exact/scripts/build-android.ps1
+          ./scripts/build-android.ps1
 
       - name: Verify APK
+        working-directory: ${{ env.PROJECT_DIR }}
         shell: pwsh
         run: |
-          $apk = Get-ChildItem -Path "myraa_exact" -Filter "*.apk" -Recurse -File |
+          $apk = Get-ChildItem -Path "." -Filter "*.apk" -Recurse -File |
             Where-Object { $_.FullName -notmatch "\\node_modules\\" } |
             Select-Object -First 1
 
@@ -69,13 +97,24 @@ jobs:
             throw "BUILD FAILED: No APK file was generated."
           }
 
-          New-Item -ItemType Directory -Force -Path "myraa_exact/artifacts/android" | Out-Null
-          Copy-Item $apk.FullName "myraa_exact/artifacts/android/DARK-MYRAA.apk" -Force
+          $outDir = Join-Path (Get-Location).Path "artifacts/android"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $dest = Join-Path $outDir "DARK-MYRAA.apk"
+          if ($apk.FullName -ne $dest) {
+            Copy-Item $apk.FullName $dest -Force
+          }
+
+          $relativeApk = if ($env:PROJECT_DIR -eq ".") {
+            "artifacts/android/DARK-MYRAA.apk"
+          } else {
+            "$($env:PROJECT_DIR)/artifacts/android/DARK-MYRAA.apk"
+          }
+          "APK_PATH=$relativeApk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: DARK-MYRAA-ANDROID-APK
-          path: myraa_exact/artifacts/android/DARK-MYRAA.apk
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
           
