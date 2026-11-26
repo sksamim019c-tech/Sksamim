@@ -35,6 +35,17 @@ export interface BackgroundStatus {
   micPermissionGranted: boolean;
 }
 
+export interface PermissionStatus {
+  microphone: boolean;
+  contacts: boolean;
+  notifications: boolean;
+  notificationAccess: boolean;
+  overlay: boolean;
+  batteryUnrestricted: boolean;
+  runtimeAllGranted: boolean;
+  allSystemGranted: boolean;
+}
+
 export interface NativeState {
   model: string;
   liveModel: string;
@@ -96,6 +107,8 @@ export interface MobileBridge {
   openBatteryOptimizationSettings?(): void;
   minimizeToBackground?(): void;
   getBackgroundStatus?(): string;
+  getPermissionStatus?(): string;
+  requestFullPermissions?(): void;
 }
 
 export interface MobileExtendedSettings {

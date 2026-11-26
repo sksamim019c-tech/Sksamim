@@ -50,6 +50,7 @@ import {
   type MobileBridge,
   type MobileExtendedSettings,
   type NativeState,
+  type PermissionStatus,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
 
@@ -110,6 +111,17 @@ function loadBackgroundStatus(bridge?: MobileBridge): BackgroundStatus | null {
       Boolean((window as unknown as Record<string, unknown>).SpeechRecognition || (window as unknown as Record<string, unknown>).webkitSpeechRecognition),
     micPermissionGranted: false,
   };
+}
+
+function loadPermissionStatus(bridge: MobileBridge | undefined): PermissionStatus | null {
+  if (bridge?.getPermissionStatus) {
+    try {
+      return JSON.parse(bridge.getPermissionStatus());
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function detectBrowserTtsLang(text: string, preferred: string): string {
@@ -255,6 +267,7 @@ export default function MobileApp() {
   const [voiceInputActive, setVoiceInputActive] = useState(false);
   const [autoReplyState, setAutoReplyState] = useState<WhatsAppAutoReplyState>(() => loadAutoReplyState(bridge));
   const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus | null>(() => loadBackgroundStatus(bridge));
+  const [permissionStatus, setPermissionStatus] = useState<PermissionStatus | null>(() => loadPermissionStatus(bridge));
 
   const [avatarLoaded, setAvatarLoaded] = useState(false);
   const [fullBody, setFullBody] = useState(true);
@@ -350,7 +363,30 @@ export default function MobileApp() {
   const refreshBackgroundStatus = useCallback(() => {
     setBackgroundStatus(loadBackgroundStatus(bridge));
     setAutoReplyState(loadAutoReplyState(bridge));
+    setPermissionStatus(loadPermissionStatus(bridge));
   }, [bridge]);
+
+  const handleGrantFullPermissions = useCallback(() => {
+    updateExt({
+      permissions: {
+        ...extRef.current.permissions,
+        LAUNCH_APP: 'allow',
+        BROWSE_WEB: 'allow',
+        READ_CONTACTS: 'allow',
+        SEND_MESSAGE: 'allow',
+        NETWORK_API: 'allow',
+        SCREEN_CAPTURE: 'allow',
+        CLIPBOARD: 'allow',
+        ACCESS_MICROPHONE: 'allow',
+        ACCESS_CAMERA: 'allow',
+      },
+    });
+    if (bridge?.requestFullPermissions) {
+      bridge.requestFullPermissions();
+    }
+    setBackgroundStatus(loadBackgroundStatus(bridge));
+    setPermissionStatus(loadPermissionStatus(bridge));
+  }, [bridge, updateExt]);
 
   // Load 3D CharacterSystem safely (gracefully falls back to CSS holographic core when Evelyn asset isn't bundled)
   const loadAvatar = useCallback(
@@ -718,6 +754,15 @@ export default function MobileApp() {
         setMessagesLog((nextState.history || []).slice(-8).map((h) => ({ role: h.role, text: h.text })));
         setAutoReplyState(loadAutoReplyState(bridge));
         setBackgroundStatus(loadBackgroundStatus(bridge));
+        setPermissionStatus(loadPermissionStatus(bridge));
+        return;
+      }
+
+      if (event.type === 'permission-status') {
+        if (event.data) setPermissionStatus(event.data);
+        if (event.state) setNativeState({ ...DEFAULT_STATE_FALLBACK, ...event.state });
+        setBackgroundStatus(loadBackgroundStatus(bridge));
+        setAutoReplyState(loadAutoReplyState(bridge));
         return;
       }
 
@@ -725,6 +770,7 @@ export default function MobileApp() {
         if (event.data) setAutoReplyState({ ...DEFAULT_AUTOREPLY_STATE, ...event.data });
         if (event.state) setNativeState({ ...DEFAULT_STATE_FALLBACK, ...event.state });
         setBackgroundStatus(loadBackgroundStatus(bridge));
+        setPermissionStatus(loadPermissionStatus(bridge));
         return;
       }
 
@@ -2486,11 +2532,13 @@ export default function MobileApp() {
           themeColor={themeColor}
           autoReplyState={autoReplyState}
           backgroundStatus={backgroundStatus}
+          permissionStatus={permissionStatus}
           onConfigureAutoReply={handleConfigureAutoReply}
           onClearAutoReplyLog={handleClearAutoReplyLog}
           onMinimizeToBackground={handleMinimizeToBackground}
           onHideInterface={handleHideInterface}
           onRefreshBackgroundStatus={refreshBackgroundStatus}
+          onGrantFullPermissions={handleGrantFullPermissions}
         />
 
         {/* First-run API Key Gate (allows offline bypass too) */}

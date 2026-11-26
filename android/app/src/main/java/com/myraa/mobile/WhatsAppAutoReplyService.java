@@ -4,12 +4,14 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.app.RemoteInput;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.provider.Settings;
@@ -34,12 +36,37 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   public static final String ACTION_AUTO_REPLY_EVENT = "com.myraa.mobile.WHATSAPP_AUTO_REPLY";
   private static final String PREFS_NAME = "myraa.mobile.v1";
   private static final String CHANNEL_ID = "myraa_autoreply";
-  private static final long SENDER_COOLDOWN_MS = 2500L;
+  private static final long SENDER_COOLDOWN_MS = 3500L;
+  private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
+  private static final long ECHO_WINDOW_MS = 90000L;
 
-  private final ExecutorService executor = Executors.newFixedThreadPool(2);
+  private static final class ChatState {
+    boolean inFlight;
+    long lastMsgTimestamp;
+    long lastHandledAt;
+    long lastRepliedAt;
+    String lastIncomingNormalized = "";
+    String lastSentReplyNormalized = "";
+    String lastDetectedLang = "";
+    final List<String> recentReplies = new ArrayList<>();
+  }
+
+  private static final class IncomingPayload {
+    final String text;
+    final long timestamp;
+    final boolean fromSelf;
+    IncomingPayload(String text, long timestamp, boolean fromSelf) {
+      this.text = text;
+      this.timestamp = timestamp;
+      this.fromSelf = fromSelf;
+    }
+  }
+
+  // Serialized single executor + synchronized dedup lock prevents multi-reply races per message.
+  private final ExecutorService executor = Executors.newSingleThreadExecutor();
   private final GeminiAccess gemini = new GeminiAccess();
-  private final Map<String, Long> recentSenders = new ConcurrentHashMap<>();
-  private final Map<String, Long> seenFingerprints = new ConcurrentHashMap<>();
+  private final Object dedupLock = new Object();
+  private final Map<String, ChatState> chatStates = new ConcurrentHashMap<>();
   private final Map<String, List<JSONObject>> senderContext = new ConcurrentHashMap<>();
 
   public static boolean isNotificationAccessEnabled(Context context) {
@@ -76,33 +103,72 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final boolean allowGroups = prefs.getBoolean("whatsappAutoReplyGroups", false);
     if (isGroup && !allowGroups) return;
 
-    final String senderRaw = readCharSeq(extras.getCharSequence(Notification.EXTRA_TITLE));
-    final String textRaw = extractIncomingText(extras);
-    if (senderRaw.isEmpty() || textRaw.isEmpty()) return;
-    if (isSystemStatusMessage(senderRaw, textRaw)) return;
-
-    final String fingerprint = sbn.getKey() + "|" + senderRaw + "|" + textRaw;
-    final long now = System.currentTimeMillis();
-    final Long lastSeen = seenFingerprints.get(fingerprint);
-    if (lastSeen != null && (now - lastSeen) < 60000L) return;
-    pruneOldEntries(seenFingerprints, now, 60000L);
-    seenFingerprints.put(fingerprint, now);
-
-    final String senderKey = senderRaw.toLowerCase(Locale.ROOT).trim();
-    final Long lastReplyTime = recentSenders.get(senderKey);
-    if (lastReplyTime != null && (now - lastReplyTime) < SENDER_COOLDOWN_MS) return;
-    pruneOldEntries(recentSenders, now, 300000L);
-    recentSenders.put(senderKey, now);
-
     final Notification.Action replyAction = findReplyAction(notification);
+    // Bundled summary notifications without an inline reply action should never spawn duplicate replies.
+    if (replyAction == null && extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null) return;
+
+    final String rawTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_TITLE));
+    final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
+    final String senderDisplay = canonicalSenderName(isGroup && !conversationTitle.isEmpty() ? conversationTitle : rawTitle);
+    if (senderDisplay.isEmpty()) return;
+
+    final IncomingPayload payload = extractIncomingPayload(extras, notification.when);
+    if (payload == null || payload.fromSelf || payload.text.isEmpty()) return;
+    if (isSystemStatusMessage(senderDisplay, payload.text)) return;
+
+    final String senderKey = senderDisplay.toLowerCase(Locale.ROOT);
+    final String tagKey = (sbn.getTag() != null && !sbn.getTag().trim().isEmpty())
+      ? pkg + "|" + sbn.getTag().trim().toLowerCase(Locale.ROOT)
+      : pkg + "|" + senderKey;
+    final String normalizedIncoming = normalizeForDedup(payload.text);
+    final long now = System.currentTimeMillis();
+
+    final ChatState state;
+    synchronized (dedupLock) {
+      state = resolveSharedChatState(tagKey, pkg + "|" + senderKey);
+      if (state.inFlight) return;
+      // Ignore our own reply if WhatsApp reflects it back in MessagingStyle updates.
+      if (!state.lastSentReplyNormalized.isEmpty()
+          && normalizedIncoming.equals(state.lastSentReplyNormalized)
+          && (now - state.lastRepliedAt) < ECHO_WINDOW_MS) {
+        return;
+      }
+      // Ignore Android notification re-posts/updates carrying the same or older message timestamp.
+      if (payload.timestamp > 0 && state.lastMsgTimestamp > 0 && payload.timestamp <= state.lastMsgTimestamp) {
+        return;
+      }
+      // Ignore identical incoming text posted within 45 seconds across tag/title changes.
+      if (normalizedIncoming.equals(state.lastIncomingNormalized)
+          && (now - state.lastHandledAt) < DUPLICATE_TEXT_WINDOW_MS) {
+        return;
+      }
+      if ((now - state.lastRepliedAt) < SENDER_COOLDOWN_MS) return;
+
+      state.inFlight = true;
+      if (payload.timestamp > 0) state.lastMsgTimestamp = payload.timestamp;
+      state.lastIncomingNormalized = normalizedIncoming;
+      state.lastHandledAt = now;
+    }
+
     final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
     final String sbnKey = sbn.getKey();
 
-    executor.execute(() -> processIncomingMessage(prefs, pkg, sbnKey, senderRaw, textRaw, isGroup, replyAction, autoSend));
+    executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, isGroup, replyAction, autoSend));
+  }
+
+  private ChatState resolveSharedChatState(String tagKey, String senderKey) {
+    ChatState byTag = chatStates.get(tagKey);
+    ChatState bySender = chatStates.get(senderKey);
+    ChatState resolved = byTag != null ? byTag : (bySender != null ? bySender : new ChatState());
+    chatStates.put(tagKey, resolved);
+    chatStates.put(senderKey, resolved);
+    if (chatStates.size() > 160) chatStates.clear();
+    return resolved;
   }
 
   private void processIncomingMessage(
       SharedPreferences prefs,
+      ChatState state,
       String pkg,
       String sbnKey,
       String sender,
@@ -111,7 +177,6 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       Notification.Action replyAction,
       boolean autoSend) {
     try {
-      // Re-verify authorization right before network call.
       if (!prefs.getBoolean("whatsappAutoReplyEnabled", false)) return;
       String key = KeyVault.readKey(prefs);
       if (key.isEmpty()) {
@@ -126,25 +191,60 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash-lite") : bgModel;
       boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
       List<String> candidates = GeminiAccess.buildCandidateModels(primaryModel, fallbackAllowed, true);
-      String detectedLang = GeminiAccess.detectIncomingLanguage(incomingText, preferredLanguage);
+
+      String detectedLang;
+      if (GeminiAccess.hasClearLanguageSignal(incomingText)) {
+        detectedLang = GeminiAccess.detectIncomingLanguage(incomingText, preferredLanguage);
+      } else if (!state.lastDetectedLang.isEmpty()) {
+        detectedLang = state.lastDetectedLang;
+      } else {
+        detectedLang = GeminiAccess.detectIncomingLanguage(incomingText, preferredLanguage);
+      }
+      state.lastDetectedLang = detectedLang;
+
       String strictTurnLanguageRule;
       if ("bn".equals(detectedLang)) {
-        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI): Reply ONLY in Bengali written using English letters (Bengali transliteration, e.g. 'Ami ekhon busy achi, pore kotha bolchi'). NEVER reply in Hindi!";
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER reply in Hindi!";
+      } else if ("hi_script".equals(detectedLang)) {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI): Reply ONLY in natural Hindi using Devanagari script (हिन्दी).";
       } else if ("en".equals(detectedLang)) {
         strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ENGLISH): Reply ONLY in clear, natural English.";
       } else {
-        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI / HINGLISH): Reply ONLY in natural Hindi written using English letters (Hinglish).";
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH): Reply ONLY in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
       }
 
-      String systemInstruction = "You are Sefa AI replying concisely and naturally on behalf of the user to an incoming WhatsApp message."
+      int incomingWords = GeminiAccess.countWords(incomingText);
+      String lengthRule;
+      if (incomingWords <= 3) {
+        lengthRule = "STRICT LENGTH: Incoming message has only " + incomingWords + " word(s). Reply in 1 very short natural line of 1 to 6 words MAX. Do NOT write multiple sentences or ask extra filler questions.";
+      } else if (incomingWords <= 10) {
+        lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct sentence (max ~14 words).";
+      } else {
+        lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short sentences answering only what is relevant.";
+      }
+
+      StringBuilder recentAvoid = new StringBuilder();
+      synchronized (state) {
+        if (!state.recentReplies.isEmpty()) {
+          recentAvoid.append("\nDO NOT REPEAT these recent phrases/questions you already sent: ");
+          for (int i = 0; i < state.recentReplies.size(); i++) {
+            if (i > 0) recentAvoid.append(" | ");
+            recentAvoid.append('"').append(state.recentReplies.get(i)).append('"');
+          }
+        }
+      }
+
+      String systemInstruction = "You are Sefa AI replying naturally on WhatsApp."
         + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
         + "\n" + strictTurnLanguageRule
+        + "\n" + lengthRule
+        + recentAvoid.toString()
         + "\nWHATSAPP AUTO-REPLY RULES:"
-        + "\n- Read the incoming message carefully (even with typos, slang, or short fragments) and write ONE natural, human-like, ready-to-send reply."
-        + "\n- Match the message's length: casual greeting -> 1 short natural sentence; specific question -> direct 1-2 sentence answer."
-        + "\n- If someone asks who you are / who is replying, answer naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" (or the equivalent in their active language)."
-        + "\n- Do not include quotation marks, prefixes like 'MYRAA:' or 'Sefa AI:', or markdown formatting."
-        + "\n- Do not invent personal promises, meetings, payments, or unknown facts; if confirmation is needed, politely say the user will reply shortly.";
+        + "\n- Read the incoming message carefully (including slang, jokes, teasing, typos, or 1-word pings) and reply naturally to THAT exact message."
+        + "\n- NEVER invent excuses like 'thoda busy tha', and NEVER repeat filler like 'Batao kya chal raha hai?' or 'Sob thikthak?'."
+        + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main Sefa AI hoon.\" (matching the active language)."
+        + "\n- Output ONLY the final reply text: no quotes, no 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
+        + "\n- Do not invent meetings, promises, payments, or facts you do not know.";
 
       String senderKey = sender.toLowerCase(Locale.ROOT).trim();
       List<JSONObject> history = senderContext.get(senderKey);
@@ -164,12 +264,22 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         .put("role", "user")
         .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
 
-      String reply = gemini.generateReply(key, candidates, systemInstruction, contents, 256, null);
+      int maxTokens = incomingWords <= 3 ? 96 : 192;
+      String reply = cleanOutgoingReply(gemini.generateReply(key, candidates, systemInstruction, contents, maxTokens, null));
 
       synchronized (history) {
         history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
         history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
         while (history.size() > 8) history.remove(0);
+      }
+
+      synchronized (dedupLock) {
+        state.lastSentReplyNormalized = normalizeForDedup(reply);
+        state.lastRepliedAt = System.currentTimeMillis();
+      }
+      synchronized (state) {
+        state.recentReplies.add(reply);
+        while (state.recentReplies.size() > 4) state.recentReplies.remove(0);
       }
 
       if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
@@ -202,6 +312,10 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     } catch (Exception error) {
       String msg = error.getMessage() == null ? "Could not generate WhatsApp auto-reply." : error.getMessage();
       recordEvent(prefs, sender, incomingText, "", "failed", msg);
+    } finally {
+      synchronized (dedupLock) {
+        state.inFlight = false;
+      }
     }
   }
 
@@ -276,25 +390,72 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     return null;
   }
 
-  private static String extractIncomingText(Bundle extras) {
+  private static IncomingPayload extractIncomingPayload(Bundle extras, long fallbackWhen) {
+    String selfName = readCharSeq(extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)).toLowerCase(Locale.ROOT);
     Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
     if (messages != null && messages.length > 0) {
       Parcelable last = messages[messages.length - 1];
       if (last instanceof Bundle) {
-        String text = readCharSeq(((Bundle) last).getCharSequence("text"));
-        if (!text.isEmpty()) return text;
+        Bundle msgBundle = (Bundle) last;
+        String text = readCharSeq(msgBundle.getCharSequence("text"));
+        long time = msgBundle.getLong("time", fallbackWhen);
+        String msgSender = "";
+        if (Build.VERSION.SDK_INT >= 28) {
+          Parcelable personObj = msgBundle.getParcelable("sender_person");
+          if (personObj instanceof Person) {
+            CharSequence pName = ((Person) personObj).getName();
+            if (pName != null) msgSender = pName.toString().trim().toLowerCase(Locale.ROOT);
+          }
+        }
+        if (msgSender.isEmpty()) {
+          msgSender = readCharSeq(msgBundle.getCharSequence("sender")).toLowerCase(Locale.ROOT);
+        }
+        boolean fromSelf = !msgSender.isEmpty() && (
+          msgSender.equals("you")
+          || msgSender.equals("me")
+          || (!selfName.isEmpty() && msgSender.equals(selfName))
+        );
+        if (!text.isEmpty()) {
+          return new IncomingPayload(text, time > 0 ? time : fallbackWhen, fromSelf);
+        }
       }
     }
     String bigText = readCharSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
-    if (!bigText.isEmpty()) return bigText;
-    return readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
+    if (!bigText.isEmpty()) return new IncomingPayload(bigText, fallbackWhen, false);
+    String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
+    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false);
+    return null;
+  }
+
+  private static String canonicalSenderName(String raw) {
+    if (raw == null) return "";
+    String clean = raw.trim();
+    // Strip WhatsApp notification unread counters appended in title like "Sk Samim (2 messages)"
+    clean = clean.replaceFirst("\\s*\\(\\d+\\s+(?:new\\s+)?messages?\\)$", "").trim();
+    return clean;
+  }
+
+  private static String normalizeForDedup(String text) {
+    return text == null ? "" : text.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+  }
+
+  private static String cleanOutgoingReply(String raw) {
+    if (raw == null) return "";
+    String out = raw.trim();
+    out = out.replaceFirst("^(?:MYRAA|Sefa AI|Reply)\\s*:\\s*", "");
+    if (out.length() >= 2 && ((out.startsWith("\"") && out.endsWith("\"")) || (out.startsWith("'") && out.endsWith("'")))) {
+      out = out.substring(1, out.length() - 1).trim();
+    }
+    return out;
   }
 
   private static boolean isSystemStatusMessage(String sender, String text) {
     String lowerSender = sender.toLowerCase(Locale.ROOT);
     String lowerText = text.toLowerCase(Locale.ROOT);
     if (lowerSender.equals("whatsapp") || lowerSender.equals("whatsapp business")) return true;
-    if (lowerText.contains("checking for new messages") || lowerText.contains("new messages") && lowerText.matches(".*\\d+\\s+new\\s+messages.*")) return true;
+    if (lowerSender.matches("^\\d+\\s+(?:new\\s+)?messages?.*")) return true;
+    if (lowerText.contains("checking for new messages") || lowerText.matches(".*\\d+\\s+new\\s+messages.*")) return true;
+    if (lowerText.contains("waiting for this message") || lowerText.contains("this message was deleted")) return true;
     if (lowerText.contains("whatsapp web") || lowerText.contains("backup in progress") || lowerText.contains("missed voice call") || lowerText.contains("missed video call") || lowerText.contains("incoming voice call") || lowerText.contains("incoming video call")) return true;
     return false;
   }
@@ -306,13 +467,6 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   private static String truncate(String s, int max) {
     if (s == null) return "";
     return s.length() <= max ? s : s.substring(0, max - 1) + "…";
-  }
-
-  private static void pruneOldEntries(Map<String, Long> map, long now, long ttlMs) {
-    if (map.size() < 64) return;
-    for (Map.Entry<String, Long> entry : map.entrySet()) {
-      if ((now - entry.getValue()) > ttlMs) map.remove(entry.getKey());
-    }
   }
 
   @Override

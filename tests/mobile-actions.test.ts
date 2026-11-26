@@ -30,17 +30,44 @@ test('WhatsApp recipient and message remain separate and exact',()=>{
 test('negation, explanation, arbitrary URLs and compound requests are not executed locally',()=>{
   for(const text of ['do not open chrome','how do I open WhatsApp?','open javascript:alert(1)','open chrome and delete files','message Rahul on WhatsApp:','I like youtube search videos']) assert.equal(parseMobileAction(text),null,text);
 });
-test('detects Bengali without forcing Hindi and recognizes Sefa AI identity + automatic writing',()=>{
+test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with short natural directives',()=>{
+  // Bengali (Banglish & Bangla script) -> never forced Hindi
   assert.equal(detectConversationLanguage('kemon acho tumi', 'hi-IN'), 'bn');
   assert.equal(detectConversationLanguage('ami bhalo achi, ki korcho?', 'hi-IN'), 'bn');
+  assert.equal(detectConversationLanguage('tomar ki khabar? sob thikthak?', 'hi-IN'), 'bn');
   assert.equal(detectConversationLanguage('কেমন আছো', 'hi-IN'), 'bn');
+
+  // Hindi (Devanagari script) -> Devanagari Hindi
+  assert.equal(detectConversationLanguage('कैसे हो भाई?', 'hi-IN'), 'hi_script');
+  assert.equal(detectConversationLanguage('तुम कौन हो', 'bn-IN'), 'hi_script');
+
+  // Hinglish (Hindi in English letters) -> Hinglish
   assert.equal(detectConversationLanguage('tum kaun ho bhai', 'bn-IN'), 'hi');
+  assert.equal(detectConversationLanguage('pagal', 'hi-IN'), 'hi');
+  assert.equal(detectConversationLanguage('kaise ho yaar', 'bn-IN'), 'hi');
+
+  // English -> English
+  assert.equal(detectConversationLanguage('How are you doing today?', 'hi-IN'), 'en');
   assert.equal(detectConversationLanguage('write a short leave email to my manager', 'hi-IN'), 'en');
-  assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
-  assert.equal(isWritingRequest('kemon acho'), false);
-  const bnDirective = buildConversationDirective('ki korcho ekhon', 'hi-IN');
+
+  // Directives & word-count mirroring
+  const bnDirective = buildConversationDirective('ki korcho', 'hi-IN');
   assert.match(bnDirective, /English letters/i);
   assert.match(bnDirective, /NEVER reply in Hindi/i);
+  assert.match(bnDirective, /1 to 6 words MAX/i);
+
+  const hiScriptDirective = buildConversationDirective('कैसे हो', 'hi-IN');
+  assert.match(hiScriptDirective, /Devanagari script/i);
+  assert.match(hiScriptDirective, /1 to 6 words MAX/i);
+
+  const hinglishDirective = buildConversationDirective('kya kar rahe ho', 'hi-IN');
+  assert.match(hinglishDirective, /HINGLISH/i);
+
+  const enDirective = buildConversationDirective('Who are you?', 'hi-IN');
+  assert.match(enDirective, /ENGLISH/i);
+
+  assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
+  assert.equal(isWritingRequest('kemon acho'), false);
   assert.match(MYRAA_PERSONALITY, /Main Sefa AI hoon\. Aapki personal AI assistant\./);
 });
 

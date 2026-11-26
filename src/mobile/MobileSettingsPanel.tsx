@@ -39,6 +39,7 @@ import {
   type BackgroundStatus,
   type MobileExtendedSettings,
   type NativeState,
+  type PermissionStatus,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
 
@@ -47,6 +48,7 @@ export type MobileSettingsSection =
   | 'ai'
   | 'voice'
   | 'agent'
+  | 'permissions'
   | 'privacy'
   | 'presence'
   | 'character'
@@ -77,11 +79,13 @@ interface MobileSettingsPanelProps {
   themeColor: string;
   autoReplyState: WhatsAppAutoReplyState;
   backgroundStatus: BackgroundStatus | null;
+  permissionStatus: PermissionStatus | null;
   onConfigureAutoReply: (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean }) => void;
   onClearAutoReplyLog: () => void;
   onMinimizeToBackground: () => void;
   onHideInterface: () => void;
   onRefreshBackgroundStatus: () => void;
+  onGrantFullPermissions: () => void;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
@@ -89,6 +93,7 @@ const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }
   { id: 'ai', label: 'AI models & keys', icon: Brain },
   { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'agent', label: 'PC control & safety', icon: ShieldCheck },
+  { id: 'permissions', label: 'Permissions', icon: KeyRound },
   { id: 'privacy', label: 'Privacy', icon: Lock },
   { id: 'presence', label: 'Presence', icon: Bell },
   { id: 'character', label: 'Character & companion', icon: Sparkles },
@@ -313,11 +318,13 @@ export function MobileSettingsPanel({
   themeColor,
   autoReplyState,
   backgroundStatus,
+  permissionStatus,
   onConfigureAutoReply,
   onClearAutoReplyLog,
   onMinimizeToBackground,
   onHideInterface,
   onRefreshBackgroundStatus,
+  onGrantFullPermissions,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -1336,6 +1343,194 @@ export function MobileSettingsPanel({
                       </div>
                     )}
                   </div>
+                </Group>
+                {actionHint && <Note>{actionHint}</Note>}
+              </div>
+            )}
+
+            {section === 'permissions' && (
+              <div className="space-y-5">
+                <Group
+                  title="Full Assistant Permissions"
+                  hint="Give Sefa AI (MYRAA) full access across apps, contacts, voice, messaging, and background Auto-Reply."
+                >
+                  <Row
+                    label="Enable Full Permission Mode"
+                    description="Sets all assistant capabilities to Allow and requests Android Microphone, Contacts & Notification permissions."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onGrantFullPermissions();
+                        setActionHint(
+                          bridge
+                            ? 'Full assistant permissions enabled. Approve any Android system prompt shown.'
+                            : 'Full assistant permissions enabled in web preview.',
+                        );
+                      }}
+                      className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium cursor-pointer ${
+                        permissionStatus?.allSystemGranted
+                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                          : 'border-cyan-400/35 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'
+                      }`}
+                    >
+                      {permissionStatus?.allSystemGranted ? 'Full Permissions Active' : 'Grant Full Permissions'}
+                    </button>
+                  </Row>
+                </Group>
+
+                <Group
+                  title="Android System Permissions"
+                  hint="Tap Grant/Open for any Android permission that is not active yet."
+                >
+                  <Row
+                    label="Microphone (Voice & Commands)"
+                    description={permissionStatus?.microphone ? 'Granted — voice input & Live voice active.' : 'Required for voice input and commands.'}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.requestFullPermissions) {
+                          setActionHint('Android runtime permissions run inside the installed APK.');
+                          return;
+                        }
+                        bridge.requestFullPermissions();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.microphone
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.microphone ? 'Granted' : 'Grant'}
+                    </button>
+                  </Row>
+                  <Row
+                    label="Contacts (WhatsApp Matching)"
+                    description={permissionStatus?.contacts ? 'Granted — resolves saved contact names.' : 'Required to match saved WhatsApp contacts.'}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.requestFullPermissions) {
+                          setActionHint('Contacts permission runs inside the installed APK.');
+                          return;
+                        }
+                        bridge.requestFullPermissions();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.contacts
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.contacts ? 'Granted' : 'Grant'}
+                    </button>
+                  </Row>
+                  <Row
+                    label="WhatsApp Notification Access"
+                    description={
+                      permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted
+                        ? 'Granted — required for automatic WhatsApp replies.'
+                        : 'Enable Notification Listener access so Auto-Reply can read incoming alerts.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openNotificationAccessSettings) {
+                          setActionHint('Notification Access opens in Android System Settings inside the APK.');
+                          return;
+                        }
+                        bridge.openNotificationAccessSettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted ? 'Granted' : 'Open'}
+                    </button>
+                  </Row>
+                  <Row
+                    label="Floating Overlay (Background Control)"
+                    description={
+                      permissionStatus?.overlay ?? nativeState.floatingControlsAllowed
+                        ? 'Allowed — works over other apps.'
+                        : 'Allows MYRAA to run app switching while minimized.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openFloatingSettings) {
+                          setActionHint('Overlay settings run inside the Android APK.');
+                          return;
+                        }
+                        bridge.openFloatingSettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.overlay ?? nativeState.floatingControlsAllowed
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.overlay ?? nativeState.floatingControlsAllowed ? 'Allowed' : 'Open'}
+                    </button>
+                  </Row>
+                  <Row
+                    label="Unrestricted Battery (24/7 Auto-Reply)"
+                    description={
+                      permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored
+                        ? 'Unrestricted — stays active in background.'
+                        : 'Allow unrestricted battery so Android does not pause Auto-Reply.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openBatteryOptimizationSettings) {
+                          onRefreshBackgroundStatus();
+                          setActionHint('Battery settings open inside the Android APK.');
+                          return;
+                        }
+                        bridge.openBatteryOptimizationSettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored ? 'Allowed' : 'Allow'}
+                    </button>
+                  </Row>
+                </Group>
+
+                <Group
+                  title="Assistant Capability Permissions"
+                  hint="Control individual action and sensing permissions."
+                >
+                  {[...ACTION_CAPABILITIES, ...PRIVACY_CAPABILITIES].map((cap) => {
+                    const info = PERMISSION_METADATA[cap];
+                    const decision = ext.permissions[cap] ?? 'ask';
+                    const locked = Boolean(info.locked || LOCKED_CAPABILITIES.has(cap));
+                    return (
+                      <Row
+                        key={cap}
+                        label={info.label}
+                        description={`${info.description}${locked ? ' Always asks first.' : ''}`}
+                      >
+                        <Choice
+                          label={`${info.label} permission`}
+                          value={decision}
+                          options={locked ? DECISION_OPTIONS.filter(([d]) => d !== 'allow') : DECISION_OPTIONS}
+                          onChange={(d) => setPermission(cap, d)}
+                        />
+                      </Row>
+                    );
+                  })}
                 </Group>
                 {actionHint && <Note>{actionHint}</Note>}
               </div>

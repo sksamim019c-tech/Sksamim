@@ -194,7 +194,9 @@ public final class GeminiAccess {
 
       boolean stripThinking = false;
       for (int pass = 0; pass < 2; pass++) {
-        JSONObject genConfig = new JSONObject().put("maxOutputTokens", Math.max(128, maxOutputTokens));
+        JSONObject genConfig = new JSONObject()
+          .put("maxOutputTokens", Math.max(128, maxOutputTokens))
+          .put("temperature", 0.5);
         if (fastMode) applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
 
         JSONObject request = new JSONObject()
@@ -301,7 +303,9 @@ public final class GeminiAccess {
       if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
       boolean stripThinking = false;
       for (int pass = 0; pass < 2; pass++) {
-        JSONObject genConfig = new JSONObject().put("maxOutputTokens", Math.max(128, maxOutputTokens));
+        JSONObject genConfig = new JSONObject()
+          .put("maxOutputTokens", Math.max(128, maxOutputTokens))
+          .put("temperature", 0.45);
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
         JSONObject request = new JSONObject()
           .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
@@ -394,14 +398,14 @@ public final class GeminiAccess {
       for (int i = 0; i < text.length(); i++) {
         char c = text.charAt(i);
         if (c >= '\u0980' && c <= '\u09FF') return "bn";
-        if (c >= '\u0900' && c <= '\u097F') return "hi";
+        if (c >= '\u0900' && c <= '\u097F') return "hi_script";
       }
       String lower = text.toLowerCase(Locale.ROOT);
-      int bnCount = countRegexMatches(lower, "\\b(kemon|korcho|korchi|korbo|koro|korben|korecho|koreche|korechi|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|asbo|ashbo|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|ekta|likhe|pathao|chobi|gaan|sotti|darun|khushi|khabo|kheyecho|bari|barite)\\b");
-      int hiCount = countRegexMatches(lower, "\\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|suno)\\b");
+      int bnCount = countRegexMatches(lower, "\\b(kemon|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|asbi|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shun|ekta|likhe|pathao|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khabo|kheyecho|bari|barite|pagol|kire|ekdom|ektu|hyan)\\b");
+      int hiCount = countRegexMatches(lower, "\\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|nah|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|acha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kidhar|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|bol|suno|sun|oye|pagal|kuch|chal|bas|sahi|mast|bakwas|chup)\\b");
       if (bnCount > 0 && bnCount >= hiCount) return "bn";
       if (hiCount > 0 && hiCount > bnCount) return "hi";
-      if (lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night)\\b.*")) {
+      if (lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later)\\b.*")) {
         return "en";
       }
     }
@@ -410,11 +414,30 @@ public final class GeminiAccess {
     return "hi";
   }
 
+  public static boolean hasClearLanguageSignal(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if ((c >= '\u0980' && c <= '\u09FF') || (c >= '\u0900' && c <= '\u097F')) return true;
+    }
+    String lower = text.toLowerCase(Locale.ROOT);
+    if (countRegexMatches(lower, "\\b(kemon|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|asbi|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shun|ekta|likhe|pathao|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khabo|kheyecho|bari|barite|pagol|kire|ekdom|ektu|hyan)\\b") > 0) return true;
+    if (countRegexMatches(lower, "\\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|nah|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|acha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kidhar|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|bol|suno|sun|oye|pagal|kuch|chal|bas|sahi|mast|bakwas|chup)\\b") > 0) return true;
+    return lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later)\\b.*");
+  }
+
   private static int countRegexMatches(String text, String pattern) {
     java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(text);
     int count = 0;
     while (m.find()) count++;
     return count;
+  }
+
+  public static int countWords(String text) {
+    if (text == null) return 0;
+    String trimmed = text.trim();
+    if (trimmed.isEmpty()) return 0;
+    return trimmed.split("\\s+").length;
   }
 
   public static boolean isWritingTask(String text) {
@@ -426,17 +449,27 @@ public final class GeminiAccess {
   public static String buildTurnDirective(String userText, String preferredLanguage) {
     String lang = detectIncomingLanguage(userText, preferredLanguage);
     boolean writing = isWritingTask(userText);
+    int words = countWords(userText);
     String langLine;
     if ("bn".equals(lang)) {
-      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote Bengali. Reply strictly in Bengali written in English letters (Bengali transliteration, e.g. 'Ami bhalo achi, ki help korbo?'). NEVER force Hindi!";
+      langLine = "ACTIVE TURN LANGUAGE (BENGALI): Reply strictly in Bengali written in English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER force Hindi!";
+    } else if ("hi_script".equals(lang)) {
+      langLine = "ACTIVE TURN LANGUAGE (HINDI): Reply strictly in natural Hindi using Devanagari script (हिन्दी).";
     } else if ("en".equals(lang)) {
-      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote English. Reply strictly in clear, natural English.";
+      langLine = "ACTIVE TURN LANGUAGE (ENGLISH): Reply strictly in clear, natural English.";
     } else {
-      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote Hindi/Hinglish. Reply naturally in Hindi written in English letters (Hinglish).";
+      langLine = "ACTIVE TURN LANGUAGE (HINGLISH): Reply strictly in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
     }
-    String modeLine = writing
-      ? "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions."
-      : "LENGTH RULE: Match the user's message length. Keep replies short, natural, and crisp (1-2 sentences for casual queries; no rambling or repetition).";
+    String modeLine;
+    if (writing) {
+      modeLine = "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions.";
+    } else if (words <= 3) {
+      modeLine = "LENGTH RULE: User sent only " + words + " word(s). Reply in 1 ultra-short natural line (1 to 6 words max). Zero paragraphs, zero repeated filler questions.";
+    } else if (words <= 10) {
+      modeLine = "LENGTH RULE: Reply in 1 short, natural sentence (max ~15 words) matching the user's length. Do not repeat earlier questions.";
+    } else {
+      modeLine = "LENGTH RULE: Match the user's message length. Keep replies short, natural, and crisp (1-2 sentences; no rambling or repetition).";
+    }
     return "\n" + langLine + "\n" + modeLine;
   }
 
@@ -447,7 +480,7 @@ public final class GeminiAccess {
     } else if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage)) {
       langRule = "Preferred default language: English, unless the user writes or speaks in Bengali or Hindi/Hinglish.";
     } else {
-      langRule = "Default language when ambiguous: Hindi using English letters (Hinglish). Never force Hindi if the user writes or speaks Bengali.";
+      langRule = "Default language when ambiguous: Hinglish (Hindi using English letters). Never force Hindi if the user writes or speaks Bengali.";
     }
     String styleRule = "anime".equals(speakingStyle)
       ? "Voice/persona style: Warm, expressive, friendly, natural human-like assistant."
@@ -455,17 +488,19 @@ public final class GeminiAccess {
     String chattyRule = "quiet".equals(proactivity)
       ? "Keep answers ultra-short and direct with zero extra chatter."
       : "lively".equals(proactivity)
-        ? "Be warm and natural while still keeping replies concise and free of repetition."
+        ? "Be warm and natural while keeping replies concise and free of repetition."
         : "Keep conversations natural and human-like, matching the user's length.";
     return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
       + "\n" + langRule
       + "\nLANGUAGE AUTO-DETECTION RULES:"
-      + "\n- Bengali (Bangla script or Banglish like 'kemon acho', 'ki korcho', 'ami bhalo achi'): Reply in Bengali using English letters (Bengali transliteration). NEVER force Hindi when speaking Bengali!"
-      + "\n- Hindi / Hinglish (Devanagari or Hinglish like 'kya haal hai', 'batao'): Reply in Hindi using English letters (Hinglish)."
-      + "\n- English: Reply in clear, natural English."
+      + "\n- Bengali (Bangla script or Banglish like 'kemon acho', 'ki korcho', 'ami bhalo achi'): Reply strictly in Bengali using English letters (Bengali transliteration). NEVER force Hindi!"
+      + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
+      + "\n- Hinglish (Hindi in English letters like 'kaise ho', 'kya haal hai', 'pagal'): Reply strictly in natural Hinglish."
+      + "\n- English: Reply strictly in clear, natural English."
       + "\nSHORT, NATURAL & SMART REPLIES:"
-      + "\n- Never send unnecessarily long messages. Short message -> short reply (1-2 sentences). Avoid repeated sentences and robotic filler."
-      + "\n- Understand typos, voice misspellings, short commands, and incomplete sentences seamlessly using current conversation context."
+      + "\n- Match the user's word count: 1-3 word messages get 1-6 word replies. Never write unnecessary paragraphs."
+      + "\n- Never repeat the same question or phrase across replies (never repeat 'kya chal raha hai?', 'sab theek?', or invent excuses like 'thoda busy tha')."
+      + "\n- Understand typos, voice misspellings, short commands, and incomplete sentences seamlessly using context."
       + "\n- AUTOMATIC WRITING: When asked to write a message, reply, caption, description, or email, create the complete, ready-to-send text immediately."
       + "\n" + styleRule
       + "\n" + chattyRule;

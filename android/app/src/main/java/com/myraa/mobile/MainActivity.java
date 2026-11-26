@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
   private static final int MICROPHONE_REQUEST = 77;
   private static final int VOICE_INPUT_REQUEST = 78;
   private static final int WAKE_WORD_REQUEST = 79;
+  private static final int FULL_PERMISSIONS_REQUEST = 81;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger liveGeneration = new AtomicInteger();
@@ -293,6 +294,25 @@ public class MainActivity extends Activity {
       "autoReplyActive", notifGranted && autoReplyEnabled,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
       "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    );
+  }
+
+  private JSONObject permissionStatusJson() {
+    boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+    boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
+    boolean overlay = Settings.canDrawOverlays(this);
+    boolean batteryUnrestricted = isIgnoringBatteryOptimizations();
+    return json(
+      "microphone", mic,
+      "contacts", contacts,
+      "notifications", notifications,
+      "notificationAccess", notificationAccess,
+      "overlay", overlay,
+      "batteryUnrestricted", batteryUnrestricted,
+      "runtimeAllGranted", mic && contacts && notifications,
+      "allSystemGranted", mic && contacts && notifications && notificationAccess && overlay && batteryUnrestricted
     );
   }
 
@@ -625,6 +645,28 @@ public class MainActivity extends Activity {
     @JavascriptInterface public String getBackgroundStatus() {
       return backgroundStatusJson().toString();
     }
+    @JavascriptInterface public String getPermissionStatus() {
+      return permissionStatusJson().toString();
+    }
+    @JavascriptInterface public void requestFullPermissions() {
+      runOnUiThread(() -> {
+        ArrayList<String> needed = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.READ_CONTACTS);
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!needed.isEmpty()) {
+          requestPermissions(needed.toArray(new String[0]), FULL_PERMISSIONS_REQUEST);
+        } else {
+          emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+        }
+      });
+    }
   }
 
   private void beginDictation(String langHint) {
@@ -869,7 +911,7 @@ public class MainActivity extends Activity {
   private static String detectSpeechLocale(String text, String preferredLanguage) {
     String lang = GeminiAccess.detectIncomingLanguage(text, preferredLanguage);
     if ("bn".equals(lang)) return "bn-IN";
-    if ("hi".equals(lang)) return "hi-IN";
+    if ("hi".equals(lang) || "hi_script".equals(lang)) return "hi-IN";
     return "en-US".equals(preferredLanguage) ? "en-US" : "en-IN";
   }
 
@@ -1047,6 +1089,10 @@ public class MainActivity extends Activity {
       pendingVoiceLang = null;
       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginDictation(lang);
       else emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
+      return;
+    }
+    if (request == FULL_PERMISSIONS_REQUEST) {
+      emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
       return;
     }
     if (request == WAKE_WORD_REQUEST) {
