@@ -53,6 +53,7 @@ $compiledResources = Join-Path $buildRoot 'resources.zip'
 if ($LASTEXITCODE -ne 0) { throw 'Android icon resource compilation failed.' }
 & (Join-Path $toolsRoot 'aapt2.exe') link --manifest 'android\app\src\main\AndroidManifest.xml' -I $androidJar -A $assetRoot --min-sdk-version 26 --target-sdk-version 35 -o $unsigned $compiledResources
 if ($LASTEXITCODE -ne 0) { throw 'Android asset packaging failed.' }
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($unsigned, [IO.Compression.ZipArchiveMode]::Update)
 try {

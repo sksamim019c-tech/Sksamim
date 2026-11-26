@@ -89,9 +89,14 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         shell: pwsh
         run: |
-          $apk = Get-ChildItem -Path "." -Filter "*.apk" -Recurse -File |
-            Where-Object { $_.FullName -notmatch "\\node_modules\\" } |
+          $apk = Get-ChildItem -Path "artifacts/android" -Filter "*.apk" -File -ErrorAction SilentlyContinue |
             Select-Object -First 1
+
+          if (!$apk) {
+            $apk = Get-ChildItem -Path "." -Filter "*.apk" -Recurse -File |
+              Where-Object { $_.FullName -notmatch "\\node_modules\\" -and $_.Name -notmatch "^(unsigned|aligned)\.apk$" } |
+              Select-Object -First 1
+          }
 
           if (!$apk) {
             throw "BUILD FAILED: No APK file was generated."
