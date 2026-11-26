@@ -549,7 +549,7 @@ export function MobileSettingsPanel({
                 onChange={(e) => setLanguageDraft(e.target.value as NativeState['language'])}
               >
                 <option value="hi-IN">Hindi / Hinglish (Default)</option>
-                <option value="bn-IN">Bengali / বাংলা</option>
+                <option value="bn-IN">Bengali (Romanized / বাংলা)</option>
                 <option value="en-IN">English (India)</option>
                 <option value="en-US">English</option>
                 <option value="auto">Auto-detect (Hindi default)</option>
@@ -1026,7 +1026,7 @@ export function MobileSettingsPanel({
                       className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
                     >
                       <option value="hi-IN">Hindi / Hinglish (Default)</option>
-                      <option value="bn-IN">Bengali / বাংলা</option>
+                      <option value="bn-IN">Bengali (Romanized / বাংলা)</option>
                       <option value="en-IN">English (India)</option>
                       <option value="en-US">English (US)</option>
                       <option value="auto">Auto-detect (Hindi default)</option>

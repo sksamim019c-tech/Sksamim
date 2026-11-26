@@ -34,9 +34,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   public static final String ACTION_AUTO_REPLY_EVENT = "com.myraa.mobile.WHATSAPP_AUTO_REPLY";
   private static final String PREFS_NAME = "myraa.mobile.v1";
   private static final String CHANNEL_ID = "myraa_autoreply";
-  private static final long SENDER_COOLDOWN_MS = 12000L;
+  private static final long SENDER_COOLDOWN_MS = 2500L;
 
-  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+  private final ExecutorService executor = Executors.newFixedThreadPool(2);
   private final GeminiAccess gemini = new GeminiAccess();
   private final Map<String, Long> recentSenders = new ConcurrentHashMap<>();
   private final Map<String, Long> seenFingerprints = new ConcurrentHashMap<>();
@@ -123,18 +123,28 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       String speakingStyle = prefs.getString("speakingStyle", "anime");
       String proactivity = prefs.getString("proactivity", "balanced");
       String bgModel = prefs.getString("backgroundModel", "auto");
-      String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash") : bgModel;
+      String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash-lite") : bgModel;
       boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
-      List<String> candidates = GeminiAccess.buildCandidateModels(primaryModel, fallbackAllowed);
+      List<String> candidates = GeminiAccess.buildCandidateModels(primaryModel, fallbackAllowed, true);
+      String detectedLang = GeminiAccess.detectIncomingLanguage(incomingText, preferredLanguage);
+      String strictTurnLanguageRule;
+      if ("bn".equals(detectedLang)) {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI): Reply ONLY in Bengali written using English letters (Bengali transliteration, e.g. 'Ami ekhon busy achi, pore kotha bolchi'). NEVER reply in Hindi!";
+      } else if ("en".equals(detectedLang)) {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ENGLISH): Reply ONLY in clear, natural English.";
+      } else {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI / HINGLISH): Reply ONLY in natural Hindi written using English letters (Hinglish).";
+      }
 
-      String systemInstruction = "You are MYRAA replying on behalf of the user to an incoming WhatsApp message."
+      String systemInstruction = "You are Sefa AI replying concisely and naturally on behalf of the user to an incoming WhatsApp message."
         + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
-        + "\nWHATSAPP REPLY RULES:"
-        + "\n- Read the incoming message carefully and write ONE helpful, natural, complete reply ready to send on WhatsApp."
-        + "\n- Match the sender's language and script (Hindi, Hinglish, Bengali, Banglish, or English). Default to Hindi if unclear."
-        + "\n- Keep it respectful, friendly, clear, and concise (usually 1 to 3 sentences unless they asked a detailed question)."
-        + "\n- Do not include quotation marks, prefixes like 'MYRAA:', or markdown formatting unless natural."
-        + "\n- Do not invent personal promises, meetings, payments, or facts you do not know; if unsure, ask politely or say the user will confirm shortly.";
+        + "\n" + strictTurnLanguageRule
+        + "\nWHATSAPP AUTO-REPLY RULES:"
+        + "\n- Read the incoming message carefully (even with typos, slang, or short fragments) and write ONE natural, human-like, ready-to-send reply."
+        + "\n- Match the message's length: casual greeting -> 1 short natural sentence; specific question -> direct 1-2 sentence answer."
+        + "\n- If someone asks who you are / who is replying, answer naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" (or the equivalent in their active language)."
+        + "\n- Do not include quotation marks, prefixes like 'MYRAA:' or 'Sefa AI:', or markdown formatting."
+        + "\n- Do not invent personal promises, meetings, payments, or unknown facts; if confirmation is needed, politely say the user will reply shortly.";
 
       String senderKey = sender.toLowerCase(Locale.ROOT).trim();
       List<JSONObject> history = senderContext.get(senderKey);
@@ -154,7 +164,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         .put("role", "user")
         .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
 
-      String reply = gemini.generateReply(key, candidates, systemInstruction, contents, 1024, null);
+      String reply = gemini.generateReply(key, candidates, systemInstruction, contents, 256, null);
 
       synchronized (history) {
         history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));

@@ -153,6 +153,132 @@ public final class GeminiAccess {
     } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
   }
 
+  public interface StreamListener { void onDelta(String accumulatedText); }
+
+  private static void applyLowLatencyThinking(JSONObject genConfig, String modelId, boolean disableThinkingForModel) throws JSONException {
+    if (disableThinkingForModel || modelId == null) return;
+    String lower = modelId.toLowerCase(Locale.ROOT);
+    if (lower.contains("lite") || lower.contains("pro")) return;
+    if (lower.startsWith("gemini-2.5")) {
+      genConfig.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+    } else if (lower.startsWith("gemini-3")) {
+      genConfig.put("thinkingConfig", new JSONObject().put("thinkingLevel", "MINIMAL"));
+    }
+  }
+
+  private static boolean isThinkingError(int status, String errorPayload) {
+    return status == 400 && errorPayload != null && errorPayload.toLowerCase(Locale.ROOT).contains("thinking");
+  }
+
+  /** Stream a text reply chunk-by-chunk via SSE with automatic fallback to non-streaming / next model. */
+  public String streamReply(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      int maxOutputTokens,
+      boolean fastMode,
+      StreamListener listener,
+      ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
+    }
+    if (candidateModels == null || candidateModels.isEmpty()) {
+      throw new Failure("MODEL_FORMAT_INVALID", 0, "No valid Gemini model configured.");
+    }
+
+    Failure lastFailure = null;
+    for (int attempt = 0; attempt < candidateModels.size(); attempt++) {
+      String candidateModel = candidateModels.get(attempt);
+      if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
+
+      boolean stripThinking = false;
+      for (int pass = 0; pass < 2; pass++) {
+        JSONObject genConfig = new JSONObject().put("maxOutputTokens", Math.max(128, maxOutputTokens));
+        if (fastMode) applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
+
+        JSONObject request = new JSONObject()
+          .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
+          .put("contents", contents)
+          .put("generationConfig", genConfig);
+
+        HttpsURLConnection connection = null;
+        StringBuilder accumulated = new StringBuilder();
+        try {
+          connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + candidateModel + ":streamGenerateContent?alt=sse"));
+          if (observer != null) observer.opened(connection);
+          connection.setInstanceFollowRedirects(false);
+          connection.setRequestMethod("POST");
+          connection.setConnectTimeout(6000);
+          connection.setReadTimeout(22000);
+          connection.setDoOutput(true);
+          connection.setRequestProperty("Content-Type", "application/json");
+          connection.setRequestProperty("Accept", "text/event-stream");
+          connection.setRequestProperty("x-goog-api-key", key);
+          try (OutputStream out = connection.getOutputStream()) {
+            out.write(request.toString().getBytes(StandardCharsets.UTF_8));
+          }
+          int status = connection.getResponseCode();
+          if (status >= 200 && status < 300) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+              String line;
+              while ((line = reader.readLine()) != null) {
+                if (!line.startsWith("data:")) continue;
+                String jsonStr = line.substring(5).trim();
+                if (jsonStr.isEmpty() || "[DONE]".equals(jsonStr)) continue;
+                try {
+                  JSONObject chunk = new JSONObject(jsonStr);
+                  JSONArray candidates = chunk.optJSONArray("candidates");
+                  if (candidates == null || candidates.length() == 0) continue;
+                  JSONObject content = candidates.getJSONObject(0).optJSONObject("content");
+                  JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+                  if (parts == null) continue;
+                  boolean added = false;
+                  for (int i = 0; i < parts.length(); i++) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part != null && !part.optBoolean("thought", false)) {
+                      String delta = part.optString("text", "");
+                      if (!delta.isEmpty()) {
+                        accumulated.append(delta);
+                        added = true;
+                      }
+                    }
+                  }
+                  if (added && listener != null) {
+                    listener.onDelta(accumulated.toString());
+                  }
+                } catch (JSONException ignored) {}
+              }
+            }
+            String reply = accumulated.toString().trim();
+            if (!reply.isEmpty()) return reply;
+            break;
+          }
+
+          String errorPayload = read(connection.getErrorStream(), 65536);
+          if (!stripThinking && isThinkingError(status, errorPayload)) {
+            stripThinking = true;
+            continue;
+          }
+          lastFailure = failure(status, errorPayload);
+          boolean retryable = status == 404 || status == 429 || status >= 500;
+          if (!retryable) throw lastFailure;
+          break;
+        } catch (IOException ioError) {
+          if (accumulated.length() > 0) return accumulated.toString().trim();
+          if (attempt + 1 >= candidateModels.size()) {
+            return generateReply(key, candidateModels.subList(attempt, candidateModels.size()), systemInstruction, contents, maxOutputTokens, observer);
+          }
+          break;
+        } finally {
+          if (connection != null) connection.disconnect();
+          if (observer != null) observer.opened(null);
+        }
+      }
+    }
+    return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, observer);
+  }
+
   /** Generate a complete text reply with automatic model fallback across candidate models. */
   public String generateReply(
       String key,
@@ -167,42 +293,55 @@ public final class GeminiAccess {
     if (candidateModels == null || candidateModels.isEmpty()) {
       throw new Failure("MODEL_FORMAT_INVALID", 0, "No valid Gemini model configured.");
     }
-    JSONObject request = new JSONObject()
-      .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
-      .put("contents", contents)
-      .put("generationConfig", new JSONObject().put("maxOutputTokens", Math.max(512, maxOutputTokens)));
 
     String body = null;
     Failure lastFailure = null;
     for (int attempt = 0; attempt < candidateModels.size(); attempt++) {
       String candidateModel = candidateModels.get(attempt);
       if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
-      HttpsURLConnection connection = null;
-      try {
-        connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + candidateModel + ":generateContent"));
-        if (observer != null) observer.opened(connection);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestMethod("POST");
-        connection.setConnectTimeout(15000);
-        connection.setReadTimeout(60000);
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json");
-        connection.setRequestProperty("x-goog-api-key", key);
-        try (OutputStream out = connection.getOutputStream()) {
-          out.write(request.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        int status = connection.getResponseCode();
-        if (status >= 200 && status < 300) {
-          body = read(connection.getInputStream(), 1024 * 1024);
+      boolean stripThinking = false;
+      for (int pass = 0; pass < 2; pass++) {
+        JSONObject genConfig = new JSONObject().put("maxOutputTokens", Math.max(128, maxOutputTokens));
+        applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
+        JSONObject request = new JSONObject()
+          .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
+          .put("contents", contents)
+          .put("generationConfig", genConfig);
+
+        HttpsURLConnection connection = null;
+        try {
+          connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + candidateModel + ":generateContent"));
+          if (observer != null) observer.opened(connection);
+          connection.setInstanceFollowRedirects(false);
+          connection.setRequestMethod("POST");
+          connection.setConnectTimeout(6000);
+          connection.setReadTimeout(22000);
+          connection.setDoOutput(true);
+          connection.setRequestProperty("Content-Type", "application/json");
+          connection.setRequestProperty("x-goog-api-key", key);
+          try (OutputStream out = connection.getOutputStream()) {
+            out.write(request.toString().getBytes(StandardCharsets.UTF_8));
+          }
+          int status = connection.getResponseCode();
+          if (status >= 200 && status < 300) {
+            body = read(connection.getInputStream(), 1024 * 1024);
+            break;
+          }
+          String errorPayload = read(connection.getErrorStream(), 65536);
+          if (!stripThinking && isThinkingError(status, errorPayload)) {
+            stripThinking = true;
+            continue;
+          }
+          lastFailure = failure(status, errorPayload);
+          boolean retryable = status == 404 || status == 429 || status >= 500;
+          if (!retryable || attempt + 1 >= candidateModels.size()) throw lastFailure;
           break;
+        } finally {
+          if (connection != null) connection.disconnect();
+          if (observer != null) observer.opened(null);
         }
-        lastFailure = failure(status, read(connection.getErrorStream(), 65536));
-        boolean retryable = status == 404 || status == 429 || status >= 500;
-        if (!retryable || attempt + 1 >= candidateModels.size()) throw lastFailure;
-      } finally {
-        if (connection != null) connection.disconnect();
-        if (observer != null) observer.opened(null);
       }
+      if (body != null) break;
     }
     if (body == null) throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
     JSONObject result = new JSONObject(body);
@@ -229,44 +368,105 @@ public final class GeminiAccess {
   }
 
   public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed) {
+    return buildCandidateModels(configuredModel, fallbackAllowed, false);
+  }
+
+  public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed, boolean preferFast) {
+    List<String> defaults = preferFast
+      ? Arrays.asList("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.8-flash")
+      : Arrays.asList("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash");
     List<String> list = new ArrayList<>();
     if ("auto".equals(configuredModel) || configuredModel == null || configuredModel.trim().isEmpty()) {
-      list.addAll(Arrays.asList("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"));
+      list.addAll(defaults);
       return list;
     }
     list.add(configuredModel);
     if (fallbackAllowed) {
-      for (String fb : Arrays.asList("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")) {
+      for (String fb : defaults) {
         if (!fb.equals(configuredModel)) list.add(fb);
       }
     }
     return list;
   }
 
+  public static String detectIncomingLanguage(String text, String preferredLanguage) {
+    if (text != null && !text.trim().isEmpty()) {
+      for (int i = 0; i < text.length(); i++) {
+        char c = text.charAt(i);
+        if (c >= '\u0980' && c <= '\u09FF') return "bn";
+        if (c >= '\u0900' && c <= '\u097F') return "hi";
+      }
+      String lower = text.toLowerCase(Locale.ROOT);
+      int bnCount = countRegexMatches(lower, "\\b(kemon|korcho|korchi|korbo|koro|korben|korecho|koreche|korechi|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|asbo|ashbo|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|ekta|likhe|pathao|chobi|gaan|sotti|darun|khushi|khabo|kheyecho|bari|barite)\\b");
+      int hiCount = countRegexMatches(lower, "\\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|suno)\\b");
+      if (bnCount > 0 && bnCount >= hiCount) return "bn";
+      if (hiCount > 0 && hiCount > bnCount) return "hi";
+      if (lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night)\\b.*")) {
+        return "en";
+      }
+    }
+    if ("bn-IN".equals(preferredLanguage)) return "bn";
+    if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage) || "auto".equals(preferredLanguage)) return "en";
+    return "hi";
+  }
+
+  private static int countRegexMatches(String text, String pattern) {
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(text);
+    int count = 0;
+    while (m.find()) count++;
+    return count;
+  }
+
+  public static boolean isWritingTask(String text) {
+    if (text == null) return false;
+    String lower = text.toLowerCase(Locale.ROOT);
+    return lower.matches(".*\\b(write|draft|compose|create|generate|caption|description|email|mail|letter|bio|essay|paragraph|story|speech|wish|apology|invitation|leave application|formal|professional message|whatsapp message|reply to|reply for|likho|likh do|likh de|likhe dao|message banao|reply banao|caption dao|status dao)\\b.*");
+  }
+
+  public static String buildTurnDirective(String userText, String preferredLanguage) {
+    String lang = detectIncomingLanguage(userText, preferredLanguage);
+    boolean writing = isWritingTask(userText);
+    String langLine;
+    if ("bn".equals(lang)) {
+      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote Bengali. Reply strictly in Bengali written in English letters (Bengali transliteration, e.g. 'Ami bhalo achi, ki help korbo?'). NEVER force Hindi!";
+    } else if ("en".equals(lang)) {
+      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote English. Reply strictly in clear, natural English.";
+    } else {
+      langLine = "ACTIVE TURN LANGUAGE: User spoke/wrote Hindi/Hinglish. Reply naturally in Hindi written in English letters (Hinglish).";
+    }
+    String modeLine = writing
+      ? "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions."
+      : "LENGTH RULE: Match the user's message length. Keep replies short, natural, and crisp (1-2 sentences for casual queries; no rambling or repetition).";
+    return "\n" + langLine + "\n" + modeLine;
+  }
+
   public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity) {
     String langRule;
     if ("bn-IN".equals(preferredLanguage)) {
-      langRule = "Preferred default language: Bengali (বাংলা or Banglish if the user uses Roman script).";
+      langRule = "Preferred default language: Bengali using English letters (Romanized Bengali transliteration).";
     } else if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage)) {
-      langRule = "Preferred default language: English, unless the user writes or speaks in Hindi, Hinglish, or Bengali.";
+      langRule = "Preferred default language: English, unless the user writes or speaks in Bengali or Hindi/Hinglish.";
     } else {
-      langRule = "Default language: Hindi (हिन्दी). If the user has not clearly chosen another language, reply in natural Hindi.";
+      langRule = "Default language when ambiguous: Hindi using English letters (Hinglish). Never force Hindi if the user writes or speaks Bengali.";
     }
     String styleRule = "anime".equals(speakingStyle)
-      ? "Voice/persona style: Warm, expressive, friendly anime-companion energy while remaining genuinely helpful and clear."
-      : "Voice/persona style: Natural, calm, articulate, warm and grounded.";
+      ? "Voice/persona style: Warm, expressive, friendly, natural human-like assistant."
+      : "Voice/persona style: Natural, calm, articulate, and grounded.";
     String chattyRule = "quiet".equals(proactivity)
-      ? "Keep answers concise and direct without extra chatter."
+      ? "Keep answers ultra-short and direct with zero extra chatter."
       : "lively".equals(proactivity)
-        ? "Be engaging, attentive, and conversational while keeping answers complete and accurate."
-        : "Balance warmth and clarity so every reply is complete and directly answers the user's question.";
-    return "\n" + langRule
-      + "\nLANGUAGE AUTO-DETECTION: Always detect the language and script of the user's message and reply in that SAME language and script:"
-      + "\n- Hindi (Devanagari): reply in clear, natural Hindi."
-      + "\n- Hinglish (Hindi written in English letters, e.g. 'kya haal hai', 'batao'): reply naturally in Hinglish."
-      + "\n- Bengali (বাংলা script or Banglish like 'kemon acho', 'ki korcho'): reply naturally in Bengali matching their script."
-      + "\n- English: reply in clear, natural English."
-      + "\n- Adapt smoothly to the user's tone, formality (आप/तुम/তুমি/আপনি), and way of asking questions. Never give incomplete, random, or off-topic replies."
+        ? "Be warm and natural while still keeping replies concise and free of repetition."
+        : "Keep conversations natural and human-like, matching the user's length.";
+    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
+      + "\n" + langRule
+      + "\nLANGUAGE AUTO-DETECTION RULES:"
+      + "\n- Bengali (Bangla script or Banglish like 'kemon acho', 'ki korcho', 'ami bhalo achi'): Reply in Bengali using English letters (Bengali transliteration). NEVER force Hindi when speaking Bengali!"
+      + "\n- Hindi / Hinglish (Devanagari or Hinglish like 'kya haal hai', 'batao'): Reply in Hindi using English letters (Hinglish)."
+      + "\n- English: Reply in clear, natural English."
+      + "\nSHORT, NATURAL & SMART REPLIES:"
+      + "\n- Never send unnecessarily long messages. Short message -> short reply (1-2 sentences). Avoid repeated sentences and robotic filler."
+      + "\n- Understand typos, voice misspellings, short commands, and incomplete sentences seamlessly using current conversation context."
+      + "\n- AUTOMATIC WRITING: When asked to write a message, reply, caption, description, or email, create the complete, ready-to-send text immediately."
       + "\n" + styleRule
       + "\n" + chattyRule;
   }

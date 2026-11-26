@@ -116,10 +116,10 @@ function detectBrowserTtsLang(text: string, preferred: string): string {
   if (/[\u0980-\u09FF]/.test(text)) return 'bn-IN';
   if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
   const lower = text.toLowerCase();
-  if (/\b(kemon|korcho|bhalo|tumi|apni|ami|dhonnobad|nomoshkar)\b/.test(lower)) return 'bn-IN';
-  if (/\b(kya|kaise|kaisa|hai|hain|haan|nahi|mujhe|mera|tum|aap|karo|theek|thik|bhai|accha|namaste|shukriya|batao)\b/.test(lower)) {
-    return 'hi-IN';
-  }
+  const bnMatches = lower.match(/\b(kemon|korcho|korchi|korbo|koro|bhalo|valo|achen|acho|achi|ami|tumi|apni|amake|tomake|amar|tomar|apnar|kothay|ekhon|ajke|hoyeche|hobe|jabo|bolcho|bolchi|dao|nao|dhonnobad|nomoshkar|bangla|lagbe|chai)\b/g)?.length ?? 0;
+  const hiMatches = lower.match(/\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|nahi|mujhe|mera|meri|tum|aap|karo|theek|thik|bhai|accha|namaste|shukriya|batao|samjhao|kaun|kyun|abhi)\b/g)?.length ?? 0;
+  if (bnMatches > 0 && bnMatches >= hiMatches) return 'bn-IN';
+  if (hiMatches > 0 && hiMatches > bnMatches) return 'hi-IN';
   if (preferred === 'bn-IN' || preferred === 'en-IN' || preferred === 'en-US') return preferred;
   return 'hi-IN';
 }
@@ -454,10 +454,10 @@ export default function MobileApp() {
         const lang = nativeStateRef.current.language;
         const line =
           lang === 'bn-IN'
-            ? 'আমি এখানেই আছি — কোনো সাহায্য লাগলে বলো।'
+            ? 'Ami ekhon ekhane achi — kono help lagle bolo.'
             : lang === 'en-IN' || lang === 'en-US'
               ? 'Still here whenever you need me.'
-              : 'मैं यहीं हूँ — किसी भी काम में मदद चाहिए तो बताना।';
+              : 'Main yahin hoon — kisi bhi kaam mein help chahiye to batana.';
         setModelCaption(line);
       }
     }, 30000);
@@ -773,6 +773,18 @@ export default function MobileApp() {
         recordTrace(`wake:${String(event.transcript || '')}`);
         setNoticeText('Wake word heard!');
         toggleVoiceRef.current();
+        return;
+      }
+
+      if (event.type === 'reply-chunk' && event.id === requestIdRef.current) {
+        const partialText = String(event.text || '');
+        if (partialText) {
+          setUserCaption('');
+          setNoticeText('');
+          setModelCaption(partialText);
+          setCharacterState('talking');
+          avatarSystemRef.current?.setFrameInput({ activity: 'talking', emotion: detectEmotionFromText(partialText) });
+        }
         return;
       }
 
@@ -1221,7 +1233,7 @@ export default function MobileApp() {
       if (!text || textBusy) return;
       if (wasAwayRef.current && extRef.current.returnGreeting && !nativeStateRef.current.dndManual) {
         wasAwayRef.current = false;
-        setNoticeText(nativeStateRef.current.language === 'bn-IN' ? 'স্বাগতম!' : 'वापस स्वागत है!');
+        setNoticeText(nativeStateRef.current.language === 'bn-IN' ? 'Swagotom!' : 'Wapas swagat hai!');
       } else {
         wasAwayRef.current = false;
       }
@@ -1339,7 +1351,7 @@ export default function MobileApp() {
       setUserCaption(text);
       setModelCaption('');
       setCharacterState('thinking');
-      setNoticeText('Thinking…');
+      setNoticeText('');
       appendMessageLog('user', text);
       recordTrace(`chat:${text.slice(0, 40)}`);
       avatarSystemRef.current?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
@@ -1887,10 +1899,10 @@ export default function MobileApp() {
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTextType}
-                initial={{ opacity: 0, y: 12, filter: 'blur(6px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -12, filter: 'blur(6px)' }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
                 className="flex flex-col items-center justify-center w-full"
               >
                 {activeTextType === 'model' && (

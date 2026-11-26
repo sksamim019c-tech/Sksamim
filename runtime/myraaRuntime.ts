@@ -157,10 +157,13 @@ export class MyraaRuntime {
     this.utilities = new UtilityScheduler(dataDir, (event) => this.onUtilityFired(event));
     this.poses = new PoseStore(dataDir);
     this.characters = new CharacterLibrary();
-    this.textChat = new TextConversation(dataDir,
+    this.textChat = new TextConversation(
+      dataDir,
       (request, signal) => this.router.generate('conversation', request, { tools: true, signal }),
-      goal => this.manager.start(goal, 'text').id,
-      query => options.recall(query, 6));
+      (goal) => this.manager.start(goal, 'text').id,
+      (query) => options.recall(query, 6),
+      (request, signal) => this.router.stream('conversation', request, { signal, timeoutMs: 35_000 }),
+    );
   }
 
   async initialize(): Promise<void> {
@@ -516,6 +519,69 @@ export class MyraaRuntime {
       try { return await this.textChat.send(String(req.body?.text || ''), controller.signal); }
       finally { res.removeListener('close', close); }
     }));
+
+    app.post('/api/chat/stream', async (req, res) => {
+      const text = String(req.body?.text || '');
+      const local = parseCharacterCommand(text);
+      if (local) {
+        let localText = '';
+        if (local.action === 'follow_cursor') {
+          const settings = await this.settings.update({ character: { eyeFollowCursor: true } });
+          localText = settings.character.eyeFollowCursor ? 'Cursor following is on.' : 'Cursor following could not be enabled.';
+        } else if (local.action === 'next_character') {
+          const characters = await this.characters.list();
+          if (!characters.length) localText = 'There is no additional imported character to switch to.';
+          else {
+            const current = this.settings.get().character.activeCharacterId;
+            const next = characters[(characters.findIndex((c) => c.id === current) + 1) % characters.length];
+            const saved = await this.settings.update({ character: { activeCharacterId: next.id } });
+            localText = saved.character.activeCharacterId === next.id ? `Selected ${next.displayName}.` : 'Character selection could not be saved.';
+          }
+        } else {
+          if (this.settings.get().companion.enabled) this.companionCommand(local.side ? `sit_${local.side}` : local.action);
+          else appEvents.publish('character.command', local);
+          localText = local.side
+            ? `Requested sitting on the ${local.side} side${this.settings.get().companion.enabled ? ' of your desktop' : ' (enable the desktop companion to position her outside this window)'}.`
+            : `Requested: ${local.action.replace('_', ' ')}.`;
+        }
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.write(`data: ${JSON.stringify({ type: 'done', text: localText, modelId: 'local-character' })}\n\n`);
+        res.end();
+        return;
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+      const controller = new AbortController();
+      const close = () => { if (!res.writableEnded) controller.abort(); };
+      res.on('close', close);
+      try {
+        const result = await this.textChat.sendStream(
+          text,
+          (accumulated) => {
+            if (!res.writableEnded) {
+              res.write(`data: ${JSON.stringify({ type: 'chunk', text: accumulated })}\n\n`);
+            }
+          },
+          controller.signal,
+        );
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'done', ...result })}\n\n`);
+          res.end();
+        }
+      } catch (error) {
+        if (!res.writableEnded) {
+          const msg = error instanceof ModelError ? error.userMessage : error instanceof Error ? error.message : String(error);
+          res.write(`data: ${JSON.stringify({ type: 'error', error: msg })}\n\n`);
+          res.end();
+        }
+      } finally {
+        res.removeListener('close', close);
+      }
+    });
 
     // models
     app.get("/api/models", wrap(() => ({

@@ -804,6 +804,7 @@ public class MainActivity extends Activity {
         String proactivity = prefs.getString("proactivity", "balanced");
         String systemInstruction = personality
           + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity)
+          + GeminiAccess.buildTurnDirective(text, preferredLang)
           + buildMemoryContextSnippet()
           + "\nYou are on Android. You can open installed apps, search YouTube/web, and prepare WhatsApp drafts through mobile actions when requested. Do not claim an action occurred unless it ran.";
 
@@ -812,11 +813,26 @@ public class MainActivity extends Activity {
         if (!"auto".equals(configuredModel) && !configuredModel.matches("[A-Za-z0-9._-]{1,100}")) {
           throw new Exception("Invalid saved model identifier.");
         }
-        List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed);
-        String reply = provider.generateReply(key, candidatesToTry, systemInstruction, contents, 4096, conn -> {
-          activeConnection = conn;
-          if (conn != null && generation.get() != token) conn.disconnect();
-        });
+        final boolean writingTask = GeminiAccess.isWritingTask(text);
+        final int maxTokens = writingTask ? 2048 : 640;
+        final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !writingTask);
+        final String reply = provider.streamReply(
+          key,
+          candidatesToTry,
+          systemInstruction,
+          contents,
+          maxTokens,
+          !writingTask,
+          partial -> {
+            if (generation.get() == token && partial != null && !partial.isEmpty()) {
+              emit(json("type", "reply-chunk", "id", id, "text", partial));
+            }
+          },
+          conn -> {
+            activeConnection = conn;
+            if (conn != null && generation.get() != token) conn.disconnect();
+          }
+        );
 
         synchronized (chatLock) {
           if (generation.get() != token) return;
@@ -851,20 +867,10 @@ public class MainActivity extends Activity {
   }
 
   private static String detectSpeechLocale(String text, String preferredLanguage) {
-    if (text != null) {
-      for (int i = 0; i < text.length(); i++) {
-        char c = text.charAt(i);
-        if (c >= '\u0980' && c <= '\u09FF') return "bn-IN";
-        if (c >= '\u0900' && c <= '\u097F') return "hi-IN";
-      }
-      String lower = text.toLowerCase(Locale.ROOT);
-      if (lower.matches(".*\\b(kemon|korcho|bhalo|tumi|apni|ami|achen|bangla|dhonnobad|nomoshkar)\\b.*")) return "bn-IN";
-      if (lower.matches(".*\\b(kya|kaise|kaisa|hai|hain|haan|nahi|mujhe|mera|tum|aap|karo|theek|thik|bhai|dost|accha|achha|namaste|shukriya|batao|samjhao)\\b.*")) return "hi-IN";
-    }
-    if ("bn-IN".equals(preferredLanguage)) return "bn-IN";
-    if ("en-US".equals(preferredLanguage)) return "en-US";
-    if ("en-IN".equals(preferredLanguage)) return "en-IN";
-    return "en-IN";
+    String lang = GeminiAccess.detectIncomingLanguage(text, preferredLanguage);
+    if ("bn".equals(lang)) return "bn-IN";
+    if ("hi".equals(lang)) return "hi-IN";
+    return "en-US".equals(preferredLanguage) ? "en-US" : "en-IN";
   }
 
   private void selectClearVoiceForLocale(Locale target) {
@@ -1023,8 +1029,8 @@ public class MainActivity extends Activity {
             "instruction", personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
-              + "\nThis app was developed by SK SEFA (Founder & Developer) and HACKING CYBER (Developer) of HACK ADVANCE x HACKER CYBER. If asked who made you, say so."
-              + "\nYou are MYRAA on Android. Speak clearly and naturally. Use the mobile_action tool for opening installed apps, YouTube searches, Chrome/web searches and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp. If permission_required, explain how to enable the permission or return to MYRAA. These tools do not provide arbitrary phone UI, desktop, file or screen control."));
+              + "\nThis app was developed by SK SEFA (Founder & Developer) and HACKING CYBER (Developer) of HACK ADVANCE x HACKER CYBER. Whenever asked who you are, say naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" If asked who made you, mention your developers."
+              + "\nYou are Sefa AI (MYRAA) on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali, Hindi/Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, YouTube searches, Chrome/web searches and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp. If permission_required, explain how to enable the permission or return to MYRAA."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",

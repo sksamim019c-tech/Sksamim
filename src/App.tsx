@@ -633,12 +633,53 @@ export default function App() {
     const controller = new AbortController();
     textAbortRef.current = controller;
     try {
-      const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal: controller.signal });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Text chat failed (${response.status}).`);
-      setModelCaption(result.text);
-      setActiveEmotion(detectEmotionFromText(result.text));
-      setUserCaption('');
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const fallback = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        });
+        const result = await fallback.json();
+        if (!fallback.ok) throw new Error(result.error || `Text chat failed (${fallback.status}).`);
+        setModelCaption(result.text);
+        setActiveEmotion(detectEmotionFromText(result.text));
+        setUserCaption('');
+      } else {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalText = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const payload = JSON.parse(line.slice(6)) as { type?: string; text?: string; error?: string };
+            if (payload.type === 'error') throw new Error(payload.error || 'Text chat failed.');
+            if (payload.type === 'chunk' && typeof payload.text === 'string') {
+              finalText = payload.text;
+              setModelCaption(finalText);
+              setUserCaption('');
+              setCharacterState('talking');
+            } else if (payload.type === 'done' && typeof payload.text === 'string') {
+              finalText = payload.text;
+              setModelCaption(finalText);
+              setActiveEmotion(detectEmotionFromText(finalText));
+              setUserCaption('');
+            }
+          }
+        }
+      }
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : String(error));
       setTextMessage(text);
