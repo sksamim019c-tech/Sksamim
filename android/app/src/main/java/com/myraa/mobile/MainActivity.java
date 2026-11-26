@@ -206,24 +206,25 @@ public class MainActivity extends Activity {
     }
     private void configureSettings(String raw, boolean checkOnly) {
       try {
-        JSONObject input = new JSONObject(raw);
-        String model = input.optString("model", "gemini-3.5-flash");
+        final JSONObject input = new JSONObject(raw);
+        final String model = input.optString("model", "gemini-3.5-flash");
         if (!"auto".equals(model) && !model.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Gemini model identifier.");
-        String verifyModel = "auto".equals(model) ? "gemini-3.5-flash" : model;
-        String liveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"));
+        final String verifyModel = "auto".equals(model) ? "gemini-3.5-flash" : model;
+        final String liveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"));
         if (!liveModel.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Live voice model identifier.");
-        String quality = input.optString("quality", "low");
+        final String quality = input.optString("quality", "low");
         if (!Arrays.asList("low", "balanced", "high").contains(quality)) throw new Exception("Invalid graphics preset.");
-        String language = input.optString("language", "hi-IN");
+        final String language = input.optString("language", "hi-IN");
         if (!Arrays.asList("hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
-        String voiceName = input.optString("voiceName", prefs.getString("voiceName", "Aoede"));
-        if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
-        String speakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "anime"));
-        if (!Arrays.asList("natural", "anime").contains(speakingStyle)) speakingStyle = "anime";
-        int voicePitch = Math.max(0, Math.min(5, input.optInt("voicePitch", prefs.getInt("voicePitch", 0))));
-        boolean dndManual = input.optBoolean("dndManual", prefs.getBoolean("dndManual", false));
-        boolean fallbackAllowed = input.optBoolean("fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
-        String key = input.optString("key", "").trim();
+        final String rawVoiceName = input.optString("voiceName", prefs.getString("voiceName", "Aoede"));
+        final String voiceName = rawVoiceName.matches("[A-Za-z0-9_-]{1,40}") ? rawVoiceName : "Aoede";
+        final String rawSpeakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "anime"));
+        final String speakingStyle = Arrays.asList("natural", "anime").contains(rawSpeakingStyle) ? rawSpeakingStyle : "anime";
+        final int voicePitch = Math.max(0, Math.min(5, input.optInt("voicePitch", prefs.getInt("voicePitch", 0))));
+        final boolean dndManual = input.optBoolean("dndManual", prefs.getBoolean("dndManual", false));
+        final boolean fallbackAllowed = input.optBoolean("fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
+        final boolean spokenReplies = input.optBoolean("spokenReplies", false);
+        final String key = input.optString("key", "").trim();
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking Google key and model access…" : key.isEmpty() ? "Saving settings…" : "Checking the new key before saving…"));
         settingsNetwork.execute(() -> {
@@ -242,7 +243,7 @@ public class MainActivity extends Activity {
               if (!checkOnly) {
                 if (!key.isEmpty()) writeKey(edit, key);
                 edit.putString("model", model).putString("quality", quality).putString("language", language)
-                  .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
+                  .putBoolean("spokenReplies", spokenReplies)
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
                   .putString("speakingStyle", speakingStyle)
