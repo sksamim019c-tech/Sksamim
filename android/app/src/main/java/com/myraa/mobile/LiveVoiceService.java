@@ -31,9 +31,9 @@ public final class LiveVoiceService extends Service {
     running = true;
     if (Settings.canDrawOverlays(this) && chip == null) {
       try {
-        windows=getSystemService(WindowManager.class);chip=new LinearLayout(this);chip.setPadding(6,4,6,4);chip.setBackgroundColor(0xee17252a);
-        Button back=new Button(this);back.setText("MYRAA · mic on");back.setTextSize(11);back.setOnClickListener(v->startActivity(new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP)));
-        Button end=new Button(this);end.setText("Stop");end.setTextSize(11);end.setOnClickListener(v->end());chip.addView(back);chip.addView(end);
+        windows=getSystemService(WindowManager.class);chip=new LinearLayout(this);chip.setPadding(10,6,10,6);chip.setBackgroundColor(0xe6090b16);
+        Button back=new Button(this);back.setText("MYRAA · live");back.setTextSize(11);back.setTextColor(0xff67e8f9);back.setBackgroundColor(0x00000000);back.setOnClickListener(v->startActivity(new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        Button end=new Button(this);end.setText("Stop");end.setTextSize(11);end.setTextColor(0xfffda4af);end.setBackgroundColor(0x00000000);end.setOnClickListener(v->end());chip.addView(back);chip.addView(end);
         WindowManager.LayoutParams layout=new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);
         layout.gravity=Gravity.TOP|Gravity.END;layout.y=70;windows.addView(chip,layout);overlayVisible=true;
       } catch (RuntimeException ignored) {chip=null;overlayVisible=false;}

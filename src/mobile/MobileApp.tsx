@@ -20,6 +20,8 @@ import {
   ArrowRight,
   PartyPopper,
   Upload,
+  EyeOff,
+  Minimize2,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
@@ -44,8 +46,11 @@ import {
   openExternalUrl,
   saveExtendedSettings,
   savePreviewNativeState,
+  type BackgroundStatus,
+  type MobileBridge,
   type MobileExtendedSettings,
   type NativeState,
+  type WhatsAppAutoReplyState,
 } from './mobileTypes';
 
 interface PendingMobileApproval {
@@ -58,6 +63,66 @@ interface PendingMobileApproval {
 
 const MEMORIES_STORAGE_KEY = 'myraa.mobile.memories.v2';
 const OFFLINE_BYPASS_KEY = 'myraa:mobile-offline-session';
+const PREVIEW_AUTOREPLY_KEY = 'myraa.mobile.preview.autoreply.v1';
+
+const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
+  enabled: false,
+  autoSend: true,
+  includeGroups: false,
+  notificationAccessGranted: false,
+  batteryOptimizationIgnored: false,
+  logs: [],
+};
+
+function loadAutoReplyState(bridge?: MobileBridge): WhatsAppAutoReplyState {
+  if (bridge?.getWhatsAppAutoReplyState) {
+    try {
+      return { ...DEFAULT_AUTOREPLY_STATE, ...JSON.parse(bridge.getWhatsAppAutoReplyState()) };
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_AUTOREPLY_KEY);
+    if (raw) return { ...DEFAULT_AUTOREPLY_STATE, ...JSON.parse(raw) };
+  } catch {
+    /* ignore */
+  }
+  return { ...DEFAULT_AUTOREPLY_STATE };
+}
+
+function loadBackgroundStatus(bridge?: MobileBridge): BackgroundStatus | null {
+  if (bridge?.getBackgroundStatus) {
+    try {
+      return JSON.parse(bridge.getBackgroundStatus()) as BackgroundStatus;
+    } catch {
+      return null;
+    }
+  }
+  return {
+    notificationAccessGranted: false,
+    batteryOptimizationIgnored: false,
+    floatingControlsAllowed: false,
+    liveServiceRunning: false,
+    autoReplyActive: false,
+    speechRecognizerAvailable:
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as Record<string, unknown>).SpeechRecognition || (window as unknown as Record<string, unknown>).webkitSpeechRecognition),
+    micPermissionGranted: false,
+  };
+}
+
+function detectBrowserTtsLang(text: string, preferred: string): string {
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn-IN';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
+  const lower = text.toLowerCase();
+  if (/\b(kemon|korcho|bhalo|tumi|apni|ami|dhonnobad|nomoshkar)\b/.test(lower)) return 'bn-IN';
+  if (/\b(kya|kaise|kaisa|hai|hain|haan|nahi|mujhe|mera|tum|aap|karo|theek|thik|bhai|accha|namaste|shukriya|batao)\b/.test(lower)) {
+    return 'hi-IN';
+  }
+  if (preferred === 'bn-IN' || preferred === 'en-IN' || preferred === 'en-US') return preferred;
+  return 'hi-IN';
+}
 
 function loadInitialMemories(): Memory[] {
   const bridge = getMobileBridge();
@@ -100,12 +165,12 @@ function persistMemories(memories: Memory[]) {
 
 function detectEmotionFromText(text: string): MyraaEmotion {
   const lower = text.toLowerCase();
-  if (lower.includes('haha') || lower.includes('lol') || lower.includes('funny') || lower.includes('hehe')) return 'playful';
-  if (lower.includes('happy') || lower.includes('glad') || lower.includes('love') || lower.includes('smile')) return 'happy';
-  if (lower.includes('wow') || lower.includes('awesome') || lower.includes('amazing') || lower.includes('yay')) return 'excited';
-  if (lower.includes('curious') || lower.includes('why') || lower.includes('how') || lower.includes('wonder')) return 'curious';
-  if (lower.includes('think') || lower.includes('hmmm') || lower.includes('let me see')) return 'thinking';
-  if (lower.includes('sorry') || lower.includes('sad') || lower.includes('regret')) return 'sad';
+  if (/haha|lol|funny|hehe|हाहा|मज़े|मजाक|হাসি|মজা/.test(lower)) return 'playful';
+  if (/happy|glad|love|smile|खुश|अच्छा|प्यार|मुस्कान|বढ़िया|মस्त|ভালো|খুশি/.test(lower)) return 'happy';
+  if (/wow|awesome|amazing|yay|वाह|कमाल|गजब|দারুণ|অসাধারণ/.test(lower)) return 'excited';
+  if (/curious|why|how|wonder|क्यों|कैसे|क्या बात|কেন|কিভাবে/.test(lower)) return 'curious';
+  if (/think|hmmm|let me see|सोच|देखती हूँ|ভাবছি/.test(lower)) return 'thinking';
+  if (/sorry|sad|regret|माफ़|माफ|दुख|अफसोस|দুঃখিত/.test(lower)) return 'sad';
   return 'idle';
 }
 
@@ -187,6 +252,9 @@ export default function MobileApp() {
 
   const [memories, setMemories] = useState<Memory[]>(() => loadInitialMemories());
   const [pendingApproval, setPendingApproval] = useState<PendingMobileApproval | null>(null);
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
+  const [autoReplyState, setAutoReplyState] = useState<WhatsAppAutoReplyState>(() => loadAutoReplyState(bridge));
+  const [backgroundStatus, setBackgroundStatus] = useState<BackgroundStatus | null>(() => loadBackgroundStatus(bridge));
 
   const [avatarLoaded, setAvatarLoaded] = useState(false);
   const [fullBody, setFullBody] = useState(true);
@@ -203,6 +271,12 @@ export default function MobileApp() {
   const requestIdRef = useRef('');
   const pendingTextRef = useRef('');
   const lastReplyRef = useRef('');
+  const voiceOriginatedRef = useRef(false);
+  const browserSpeechRecRef = useRef<{ abort: () => void; stop: () => void } | null>(null);
+  const prevClothRef = useRef(ext.clothEnabled);
+  const lastActivityAtRef = useRef(Date.now());
+  const wasAwayRef = useRef(false);
+  const traceEventsRef = useRef<string[]>([]);
   const liveTranscriptRef = useRef<{ role: 'user' | 'model'; text: string }>({ role: 'model', text: '' });
   const backgroundLiveRef = useRef(false);
   const permissionPromptRef = useRef(false);
@@ -218,9 +292,15 @@ export default function MobileApp() {
   const modelPopoverRef = useRef<HTMLDivElement>(null);
   const wakeDetectorRef = useRef<MyraaWakeWordDetector | null>(null);
   const toggleVoiceRef = useRef<() => void>(() => {});
+  const sendTextPromptRef = useRef<(text: string, fromVoice?: boolean) => Promise<void>>(async () => {});
   const [messagesLog, setMessagesLog] = useState<Array<{ role: string; text: string }>>(() =>
     loadNativeState().history.slice(-8).map((h) => ({ role: h.role, text: h.text })),
   );
+
+  const recordTrace = useCallback((line: string) => {
+    const entry = `${new Date().toISOString().slice(11, 19)} ${line}`;
+    traceEventsRef.current = [...traceEventsRef.current.slice(-19), entry];
+  }, []);
 
   const appendMessageLog = useCallback((role: string, text: string) => {
     setMessagesLog((prev) => [...prev.slice(-19), { role, text }]);
@@ -237,6 +317,40 @@ export default function MobileApp() {
       return next;
     });
   }, []);
+
+  const speakWithAssistantVoice = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean || nativeStateRef.current.dndManual) return;
+      if (bridge) {
+        bridge.speak(clean);
+        return;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(clean);
+        const lang = detectBrowserTtsLang(clean, nativeStateRef.current.language);
+        u.lang = lang;
+        u.volume = 1.0;
+        u.rate = 0.98;
+        const pitch = Math.max(0, Math.min(5, nativeStateRef.current.voicePitch ?? 0));
+        u.pitch = 1.0 + pitch * 0.08;
+        const voices = window.speechSynthesis.getVoices?.() || [];
+        const match = voices.find((v) => v.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+        if (match) u.voice = match;
+        u.onstart = () => setLocalSpeaking(true);
+        u.onend = () => setLocalSpeaking(false);
+        u.onerror = () => setLocalSpeaking(false);
+        window.speechSynthesis.speak(u);
+      }
+    },
+    [bridge],
+  );
+
+  const refreshBackgroundStatus = useCallback(() => {
+    setBackgroundStatus(loadBackgroundStatus(bridge));
+    setAutoReplyState(loadAutoReplyState(bridge));
+  }, [bridge]);
 
   // Load 3D CharacterSystem safely (gracefully falls back to CSS holographic core when Evelyn asset isn't bundled)
   const loadAvatar = useCallback(
@@ -319,6 +433,38 @@ export default function MobileApp() {
   }, [ext.realism, ext.eyeFollowCursor]);
 
   useEffect(() => {
+    if (prevClothRef.current !== ext.clothEnabled) {
+      prevClothRef.current = ext.clothEnabled;
+      void loadAvatar(nativeStateRef.current.quality);
+    }
+  }, [ext.clothEnabled, loadAvatar]);
+
+  useEffect(() => {
+    if (!ext.autoStart && !ext.awayCheckin) return;
+    const timer = setInterval(() => {
+      const idleMs = Date.now() - lastActivityAtRef.current;
+      if (
+        extRef.current.awayCheckin &&
+        !wasAwayRef.current &&
+        !nativeStateRef.current.dndManual &&
+        extRef.current.proactivity !== 'quiet' &&
+        idleMs >= extRef.current.awayAfterMin * 60_000
+      ) {
+        wasAwayRef.current = true;
+        const lang = nativeStateRef.current.language;
+        const line =
+          lang === 'bn-IN'
+            ? 'আমি এখানেই আছি — কোনো সাহায্য লাগলে বলো।'
+            : lang === 'en-IN' || lang === 'en-US'
+              ? 'Still here whenever you need me.'
+              : 'मैं यहीं हूँ — किसी भी काम में मदद चाहिए तो बताना।';
+        setModelCaption(line);
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [ext.autoStart, ext.awayCheckin]);
+
+  useEffect(() => {
     const host = avatarHostRef.current;
     if (!host) return;
     const ro = new ResizeObserver(() => {
@@ -332,14 +478,20 @@ export default function MobileApp() {
 
   // Diagnostics hook for Android tests & System Debug View
   const getDiagnostics = useCallback(
-    () =>
-      avatarSystemRef.current?.diagnostics ?? {
+    () => ({
+      ...(avatarSystemRef.current?.diagnostics ?? {
         loaded: true,
         fallback: 'dark-myraa-core',
         graphicsQuality: nativeStateRef.current.quality,
         running: foregroundRef.current && !document.hidden,
-      },
-    [],
+      }),
+      language: nativeStateRef.current.language,
+      proactivity: extRef.current.proactivity,
+      backgroundModel: extRef.current.backgroundModel,
+      whatsappAutoReply: autoReplyState.enabled && autoReplyState.notificationAccessGranted,
+      ...(extRef.current.verboseLogs ? { trace: traceEventsRef.current } : {}),
+    }),
+    [autoReplyState.enabled, autoReplyState.notificationAccessGranted],
   );
 
   useEffect(() => {
@@ -381,8 +533,49 @@ export default function MobileApp() {
         };
       }
 
+      if (
+        actionObj.action === 'whatsapp_message' &&
+        !/^\+?[0-9\s-]{6,}$/.test(actionObj.recipient.trim())
+      ) {
+        const contactsPolicy: Decision = extRef.current.permissions.READ_CONTACTS ?? 'allow';
+        if (contactsPolicy === 'deny') {
+          return {
+            status: 'denied',
+            message: 'Reading contacts is blocked in Safety settings. Allow Read contacts or enter a full phone number.',
+          };
+        }
+        if (contactsPolicy === 'ask') {
+          const contactsDecision = await new Promise<'allow_once' | 'allow_always' | 'deny'>((resolve) => {
+            setPendingApproval({
+              id: crypto.randomUUID(),
+              capability: 'READ_CONTACTS',
+              label: 'Read contacts',
+              description: `Look up "${actionObj.recipient}" in saved phone contacts for WhatsApp draft.`,
+              resolve,
+            });
+          });
+          setPendingApproval(null);
+          if (contactsDecision === 'deny') {
+            return { status: 'denied', message: 'Cancelled: Contact lookup was not approved.' };
+          }
+          if (contactsDecision === 'allow_always') {
+            updateExt({ permissions: { ...extRef.current.permissions, READ_CONTACTS: 'allow' } });
+          }
+        }
+      }
+
+      const recipientKey =
+        actionObj.action === 'whatsapp_message' ? actionObj.recipient.trim().toLowerCase() : '';
+      const isTrustedRecipient =
+        Boolean(recipientKey) &&
+        (extRef.current.trustedRecipients || []).some((r) => r.trim().toLowerCase() === recipientKey);
+
+      const mode = extRef.current.messageConfirmation;
       const needsMessagePrompt =
-        actionObj.action === 'whatsapp_message' && extRef.current.messageConfirmation === 'always_confirm';
+        actionObj.action === 'whatsapp_message' &&
+        (mode === 'always_confirm' ||
+          mode === 'never_without_preview' ||
+          (!isTrustedRecipient && (mode === 'confirm_new_recipients' || mode === 'trusted_without_confirmation')));
 
       if (policy === 'ask' || needsMessagePrompt) {
         const decision = await new Promise<'allow_once' | 'allow_always' | 'deny'>((resolve) => {
@@ -399,11 +592,16 @@ export default function MobileApp() {
           return { status: 'denied', message: `Cancelled: ${meta.label} was not approved.` };
         }
         if (decision === 'allow_always') {
+          const trusted =
+            actionObj.action === 'whatsapp_message' && recipientKey && !isTrustedRecipient
+              ? [...(extRef.current.trustedRecipients || []), actionObj.recipient.trim()]
+              : extRef.current.trustedRecipients;
           updateExt({
             permissions: {
               ...extRef.current.permissions,
               [meta.capability]: 'allow',
             },
+            trustedRecipients: trusted,
           });
         }
       }
@@ -416,7 +614,8 @@ export default function MobileApp() {
       }
 
       const id = crypto.randomUUID();
-      return new Promise((resolve) => {
+      recordTrace(`action:${actionObj.action}`);
+      const res: any = await new Promise((resolve) => {
         const timer = setTimeout(() => {
           actionRequestsRef.current.delete(id);
           bridge.cancelMobileAction(id);
@@ -428,8 +627,17 @@ export default function MobileApp() {
         actionRequestsRef.current.set(id, { resolve, timer });
         bridge.mobileAction(id, name, JSON.stringify(rawArgs));
       });
+      if (
+        res?.message &&
+        !nativeStateRef.current.dndManual &&
+        (extRef.current.speakTaskUpdates === 'all' ||
+          (extRef.current.speakTaskUpdates === 'important' && res.status && res.status !== 'ok'))
+      ) {
+        speakWithAssistantVoice(res.message);
+      }
+      return res;
     },
-    [bridge, updateExt],
+    [bridge, recordTrace, speakWithAssistantVoice, updateExt],
   );
 
   // Native bridge events listener
@@ -508,12 +716,71 @@ export default function MobileApp() {
         const nextState: NativeState = { ...DEFAULT_STATE_FALLBACK, ...event.state };
         setNativeState(nextState);
         setMessagesLog((nextState.history || []).slice(-8).map((h) => ({ role: h.role, text: h.text })));
+        setAutoReplyState(loadAutoReplyState(bridge));
+        setBackgroundStatus(loadBackgroundStatus(bridge));
+        return;
+      }
+
+      if (event.type === 'whatsapp-autoreply-state') {
+        if (event.data) setAutoReplyState({ ...DEFAULT_AUTOREPLY_STATE, ...event.data });
+        if (event.state) setNativeState({ ...DEFAULT_STATE_FALLBACK, ...event.state });
+        setBackgroundStatus(loadBackgroundStatus(bridge));
+        return;
+      }
+
+      if (event.type === 'whatsapp-autoreply-event') {
+        if (event.state) setNativeState({ ...DEFAULT_STATE_FALLBACK, ...event.state });
+        setAutoReplyState(loadAutoReplyState(bridge));
+        setBackgroundStatus(loadBackgroundStatus(bridge));
+        if (event.entry?.sender) {
+          recordTrace(`wa:${event.entry.status}:${event.entry.sender}`);
+          setNoticeText(`WhatsApp auto-reply ${event.entry.status} (${event.entry.sender})`);
+        }
+        return;
+      }
+
+      if (event.type === 'voice-input-state') {
+        setVoiceInputActive(Boolean(event.active));
+        if (event.active) {
+          setNoticeText('Listening… speak in Hindi, Bengali, Hinglish or English.');
+        }
+        return;
+      }
+
+      if (event.type === 'voice-input-partial') {
+        setUserCaption(String(event.text || ''));
+        return;
+      }
+
+      if (event.type === 'voice-input-result') {
+        setVoiceInputActive(false);
+        const transcript = String(event.text || '').trim();
+        if (transcript) {
+          recordTrace(`voice-in:${transcript.slice(0, 40)}`);
+          void sendTextPromptRef.current(transcript, true);
+        }
+        return;
+      }
+
+      if (event.type === 'voice-input-error') {
+        setVoiceInputActive(false);
+        const msg = String(event.message || 'Voice input stopped.');
+        setNoticeText(msg);
+        return;
+      }
+
+      if (event.type === 'wake-word-triggered') {
+        recordTrace(`wake:${String(event.transcript || '')}`);
+        setNoticeText('Wake word heard!');
+        toggleVoiceRef.current();
         return;
       }
 
       if (event.type === 'reply' && event.id === requestIdRef.current) {
         setTextBusy(false);
         const replyText = String(event.text || '');
+        const wasVoicePrompt = voiceOriginatedRef.current;
+        voiceOriginatedRef.current = false;
         lastReplyRef.current = replyText;
         pendingTextRef.current = '';
         setUserCaption('');
@@ -525,6 +792,11 @@ export default function MobileApp() {
         avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'happy' });
         if (bridge) {
           setNativeState(loadNativeState());
+          if (wasVoicePrompt && !nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+            bridge.speak(replyText);
+          }
+        } else if (wasVoicePrompt) {
+          speakWithAssistantVoice(replyText);
         }
         return;
       }
@@ -536,6 +808,7 @@ export default function MobileApp() {
         setNoticeText(msg);
         setErrorText(msg);
         if (event.service === 'text' || event.id === requestIdRef.current) {
+          voiceOriginatedRef.current = false;
           setTextBusy(false);
           setCharacterState('idle');
           if (pendingTextRef.current) {
@@ -561,7 +834,7 @@ export default function MobileApp() {
         delete (window as unknown as { MyraaEvents?: (e: any) => void }).MyraaEvents;
       }
     };
-  }, [appendMessageLog, bridge, loadAvatar, stopVoice]);
+  }, [appendMessageLog, bridge, loadAvatar, recordTrace, speakWithAssistantVoice, stopVoice]);
 
   // Lifecycle handlers (foreground / background / stop notification)
   useEffect(() => {
@@ -572,6 +845,7 @@ export default function MobileApp() {
         bridge?.stopSpeech();
       } else {
         avatarSystemRef.current?.start();
+        refreshBackgroundStatus();
       }
     };
     const onLifecycle = (event: Event) => {
@@ -580,8 +854,10 @@ export default function MobileApp() {
       permissionPromptRef.current = Boolean(detail.permissionPrompt);
       backgroundLiveRef.current = Boolean(detail.backgroundLive);
       if (!foregroundRef.current && !backgroundLiveRef.current && !permissionPromptRef.current) stopVoice();
-      if (foregroundRef.current) avatarSystemRef.current?.start();
-      else {
+      if (foregroundRef.current) {
+        avatarSystemRef.current?.start();
+        refreshBackgroundStatus();
+      } else {
         avatarSystemRef.current?.stop();
         bridge?.stopSpeech();
       }
@@ -606,15 +882,25 @@ export default function MobileApp() {
       window.removeEventListener('myraa:stop-live', onStopLive);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [bridge, stopVoice]);
+  }, [bridge, refreshBackgroundStatus, stopVoice]);
 
-  // Wake word detector
+  // Wake word detector (native SpeechRecognizer inside APK; Web Speech API in browser preview)
   useEffect(() => {
+    if (bridge?.setWakeWordConfig) {
+      wakeDetectorRef.current?.stop();
+      const shouldListen =
+        ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive && !ext.uiHidden;
+      bridge.setWakeWordConfig(shouldListen, ext.wakePhrase, ext.sensitivity, nativeState.language);
+      return () => {
+        bridge.setWakeWordConfig?.(false, ext.wakePhrase, ext.sensitivity, nativeState.language);
+      };
+    }
+
     if (!wakeDetectorRef.current) {
       wakeDetectorRef.current = new MyraaWakeWordDetector();
     }
     const det = wakeDetectorRef.current;
-    if (ext.wakeWordEnabled && liveState === 'disconnected') {
+    if (ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive) {
       det.start({
         phrase: ext.wakePhrase,
         sensitivity: ext.sensitivity,
@@ -627,7 +913,7 @@ export default function MobileApp() {
       det.stop();
     }
     return () => det.stop();
-  }, [ext.wakeWordEnabled, ext.wakePhrase, ext.sensitivity, liveState]);
+  }, [bridge, ext.wakeWordEnabled, ext.wakePhrase, ext.sensitivity, ext.uiHidden, liveState, nativeState.language, voiceInputActive]);
 
   // Close header model popover on outside click / Escape
   useEffect(() => {
@@ -762,6 +1048,10 @@ export default function MobileApp() {
       setErrorText('Microphone is blocked in Privacy settings. Allow it in Settings → Privacy to use Live voice.');
       return;
     }
+    if (extRef.current.permissions.NETWORK_API === 'deny') {
+      setErrorText('Public APIs & Gemini is blocked in Safety settings. Allow it in Settings → PC control & safety.');
+      return;
+    }
     if (!bridge) {
       setNoticeText('Gemini Live voice runs inside the Android APK.');
       return;
@@ -776,12 +1066,21 @@ export default function MobileApp() {
       setNoticeText('Stop the current text reply before starting Live voice.');
       return;
     }
+    if (voiceInputActive) {
+      bridge.stopVoiceInput?.();
+      setVoiceInputActive(false);
+    }
     bridge.stopSpeech();
     setErrorText(null);
     liveTranscriptRef.current = { role: 'model', text: '' };
+    recordTrace('live:connecting');
 
     const session = new MyraaAudioSession({
-      connection: { createSocket: () => new MobileLiveTransport(bridge) },
+      connection: {
+        createSocket: () => new MobileLiveTransport(bridge),
+        pitch: nativeStateRef.current.voicePitch ?? 0,
+        deviceId: extRef.current.micDeviceId || undefined,
+      },
       onStateChange: (val) => {
         setLiveState(val);
         if (val === 'listening') {
@@ -837,14 +1136,96 @@ export default function MobileApp() {
     setLiveState('connecting');
     setNoticeText('Connecting to MYRAA Live…');
     void session.connect(true);
-  }, [appendMessageLog, bridge, runMobileActionWithPolicy, stopVoice, textBusy]);
+  }, [appendMessageLog, bridge, recordTrace, runMobileActionWithPolicy, stopVoice, textBusy, voiceInputActive]);
 
   toggleVoiceRef.current = handleToggleVoice;
 
+  const handleToggleVoiceInput = useCallback(() => {
+    if (extRef.current.permissions.ACCESS_MICROPHONE === 'deny') {
+      setErrorText('Microphone is blocked in Privacy settings. Allow it in Settings → Privacy to use voice input.');
+      return;
+    }
+    if (liveState !== 'disconnected') {
+      stopVoice();
+    }
+    if (voiceInputActive) {
+      if (bridge?.stopVoiceInput) {
+        bridge.stopVoiceInput();
+      } else {
+        browserSpeechRecRef.current?.stop();
+        browserSpeechRecRef.current = null;
+      }
+      setVoiceInputActive(false);
+      setNoticeText('');
+      return;
+    }
+
+    bridge?.stopSpeech();
+    setErrorText(null);
+    if (bridge?.startVoiceInput) {
+      setVoiceInputActive(true);
+      bridge.startVoiceInput(nativeStateRef.current.language);
+      return;
+    }
+
+    const w = window as unknown as {
+      SpeechRecognition?: new () => any;
+      webkitSpeechRecognition?: new () => any;
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) {
+      setNoticeText('Voice input uses native Android SpeechRecognizer inside the APK.');
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.lang =
+        nativeStateRef.current.language === 'auto' ? 'hi-IN' : nativeStateRef.current.language || 'hi-IN';
+      rec.onstart = () => {
+        setVoiceInputActive(true);
+        setNoticeText('Listening… speak naturally.');
+      };
+      rec.onresult = (e: any) => {
+        let transcript = '';
+        let isFinal = false;
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          transcript += e.results[i]?.[0]?.transcript || '';
+          if (e.results[i]?.isFinal) isFinal = true;
+        }
+        if (transcript) setUserCaption(transcript);
+        if (isFinal && transcript.trim()) {
+          setVoiceInputActive(false);
+          void sendTextPromptRef.current(transcript.trim(), true);
+        }
+      };
+      rec.onerror = () => {
+        setVoiceInputActive(false);
+        setNoticeText('Could not capture voice in this browser. Try typing or open the Android APK.');
+      };
+      rec.onend = () => {
+        setVoiceInputActive(false);
+      };
+      browserSpeechRecRef.current = rec;
+      rec.start();
+    } catch {
+      setVoiceInputActive(false);
+      setNoticeText('Voice input could not start in this browser.');
+    }
+  }, [bridge, liveState, stopVoice, voiceInputActive]);
+
   const sendTextPrompt = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, fromVoice = false) => {
       const text = rawText.trim();
       if (!text || textBusy) return;
+      if (wasAwayRef.current && extRef.current.returnGreeting && !nativeStateRef.current.dndManual) {
+        wasAwayRef.current = false;
+        setNoticeText(nativeStateRef.current.language === 'bn-IN' ? 'স্বাগতম!' : 'वापस स्वागत है!');
+      } else {
+        wasAwayRef.current = false;
+      }
+      lastActivityAtRef.current = Date.now();
       setErrorText(null);
       setTextMessage('');
       if (textInputRef.current) textInputRef.current.value = '';
@@ -859,6 +1240,9 @@ export default function MobileApp() {
         setModelCaption(result.message || 'Done.');
         setNoticeText(result.message || '');
         appendMessageLog('model', result.message || 'Done.');
+        if (fromVoice && result?.message && extRef.current.speakTaskUpdates === 'none') {
+          speakWithAssistantVoice(result.message);
+        }
         return;
       }
 
@@ -875,7 +1259,9 @@ export default function MobileApp() {
       if (themeMatch) {
         const chosen = themeMatch[1].toLowerCase();
         setThemeColor(chosen);
-        setModelCaption(`Shifted aesthetic atmosphere to ${chosen}.`);
+        const msg = `Shifted aesthetic atmosphere to ${chosen}.`;
+        setModelCaption(msg);
+        if (fromVoice) speakWithAssistantVoice(msg);
         return;
       }
 
@@ -899,10 +1285,39 @@ export default function MobileApp() {
         const msg = `Requested: ${command.action.replace('_', ' ')}.`;
         setModelCaption(msg);
         setNoticeText(msg);
+        if (fromVoice) speakWithAssistantVoice(msg);
         return;
       }
 
-      // 5. Gemini native text chat
+      // 5. Gemini API Safety check
+      const netPolicy: Decision = extRef.current.permissions.NETWORK_API ?? 'allow';
+      if (netPolicy === 'deny') {
+        const msg = 'Gemini network requests are blocked in Settings → PC control & safety.';
+        setNoticeText(msg);
+        setErrorText(msg);
+        return;
+      }
+      if (netPolicy === 'ask') {
+        const decision = await new Promise<'allow_once' | 'allow_always' | 'deny'>((resolve) => {
+          setPendingApproval({
+            id: crypto.randomUUID(),
+            capability: 'NETWORK_API',
+            label: 'Contact Google Gemini',
+            description: 'Allow MYRAA to send this message to Google Gemini using your saved API key.',
+            resolve,
+          });
+        });
+        setPendingApproval(null);
+        if (decision === 'deny') {
+          setNoticeText('Cancelled: Gemini API request was not approved.');
+          return;
+        }
+        if (decision === 'allow_always') {
+          updateExt({ permissions: { ...extRef.current.permissions, NETWORK_API: 'allow' } });
+        }
+      }
+
+      // 6. Gemini native text chat
       if (!bridge) {
         const msg = 'Android native chat runs inside the APK.';
         setNoticeText(msg);
@@ -919,33 +1334,44 @@ export default function MobileApp() {
       const reqId = crypto.randomUUID();
       requestIdRef.current = reqId;
       pendingTextRef.current = text;
+      voiceOriginatedRef.current = fromVoice;
       setTextBusy(true);
       setUserCaption(text);
       setModelCaption('');
       setCharacterState('thinking');
       setNoticeText('Thinking…');
       appendMessageLog('user', text);
+      recordTrace(`chat:${text.slice(0, 40)}`);
       avatarSystemRef.current?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
       bridge.chat(text, reqId);
     },
-    [appendMessageLog, bridge, runMobileActionWithPolicy, textBusy, updateExt],
+    [appendMessageLog, bridge, recordTrace, runMobileActionWithPolicy, speakWithAssistantVoice, textBusy, updateExt],
   );
+
+  sendTextPromptRef.current = sendTextPrompt;
 
   const handleFormSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const raw = (textInputRef.current?.value ?? textMessage).trim();
-    void sendTextPrompt(raw);
+    void sendTextPrompt(raw, false);
   };
 
   const handleCharacterControl = (action: 'wave' | 'sit' | 'stand' | 'smile' | 'stop' | 'view') => {
+    lastActivityAtRef.current = Date.now();
     if (action === 'wave') {
-      avatarSystemRef.current?.setFrameInput({ emotion: 'happy' });
+      avatarSystemRef.current?.setFrameInput({ emotion: 'happy', activity: 'talking' });
       avatarSystemRef.current?.playBehaviour('wave');
       setActiveEmotion('happy');
+      setCharacterState('talking');
       setModelCaption('Waving hello!');
+      setTimeout(() => {
+        setCharacterState('idle');
+        setActiveEmotion('idle');
+      }, 2200);
     } else if (action === 'sit') {
       avatarSystemRef.current?.frameFullBody();
       avatarSystemRef.current?.sit({ seat: 'chair', style: 'upright' });
+      setActiveEmotion('curious');
       setModelCaption('Sitting comfortably.');
     } else if (action === 'stand') {
       avatarSystemRef.current?.stand();
@@ -953,10 +1379,12 @@ export default function MobileApp() {
         avatarSystemRef.current?.stage.clearPan();
         avatarSystemRef.current?.setCameraFocus(null);
       }
+      setActiveEmotion('idle');
       setModelCaption('Standing ready.');
     } else if (action === 'smile') {
       setActiveEmotion('happy');
       avatarSystemRef.current?.setFrameInput({ emotion: 'happy' });
+      setModelCaption('Smiling warmly.');
       setTimeout(() => {
         setActiveEmotion('idle');
         avatarSystemRef.current?.setFrameInput({ emotion: 'idle' });
@@ -964,10 +1392,18 @@ export default function MobileApp() {
     } else if (action === 'stop') {
       cancelMobileActions();
       stopVoice();
+      if (voiceInputActive) {
+        bridge?.stopVoiceInput?.();
+        browserSpeechRecRef.current?.abort();
+        setVoiceInputActive(false);
+      }
       bridge?.cancel();
       bridge?.stopSpeech();
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      setLocalSpeaking(false);
       setTextBusy(false);
       setCharacterState('idle');
+      setActiveEmotion('idle');
       avatarSystemRef.current?.stopBehaviour();
       avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'idle' });
       setNoticeText('Stopped.');
@@ -1077,6 +1513,79 @@ export default function MobileApp() {
           ? 'Connecting voice…'
           : 'Type a message or start voice.';
 
+  const handleConfigureAutoReply = useCallback(
+    (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean }) => {
+      setAutoReplyState((prev) => {
+        const next: WhatsAppAutoReplyState = {
+          ...prev,
+          ...patch,
+        };
+        if (bridge?.configureWhatsAppAutoReply) {
+          bridge.configureWhatsAppAutoReply(
+            JSON.stringify({
+              enabled: next.enabled,
+              autoSend: next.autoSend,
+              includeGroups: next.includeGroups,
+            }),
+          );
+        } else {
+          try {
+            window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+          } catch {
+            /* ignore */
+          }
+        }
+        return next;
+      });
+    },
+    [bridge],
+  );
+
+  const handleClearAutoReplyLog = useCallback(() => {
+    if (bridge?.clearWhatsAppAutoReplyLog) {
+      bridge.clearWhatsAppAutoReplyLog();
+    } else {
+      setAutoReplyState((prev) => {
+        const next = { ...prev, logs: [] };
+        try {
+          window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+        } catch {
+          /* ignore */
+        }
+        return next;
+      });
+    }
+  }, [bridge]);
+
+  const handleMinimizeToBackground = useCallback(() => {
+    if (bridge?.minimizeToBackground) {
+      bridge.minimizeToBackground();
+    } else {
+      updateExt({ uiHidden: true, companionMode: 'hidden' });
+      setNoticeText('Interface hidden. Background auto-reply & Android minimize run inside the APK.');
+    }
+  }, [bridge, updateExt]);
+
+  const handleHideInterface = useCallback(() => {
+    updateExt({ uiHidden: true, companionMode: 'hidden' });
+    setShowSettings(false);
+    setShowGuide(false);
+    setShowModelPopover(false);
+  }, [updateExt]);
+
+  const isInterfaceHidden = Boolean(ext.uiHidden || ext.companionMode === 'hidden') && !showSettings;
+
+  const scaleClass = !fullBody
+    ? 'scale-110'
+    : ext.companionScale >= 1.35
+      ? 'scale-110'
+      : ext.companionScale <= 0.75
+        ? 'scale-90'
+        : 'scale-100';
+
+  const standOutClass =
+    ext.standOut >= 0.8 ? 'brightness-110 contrast-105' : ext.standOut <= 0.3 ? 'opacity-80' : 'opacity-100';
+
   return (
     <MotionConfig reducedMotion={uiMotion ? 'never' : 'always'}>
       <div
@@ -1091,7 +1600,11 @@ export default function MobileApp() {
         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.012)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.012)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-40" />
 
         {/* FULL VIEWPORT HOLOGRAPHIC + OPTIONAL 3D PMX STAGE */}
-        <div className="absolute inset-0 z-0 pointer-events-auto select-none">
+        <div
+          className={`absolute inset-0 z-0 pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass} ${
+            isInterfaceHidden ? 'opacity-25 pointer-events-none' : ''
+          }`}
+        >
           <div
             id="avatar"
             ref={avatarHostRef}
@@ -1116,6 +1629,53 @@ export default function MobileApp() {
             />
           )}
         </div>
+
+        {/* MINIMIZED / HIDDEN ASSISTANT PILL (keeps voice & background services accessible) */}
+        {isInterfaceHidden && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border border-cyan-400/30 bg-slate-950/90 px-4 py-2 shadow-[0_12px_40px_rgba(0,0,0,0.8)] backdrop-blur-2xl">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                autoReplyState.enabled && autoReplyState.notificationAccessGranted
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-cyan-400'
+              }`}
+            />
+            <span className="text-[11px] font-mono tracking-wider text-slate-200">
+              DARK MYRAA
+              {autoReplyState.enabled && autoReplyState.notificationAccessGranted ? ' · WA Auto-Reply ON' : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => updateExt({ uiHidden: false, companionMode: 'interactive' })}
+              className="rounded-full border border-cyan-400/40 bg-cyan-500/20 px-3 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
+            >
+              Show
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              aria-label="Toggle live voice"
+              className={`rounded-full border px-2.5 py-1 text-[11px] cursor-pointer ${
+                liveState !== 'disconnected'
+                  ? 'border-cyan-400/50 bg-cyan-500/25 text-cyan-100'
+                  : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              {liveState === 'disconnected' ? 'Live' : 'Stop'}
+            </button>
+            {bridge?.minimizeToBackground && (
+              <button
+                type="button"
+                onClick={handleMinimizeToBackground}
+                aria-label="Minimize app"
+                className="rounded-full border border-white/15 bg-white/5 p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                title="Minimize to Android background"
+              >
+                <Minimize2 size={12} />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* HEADER BAR matching DARK MYRAA screenshots */}
         <header className="relative z-30 flex flex-wrap items-center justify-between gap-2 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-lg backdrop-blur-xl select-none">
@@ -1262,12 +1822,23 @@ export default function MobileApp() {
             </div>
 
             <button
+              type="button"
+              onClick={handleHideInterface}
+              className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
+              title="Hide interface while background features run"
+              aria-label="Hide assistant interface"
+            >
+              <EyeOff size={14} />
+            </button>
+
+            <button
               id="settings"
               type="button"
               onClick={() => {
                 if (showSettings) {
                   setShowSettings(false);
                 } else {
+                  refreshBackgroundStatus();
                   setSettingsSection('general');
                   setShowSettings(true);
                 }
@@ -1287,7 +1858,11 @@ export default function MobileApp() {
         </header>
 
         {/* CENTER STAGE: Presence badge + Cinematic Subtitles + Topics + Errors */}
-        <main className="relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col items-center justify-between py-2 sm:py-4 min-h-0">
+        <main
+          className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col items-center justify-between py-2 sm:py-4 min-h-0 ${
+            isInterfaceHidden ? 'hidden' : ''
+          }`}
+        >
           <div className="flex w-full items-center justify-between px-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1 text-[10px] font-mono tracking-wider text-slate-300 backdrop-blur">
               <span
@@ -1489,7 +2064,9 @@ export default function MobileApp() {
 
         {/* DARK MYRAA COMMUNITY + DEVELOPER PANEL */}
         <section
-          className="dark-myraa-community relative z-20 w-full max-w-4xl mx-auto mb-2"
+          className={`dark-myraa-community relative z-20 w-full max-w-4xl mx-auto mb-2 ${
+            isInterfaceHidden || ext.companionMode === 'focus' ? 'hidden' : ''
+          }`}
           aria-label="Developers and community"
         >
           <div className="dark-myraa-section-heading">
@@ -1558,7 +2135,11 @@ export default function MobileApp() {
         </section>
 
         {/* FOOTER COMPOSER & CONTROLS matching web App.tsx */}
-        <footer className="relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-slate-950/90 p-2.5 sm:p-3 shadow-2xl backdrop-blur-xl">
+        <footer
+          className={`relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-slate-950/90 p-2.5 sm:p-3 shadow-2xl backdrop-blur-xl ${
+            isInterfaceHidden ? 'hidden' : ''
+          }`}
+        >
           <details className="w-full">
             <summary className="cursor-pointer text-xs text-slate-300">Character controls</summary>
             <div
@@ -1614,7 +2195,7 @@ export default function MobileApp() {
             </div>
           </details>
 
-          <div className="flex w-full items-center justify-between gap-3 px-1">
+          <div className="flex w-full items-center justify-between gap-2 px-1">
             {liveState === 'disconnected' && (modelCaption || nativeState.history.length > 0) ? (
               <button
                 type="button"
@@ -1627,19 +2208,12 @@ export default function MobileApp() {
                   if (!text) return;
                   if (localSpeaking) {
                     bridge?.stopSpeech();
+                    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
                     setLocalSpeaking(false);
                     return;
                   }
-                  if (bridge) {
-                    stopVoice();
-                    bridge.speak(text);
-                  } else if ('speechSynthesis' in window) {
-                    window.speechSynthesis.cancel();
-                    const u = new SpeechSynthesisUtterance(text);
-                    u.onstart = () => setLocalSpeaking(true);
-                    u.onend = () => setLocalSpeaking(false);
-                    window.speechSynthesis.speak(u);
-                  }
+                  stopVoice();
+                  speakWithAssistantVoice(text);
                 }}
               >
                 {localSpeaking ? 'Stop speech' : 'Read aloud with Android voice'}
@@ -1647,13 +2221,28 @@ export default function MobileApp() {
             ) : (
               <span />
             )}
-            <button
-              type="button"
-              className="text-xs text-slate-300 hover:text-white cursor-pointer"
-              onClick={() => setShowHistoryModal(true)}
-            >
-              History
-            </button>
+            <div className="flex items-center gap-3">
+              {liveState === 'disconnected' && (
+                <button
+                  type="button"
+                  onClick={handleToggleVoiceInput}
+                  aria-pressed={voiceInputActive}
+                  className={`flex items-center gap-1 text-xs cursor-pointer transition ${
+                    voiceInputActive ? 'text-cyan-300 font-medium animate-pulse' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Mic size={12} />
+                  <span>{voiceInputActive ? 'Listening…' : 'Voice input'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="text-xs text-slate-300 hover:text-white cursor-pointer"
+                onClick={() => setShowHistoryModal(true)}
+              >
+                History
+              </button>
+            </div>
           </div>
 
           <form
@@ -1883,6 +2472,13 @@ export default function MobileApp() {
           }}
           diagnosticsJson={JSON.stringify(getDiagnostics())}
           themeColor={themeColor}
+          autoReplyState={autoReplyState}
+          backgroundStatus={backgroundStatus}
+          onConfigureAutoReply={handleConfigureAutoReply}
+          onClearAutoReplyLog={handleClearAutoReplyLog}
+          onMinimizeToBackground={handleMinimizeToBackground}
+          onHideInterface={handleHideInterface}
+          onRefreshBackgroundStatus={refreshBackgroundStatus}
         />
 
         {/* First-run API Key Gate (allows offline bypass too) */}

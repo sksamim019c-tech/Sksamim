@@ -343,7 +343,7 @@ export function MemoryDashboard({
                         {/* Forget / Delete trigger button */}
                         <button
                           onClick={() => onDeleteMemory(m.id)}
-                          className="opacity-0 group-hover:opacity-100 p-2 rounded-lg border border-red-500/25 bg-red-950/15 text-red-400 hover:bg-red-500 hover:text-white transition duration-150 absolute top-4 right-4 sm:relative sm:top-0 sm:right-0 shrink-0 cursor-pointer"
+                          className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-2 rounded-lg border border-red-500/25 bg-red-950/15 text-red-400 hover:bg-red-500 hover:text-white transition duration-150 shrink-0 cursor-pointer"
                           title="Forget this memory"
                         >
                           <Trash2 size={13} />

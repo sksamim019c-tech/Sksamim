@@ -156,7 +156,7 @@ export interface AudioSocket {
   send(data: string): void;
   close(): void;
 }
-export interface AudioConnection { createSocket(): AudioSocket; pitch?: number; }
+export interface AudioConnection { createSocket(): AudioSocket; pitch?: number; deviceId?: string; }
 
 export class MyraaAudioSession {
   private ws: AudioSocket | null = null;
@@ -318,13 +318,21 @@ export class MyraaAudioSession {
             await this.outputAudioCtx.resume().catch(() => {});
           }
           
-          // Setup custom output Analyser & Volume Gains
+          // Setup custom output Analyser & Volume Gains with soft dynamics compression so replies are loud and clear
           this.outputGainNode = this.outputAudioCtx.createGain();
+          this.outputGainNode.gain.value = 1.4;
+          const compressor = this.outputAudioCtx.createDynamicsCompressor();
+          compressor.threshold.value = -14;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 4;
+          compressor.attack.value = 0.005;
+          compressor.release.value = 0.15;
           this.outputAnalyser = this.outputAudioCtx.createAnalyser();
           this.outputAnalyser.fftSize = 256;
           this.outputAnalyser.smoothingTimeConstant = 0.8;
           
-          this.outputGainNode.connect(this.outputAnalyser);
+          this.outputGainNode.connect(compressor);
+          compressor.connect(this.outputAnalyser);
           this.outputAnalyser.connect(this.outputAudioCtx.destination);
           this.outputReady = true;
           this.flushPendingTextMessages();
@@ -354,8 +362,10 @@ export class MyraaAudioSession {
               "Microphone access is unavailable in this browser. Open MYRAA in Chrome at http://localhost:3000 and allow microphone access.",
             );
           }
+          const micId = this.connection?.deviceId;
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
+              ...(micId ? { deviceId: { ideal: micId } } : {}),
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,

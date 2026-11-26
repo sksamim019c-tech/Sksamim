@@ -6,11 +6,40 @@ export interface HistoryTurn {
   at?: number;
 }
 
+export interface WhatsAppAutoReplyLogItem {
+  id: string;
+  at: number;
+  sender: string;
+  incoming: string;
+  reply: string;
+  status: 'sent' | 'prepared' | 'failed';
+  note: string;
+}
+
+export interface WhatsAppAutoReplyState {
+  enabled: boolean;
+  autoSend: boolean;
+  includeGroups: boolean;
+  notificationAccessGranted: boolean;
+  batteryOptimizationIgnored: boolean;
+  logs: WhatsAppAutoReplyLogItem[];
+}
+
+export interface BackgroundStatus {
+  notificationAccessGranted: boolean;
+  batteryOptimizationIgnored: boolean;
+  floatingControlsAllowed: boolean;
+  liveServiceRunning: boolean;
+  autoReplyActive: boolean;
+  speechRecognizerAvailable: boolean;
+  micPermissionGranted: boolean;
+}
+
 export interface NativeState {
   model: string;
   liveModel: string;
   quality: 'low' | 'balanced' | 'high';
-  language: 'hi-IN' | 'en-IN' | 'en-US';
+  language: 'hi-IN' | 'bn-IN' | 'en-IN' | 'en-US' | 'auto';
   spokenReplies: boolean;
   keyConfigured: boolean;
   keyVerified: boolean;
@@ -23,6 +52,14 @@ export interface NativeState {
   voicePitch?: number;
   dndManual?: boolean;
   fallbackAllowed?: boolean;
+  proactivity?: 'quiet' | 'balanced' | 'lively';
+  backgroundModel?: string;
+  whatsappAutoReplyEnabled?: boolean;
+  whatsappAutoSend?: boolean;
+  whatsappAutoReplyGroups?: boolean;
+  notificationAccessGranted?: boolean;
+  batteryOptimizationIgnored?: boolean;
+  speechRecognizerAvailable?: boolean;
   history: HistoryTurn[];
 }
 
@@ -49,6 +86,16 @@ export interface MobileBridge {
   openUrl?(url: string): void;
   testModel?(json: string): void;
   checkModelsAvailability?(): void;
+  startVoiceInput?(langHint: string): void;
+  stopVoiceInput?(): void;
+  setWakeWordConfig?(enabled: boolean, phrase: string, sensitivity: number, language: string): void;
+  configureWhatsAppAutoReply?(json: string): void;
+  getWhatsAppAutoReplyState?(): string;
+  clearWhatsAppAutoReplyLog?(): void;
+  openNotificationAccessSettings?(): void;
+  openBatteryOptimizationSettings?(): void;
+  minimizeToBackground?(): void;
+  getBackgroundStatus?(): string;
 }
 
 export interface MobileExtendedSettings {
@@ -91,6 +138,8 @@ export interface MobileExtendedSettings {
   debugView: boolean;
   verboseLogs: boolean;
   onboardingComplete: boolean;
+  uiHidden?: boolean;
+  trustedRecipients?: string[];
 }
 
 export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
@@ -149,6 +198,8 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   debugView: false,
   verboseLogs: false,
   onboardingComplete: false,
+  uiHidden: false,
+  trustedRecipients: [],
 };
 
 export interface MobileModelEntry {

@@ -36,8 +36,10 @@ import {
   VOICES,
   getMobileBridge,
   getModelAvailability,
+  type BackgroundStatus,
   type MobileExtendedSettings,
   type NativeState,
+  type WhatsAppAutoReplyState,
 } from './mobileTypes';
 
 export type MobileSettingsSection =
@@ -73,6 +75,13 @@ interface MobileSettingsPanelProps {
   onRestartOnboarding: () => void;
   diagnosticsJson: string;
   themeColor: string;
+  autoReplyState: WhatsAppAutoReplyState;
+  backgroundStatus: BackgroundStatus | null;
+  onConfigureAutoReply: (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean }) => void;
+  onClearAutoReplyLog: () => void;
+  onMinimizeToBackground: () => void;
+  onHideInterface: () => void;
+  onRefreshBackgroundStatus: () => void;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
@@ -302,6 +311,13 @@ export function MobileSettingsPanel({
   onRestartOnboarding,
   diagnosticsJson,
   themeColor,
+  autoReplyState,
+  backgroundStatus,
+  onConfigureAutoReply,
+  onClearAutoReplyLog,
+  onMinimizeToBackground,
+  onHideInterface,
+  onRefreshBackgroundStatus,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -313,6 +329,7 @@ export function MobileSettingsPanel({
   const [languageDraft, setLanguageDraft] = useState<NativeState['language']>(nativeState.language);
   const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [actionHint, setActionHint] = useState<string | null>(null);
 
   const keyInputRef = useRef<HTMLInputElement>(null);
   const modelInputRef = useRef<HTMLInputElement>(null);
@@ -375,6 +392,8 @@ export function MobileSettingsPanel({
       voicePitch: nativeState.voicePitch ?? 0,
       dndManual: nativeState.dndManual ?? false,
       fallbackAllowed: nativeState.fallbackAllowed ?? true,
+      proactivity: ext.proactivity || nativeState.proactivity || 'balanced',
+      backgroundModel: ext.backgroundModel || nativeState.backgroundModel || 'auto',
     };
   };
 
@@ -408,6 +427,7 @@ export function MobileSettingsPanel({
       patchNative({ liveModel: id });
     } else {
       onExtChange({ backgroundModel: id });
+      patchNative({ backgroundModel: id });
     }
   };
 
@@ -528,9 +548,11 @@ export function MobileSettingsPanel({
                 value={languageDraft}
                 onChange={(e) => setLanguageDraft(e.target.value as NativeState['language'])}
               >
-                <option value="hi-IN">Hindi / Hinglish</option>
+                <option value="hi-IN">Hindi / Hinglish (Default)</option>
+                <option value="bn-IN">Bengali / বাংলা</option>
                 <option value="en-IN">English (India)</option>
                 <option value="en-US">English</option>
+                <option value="auto">Auto-detect (Hindi default)</option>
               </select>
               <input
                 id="spoken"
@@ -595,7 +617,10 @@ export function MobileSettingsPanel({
                         ['balanced', 'Balanced'],
                         ['lively', 'Lively'],
                       ]}
-                      onChange={(v) => onExtChange({ proactivity: v })}
+                      onChange={(v) => {
+                        onExtChange({ proactivity: v });
+                        patchNative({ proactivity: v });
+                      }}
                     />
                   </Row>
                   <ToggleRow
@@ -605,6 +630,45 @@ export function MobileSettingsPanel({
                     onChange={(v) => patchNative({ dndManual: v })}
                   />
                 </Group>
+                <Group
+                  title="Hide & background mode"
+                  hint="Hide the overlay or send MYRAA to the background while supported services stay active."
+                >
+                  <Row
+                    label="Hide assistant interface"
+                    description="Collapse MYRAA into a tiny floating restore pill on screen."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onHideInterface();
+                        onClose();
+                      }}
+                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      Hide UI
+                    </button>
+                  </Row>
+                  <Row
+                    label="Minimize app to background"
+                    description="Keep Live Voice or WhatsApp Auto-Reply active while using other apps."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.minimizeToBackground) {
+                          setActionHint('Minimize runs inside the Android APK. Use "Hide UI" here in preview.');
+                          return;
+                        }
+                        onMinimizeToBackground();
+                      }}
+                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      Minimize
+                    </button>
+                  </Row>
+                </Group>
+                {actionHint && <Note>{actionHint}</Note>}
               </div>
             )}
 
@@ -948,7 +1012,7 @@ export function MobileSettingsPanel({
                       ))}
                     </select>
                   </Row>
-                  <Row label="Language" description="Preferred language for replies and Android speech.">
+                  <Row label="Language" description="Default Hindi/Hinglish, Bengali, English, or automatic matching.">
                     <select
                       id="language"
                       ref={languageSelectRef}
@@ -961,14 +1025,16 @@ export function MobileSettingsPanel({
                       }}
                       className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
                     >
-                      <option value="hi-IN">Hindi / Hinglish</option>
+                      <option value="hi-IN">Hindi / Hinglish (Default)</option>
+                      <option value="bn-IN">Bengali / বাংলা</option>
                       <option value="en-IN">English (India)</option>
-                      <option value="en-US">English</option>
+                      <option value="en-US">English (US)</option>
+                      <option value="auto">Auto-detect (Hindi default)</option>
                     </select>
                   </Row>
                   <Row
                     label="Read text replies with Android voice"
-                    description="Automatically speak typed text replies using Android TTS."
+                    description="Automatically speak typed text replies using clear Hindi/multilingual TTS."
                   >
                     <input
                       id="spoken"
@@ -1003,7 +1069,7 @@ export function MobileSettingsPanel({
                 <Group title="Wake word & microphone">
                   <ToggleRow
                     label="Wake word"
-                    description="Listen for the phrase below while MYRAA is open."
+                    description="Listen for the phrase below while MYRAA is open (Android SpeechRecognizer or browser speech)."
                     checked={ext.wakeWordEnabled}
                     onChange={(v) => onExtChange({ wakeWordEnabled: v })}
                   />
@@ -1044,7 +1110,9 @@ export function MobileSettingsPanel({
                     onChange={(v) => onExtChange({ sensitivity: v })}
                   />
                 </Group>
-                <Note>The wake word works while MYRAA is open and speech recognition is supported.</Note>
+                <Note>
+                  Wake word uses native Android speech recognition inside the APK while MYRAA is foregrounded. When the Android screen is locked or MYRAA is minimized, Live Voice continues via foreground service if started.
+                </Note>
               </div>
             )}
 
@@ -1084,7 +1152,13 @@ export function MobileSettingsPanel({
                   >
                     <button
                       type="button"
-                      onClick={() => bridge?.openFloatingSettings()}
+                      onClick={() => {
+                        if (!bridge?.openFloatingSettings) {
+                          setActionHint('Floating overlay permission runs inside the Android APK.');
+                          return;
+                        }
+                        bridge.openFloatingSettings();
+                      }}
                       className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
                     >
                       {nativeState.floatingControlsAllowed ? 'Allowed' : 'Enable'}
@@ -1142,7 +1216,128 @@ export function MobileSettingsPanel({
                       ))}
                     </select>
                   </Row>
+                  {(ext.messageConfirmation === 'confirm_new_recipients' ||
+                    ext.messageConfirmation === 'trusted_without_confirmation') && (
+                    <Row
+                      label="Trusted recipients"
+                      description="Comma-separated names or numbers that skip repeat prompts."
+                    >
+                      <input
+                        type="text"
+                        aria-label="Trusted recipients"
+                        value={(ext.trustedRecipients || []).join(', ')}
+                        onChange={(e) =>
+                          onExtChange({
+                            trustedRecipients: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="Rahul, +9198..."
+                        className="w-40 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400/50"
+                      />
+                    </Row>
+                  )}
                 </Group>
+
+                <Group
+                  title="WhatsApp Auto-Reply"
+                  hint="Detects incoming WhatsApp notifications (only when enabled + authorized) and replies intelligently via WhatsApp's notification action."
+                >
+                  <ToggleRow
+                    label="Enable WhatsApp Auto-Reply"
+                    description="Never reads incoming notifications while turned off."
+                    checked={autoReplyState.enabled}
+                    onChange={(enabled) => onConfigureAutoReply({ enabled })}
+                  />
+                  <Row
+                    label="Notification access"
+                    description={
+                      autoReplyState.notificationAccessGranted
+                        ? 'Granted — Android sends new WhatsApp alerts to MYRAA when auto-reply is ON.'
+                        : 'Required so MYRAA can detect incoming WhatsApp messages.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openNotificationAccessSettings) {
+                          setActionHint('Notification Listener permission is configured in Android System Settings inside the APK.');
+                          return;
+                        }
+                        bridge.openNotificationAccessSettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        autoReplyState.notificationAccessGranted
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                      }`}
+                    >
+                      {autoReplyState.notificationAccessGranted ? 'Granted' : 'Grant access'}
+                    </button>
+                  </Row>
+                  <ToggleRow
+                    label="Auto-send via WhatsApp notification"
+                    description="Sends directly when WhatsApp provides a quick-reply action; otherwise saves draft notification."
+                    checked={autoReplyState.autoSend}
+                    onChange={(autoSend) => onConfigureAutoReply({ autoSend })}
+                  />
+                  <ToggleRow
+                    label="Reply in group chats"
+                    description="Leave off to auto-reply only to direct 1-on-1 messages."
+                    checked={autoReplyState.includeGroups}
+                    onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
+                  />
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-slate-200">
+                        Recent auto-replies ({autoReplyState.logs.length})
+                      </span>
+                      {autoReplyState.logs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearAutoReplyLog}
+                          className="text-[10px] font-mono uppercase text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          Clear log
+                        </button>
+                      )}
+                    </div>
+                    {autoReplyState.logs.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        No auto-replies yet. Enable Auto-Reply, grant Notification Access, and save a valid Gemini API key.
+                      </p>
+                    ) : (
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                        {autoReplyState.logs.slice(0, 6).map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-lg border border-white/5 bg-black/30 px-2.5 py-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-slate-100">{item.sender}</span>
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-mono uppercase ${
+                                  item.status === 'sent'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : item.status === 'prepared'
+                                      ? 'bg-cyan-500/15 text-cyan-300'
+                                      : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {item.status}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-slate-400">In: {item.incoming}</p>
+                            {item.reply && <p className="mt-0.5 truncate text-cyan-200">Reply: {item.reply}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </Group>
+                {actionHint && <Note>{actionHint}</Note>}
               </div>
             )}
 
@@ -1186,7 +1381,13 @@ export function MobileSettingsPanel({
                   <Row label="Android app settings" description="Manage Microphone, Contacts and Notifications in Android.">
                     <button
                       type="button"
-                      onClick={() => bridge?.openSettings()}
+                      onClick={() => {
+                        if (!bridge?.openSettings) {
+                          setActionHint('Android App Settings opens natively inside the installed APK.');
+                          return;
+                        }
+                        bridge.openSettings();
+                      }}
                       className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
                     >
                       Open
@@ -1194,9 +1395,10 @@ export function MobileSettingsPanel({
                   </Row>
                 </Group>
 
+                {actionHint && <Note>{actionHint}</Note>}
                 <Note>
                   Your Gemini API key is encrypted inside Android Keystore and never leaves the native layer in plain text.
-                  WhatsApp messages open as drafts only — you review and tap Send yourself.
+                  WhatsApp Auto-Reply never reads private messages unless you explicitly enable it AND grant Android Notification Access.
                 </Note>
               </div>
             )}
@@ -1374,15 +1576,22 @@ export function MobileSettingsPanel({
                     label="Enable floating voice controls"
                     description="Allows MYRAA to run app switching while behind another app."
                     checked={Boolean(nativeState.floatingControlsAllowed)}
-                    onChange={() => bridge?.openFloatingSettings()}
+                    onChange={() => {
+                      if (!bridge?.openFloatingSettings) {
+                        setActionHint('Floating overlay permission opens inside the Android APK.');
+                        return;
+                      }
+                      bridge.openFloatingSettings();
+                    }}
                   />
                   <Row label="Interaction mode">
                     <select
                       aria-label="Companion interaction mode"
                       value={ext.companionMode}
-                      onChange={(e) =>
-                        onExtChange({ companionMode: e.target.value as MobileExtendedSettings['companionMode'] })
-                      }
+                      onChange={(e) => {
+                        const mode = e.target.value as MobileExtendedSettings['companionMode'];
+                        onExtChange({ companionMode: mode, uiHidden: mode === 'hidden' });
+                      }}
                       className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white"
                     >
                       <option value="passive">Passive</option>
@@ -1465,6 +1674,76 @@ export function MobileSettingsPanel({
                     />
                   </Row>
                 </Group>
+                <Group
+                  title="Background services & Android limits"
+                  hint="Honest Android capability status. Background execution stops if battery saver kills the process or permissions are missing."
+                >
+                  <Row
+                    label="WhatsApp Auto-Reply"
+                    description={
+                      autoReplyState.enabled && autoReplyState.notificationAccessGranted
+                        ? 'Active via Android NotificationListenerService.'
+                        : autoReplyState.enabled
+                          ? 'Turned on, waiting for Android Notification Access.'
+                          : 'Off'
+                    }
+                  >
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        autoReplyState.enabled && autoReplyState.notificationAccessGranted
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
+                          : 'border-white/10 bg-white/5 text-slate-400'
+                      }`}
+                    >
+                      {autoReplyState.enabled && autoReplyState.notificationAccessGranted ? 'Active' : 'Standby'}
+                    </span>
+                  </Row>
+                  <Row
+                    label="Live voice foreground service"
+                    description={
+                      backgroundStatus?.liveServiceRunning
+                        ? 'Running with persistent notification.'
+                        : 'Starts automatically during an active Live Voice session.'
+                    }
+                  >
+                    <span className="text-[11px] text-slate-300">
+                      {backgroundStatus?.liveServiceRunning ? 'Running' : 'Standby'}
+                    </span>
+                  </Row>
+                  <Row
+                    label="Battery optimization"
+                    description={
+                      backgroundStatus?.batteryOptimizationIgnored
+                        ? 'Unrestricted — Android will keep background auto-reply responsive.'
+                        : 'Optimized — Android may pause background services when screen is off.'
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!bridge?.openBatteryOptimizationSettings) {
+                            onRefreshBackgroundStatus();
+                            setActionHint('Battery optimization exemptions are configured in Android Settings inside the APK.');
+                            return;
+                          }
+                          bridge.openBatteryOptimizationSettings();
+                        }}
+                        className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      >
+                        {backgroundStatus?.batteryOptimizationIgnored ? 'Allowed' : 'Unrestrict'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRefreshBackgroundStatus}
+                        aria-label="Refresh background status"
+                        className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
+                      >
+                        <RefreshCw size={12} />
+                      </button>
+                    </div>
+                  </Row>
+                </Group>
                 <Group title="Developer">
                   <ToggleRow
                     label="Debug view"
@@ -1493,6 +1772,7 @@ export function MobileSettingsPanel({
                     </button>
                   </Row>
                 </Group>
+                {actionHint && <Note>{actionHint}</Note>}
                 <output
                   id="diagnostics"
                   className={
