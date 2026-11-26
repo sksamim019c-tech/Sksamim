@@ -1,0 +1,373 @@
+import type { Decision, MessageConfirmationMode, ModelAvailability } from '../lib/appApi';
+
+export interface HistoryTurn {
+  role: 'user' | 'model';
+  text: string;
+  at?: number;
+}
+
+export interface NativeState {
+  model: string;
+  liveModel: string;
+  quality: 'low' | 'balanced' | 'high';
+  language: 'hi-IN' | 'en-IN' | 'en-US';
+  spokenReplies: boolean;
+  keyConfigured: boolean;
+  keyVerified: boolean;
+  providerErrorCode?: string;
+  ttsAvailable?: boolean;
+  version?: string;
+  floatingControlsAllowed?: boolean;
+  voiceName?: string;
+  speakingStyle?: 'natural' | 'anime';
+  voicePitch?: number;
+  dndManual?: boolean;
+  fallbackAllowed?: boolean;
+  history: HistoryTurn[];
+}
+
+export interface MobileBridge {
+  getState(): string;
+  configure(json: string): void;
+  checkConnection(json: string): void;
+  chat(text: string, id: string): void;
+  cancel(): void;
+  startLive(id: string): void;
+  endLive(): void;
+  speak(text: string): void;
+  stopSpeech(): void;
+  clearHistory(): void;
+  clearKey(): void;
+  openSettings(): void;
+  mobileAction(id: string, name: string, args: string): void;
+  openFloatingSettings(): void;
+  cancelMobileAction(id: string): void;
+  getMobileSettings?(): string;
+  saveMobileSettings?(json: string): void;
+  getMemories?(): string;
+  saveMemories?(json: string): void;
+  openUrl?(url: string): void;
+  testModel?(json: string): void;
+  checkModelsAvailability?(): void;
+}
+
+export interface MobileExtendedSettings {
+  autoStart: boolean;
+  animations: boolean;
+  proactivity: 'quiet' | 'balanced' | 'lively';
+  backgroundModel: string;
+  wakeWordEnabled: boolean;
+  wakePhrase: string;
+  micDeviceId: string;
+  sensitivity: number;
+  speakTaskUpdates: 'all' | 'important' | 'none';
+  showTaskHud: boolean;
+  maxSteps: number;
+  conflictWaitSec: number;
+  messageConfirmation: MessageConfirmationMode;
+  permissions: Record<string, Decision>;
+  awayAfterMin: number;
+  awayCheckin: boolean;
+  returnGreeting: boolean;
+  autoDndFullscreen: boolean;
+  autoDndMeetings: boolean;
+  autoDndRecording: boolean;
+  qualityAuto: boolean;
+  realism: number;
+  eyeFollowCursor: boolean;
+  clothEnabled: boolean;
+  clothLooseness: number;
+  characterShine: number;
+  companionEnabled: boolean;
+  companionMode: 'passive' | 'interactive' | 'focus' | 'hidden' | 'gaming';
+  companionScale: number;
+  fullscreenBehavior: 'hide' | 'notifications_only' | 'always' | 'game_aware';
+  interactionLevel: 'minimal' | 'normal' | 'playful';
+  walkAround: boolean;
+  alwaysOnTop: boolean;
+  hideAndPeek: boolean;
+  iconPlay: boolean;
+  standOut: number;
+  debugView: boolean;
+  verboseLogs: boolean;
+  onboardingComplete: boolean;
+}
+
+export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
+  LAUNCH_APP: 'allow',
+  BROWSE_WEB: 'allow',
+  CONTROL_INPUT: 'ask',
+  READ_CONTACTS: 'allow',
+  SEND_MESSAGE: 'ask',
+  NETWORK_API: 'allow',
+  PURCHASE: 'ask',
+  ACCOUNT_CHANGE: 'ask',
+  POWER_CONTROL: 'ask',
+  SCREEN_CAPTURE: 'allow',
+  CLIPBOARD: 'allow',
+  ACCESS_MICROPHONE: 'allow',
+  ACCESS_CAMERA: 'deny',
+};
+
+export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
+  autoStart: false,
+  animations: true,
+  proactivity: 'balanced',
+  backgroundModel: 'auto',
+  wakeWordEnabled: false,
+  wakePhrase: 'hey myraa',
+  micDeviceId: '',
+  sensitivity: 60,
+  speakTaskUpdates: 'important',
+  showTaskHud: true,
+  maxSteps: 30,
+  conflictWaitSec: 5,
+  messageConfirmation: 'always_confirm',
+  permissions: { ...DEFAULT_MOBILE_PERMISSIONS },
+  awayAfterMin: 10,
+  awayCheckin: true,
+  returnGreeting: true,
+  autoDndFullscreen: true,
+  autoDndMeetings: true,
+  autoDndRecording: true,
+  qualityAuto: false,
+  realism: 0.85,
+  eyeFollowCursor: true,
+  clothEnabled: true,
+  clothLooseness: 1.0,
+  characterShine: 50,
+  companionEnabled: true,
+  companionMode: 'interactive',
+  companionScale: 1.0,
+  fullscreenBehavior: 'game_aware',
+  interactionLevel: 'normal',
+  walkAround: true,
+  alwaysOnTop: true,
+  hideAndPeek: true,
+  iconPlay: false,
+  standOut: 0.65,
+  debugView: false,
+  verboseLogs: false,
+  onboardingComplete: false,
+};
+
+export interface MobileModelEntry {
+  id: string;
+  displayName: string;
+  tier: 'fast' | 'balanced' | 'deep';
+  description: string;
+  vision: boolean;
+  tools: boolean;
+  liveAudio: boolean;
+}
+
+export const MOBILE_MODELS: MobileModelEntry[] = [
+  {
+    id: 'gemini-3.5-flash',
+    displayName: 'Gemini 3.5 Flash',
+    tier: 'balanced',
+    description: 'Default brain. Fast multimodal reasoning for chat and actions',
+    vision: true,
+    tools: true,
+    liveAudio: false,
+  },
+  {
+    id: 'gemini-3.8-flash',
+    displayName: 'Gemini 3.8 Flash',
+    tier: 'balanced',
+    description: 'Newer Flash generation. Stronger visual grounding and tool use',
+    vision: true,
+    tools: true,
+    liveAudio: false,
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    displayName: 'Gemini 3.5 Flash-Lite',
+    tier: 'fast',
+    description: 'Quickest replies. Used by AUTO for light chat and classification',
+    vision: true,
+    tools: true,
+    liveAudio: false,
+  },
+  {
+    id: 'gemini-3.1-pro-preview',
+    displayName: 'Gemini 3.1 Pro (preview)',
+    tier: 'deep',
+    description: 'Deeper reasoning and complex planning when speed is secondary',
+    vision: true,
+    tools: true,
+    liveAudio: false,
+  },
+  {
+    id: 'gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    tier: 'balanced',
+    description: 'Reliable general Gemini brain and fallback workhorse',
+    vision: true,
+    tools: true,
+    liveAudio: false,
+  },
+  {
+    id: 'gemini-3.1-flash-live-preview',
+    displayName: 'Gemini 3.1 Flash Live',
+    tier: 'fast',
+    description: 'Realtime bidirectional voice and Android actions',
+    vision: true,
+    tools: true,
+    liveAudio: true,
+  },
+  {
+    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    displayName: 'Gemini 2.5 Flash Live',
+    tier: 'fast',
+    description: 'Fallback realtime native audio session',
+    vision: true,
+    tools: true,
+    liveAudio: true,
+  },
+];
+
+export const PERMISSION_METADATA: Record<string, { label: string; description: string; risk: 'low' | 'medium' | 'high'; locked?: boolean }> = {
+  LAUNCH_APP: { label: 'Open apps', description: 'Launch installed Android apps like WhatsApp, YouTube or Chrome.', risk: 'low' },
+  BROWSE_WEB: { label: 'Use the browser', description: 'Open web and YouTube searches in Chrome or your default browser.', risk: 'low' },
+  READ_CONTACTS: { label: 'Read contacts', description: 'Look up saved contacts locally to prepare WhatsApp drafts.', risk: 'medium' },
+  SEND_MESSAGE: { label: 'Send messages', description: 'Open pre-filled WhatsApp message drafts for a recipient (you tap Send).', risk: 'high' },
+  NETWORK_API: { label: 'Public APIs & Gemini', description: 'Contact Google Gemini for replies, model checks and voice calls.', risk: 'low' },
+  CONTROL_INPUT: { label: 'Device automation', description: 'Always limited on Android: MYRAA never touches arbitrary screen UI.', risk: 'high', locked: true },
+  PURCHASE: { label: 'Purchases & billing', description: 'Never allowed automatically without explicit user action.', risk: 'high', locked: true },
+  ACCOUNT_CHANGE: { label: 'Account settings', description: 'System settings open for you to change manually.', risk: 'high', locked: true },
+  POWER_CONTROL: { label: 'Device power', description: 'MYRAA cannot restart or shut down your phone.', risk: 'high', locked: true },
+  SCREEN_CAPTURE: { label: 'See the screen', description: 'Reserved for desktop mode; Android build has no background screen capture.', risk: 'medium' },
+  CLIPBOARD: { label: 'Clipboard', description: 'Read or paste text you explicitly share with MYRAA.', risk: 'medium' },
+  ACCESS_MICROPHONE: { label: 'Microphone', description: 'Listen through your microphone during Live voice sessions.', risk: 'medium' },
+  ACCESS_CAMERA: { label: 'Camera', description: 'Camera-based presence (off unless enabled).', risk: 'high' },
+};
+
+export const VOICES: Array<[string, string]> = [
+  ['Leda', 'youthful'],
+  ['Zephyr', 'bright'],
+  ['Autonoe', 'bright'],
+  ['Laomedeia', 'upbeat'],
+  ['Achernar', 'soft'],
+  ['Aoede', 'breezy'],
+  ['Kore', 'firm'],
+  ['Callirrhoe', 'easy-going'],
+  ['Vindemiatrix', 'gentle'],
+  ['Sulafat', 'warm'],
+  ['Puck', 'upbeat (male)'],
+  ['Charon', 'informative (male)'],
+  ['Fenrir', 'excitable (male)'],
+  ['Orus', 'firm (male)'],
+];
+
+export const DEFAULT_NATIVE_STATE: NativeState = {
+  model: 'gemini-3.5-flash',
+  liveModel: 'gemini-3.1-flash-live-preview',
+  quality: 'low',
+  language: 'hi-IN',
+  spokenReplies: false,
+  keyConfigured: false,
+  keyVerified: false,
+  voiceName: 'Aoede',
+  speakingStyle: 'anime',
+  voicePitch: 0,
+  dndManual: false,
+  fallbackAllowed: true,
+  history: [],
+};
+
+const EXT_STORAGE_KEY = 'myraa.mobile.ext.v2';
+const PREVIEW_STATE_KEY = 'myraa.mobile.preview.state.v2';
+
+export function getMobileBridge(): MobileBridge | undefined {
+  return (window as unknown as { MyraaNative?: MobileBridge }).MyraaNative;
+}
+
+export function loadNativeState(): NativeState {
+  const bridge = getMobileBridge();
+  if (bridge) {
+    try {
+      return { ...DEFAULT_NATIVE_STATE, ...JSON.parse(bridge.getState()) };
+    } catch {
+      return { ...DEFAULT_NATIVE_STATE };
+    }
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_STATE_KEY);
+    if (raw) return { ...DEFAULT_NATIVE_STATE, ...JSON.parse(raw) };
+  } catch {
+    /* ignore */
+  }
+  return { ...DEFAULT_NATIVE_STATE };
+}
+
+export function savePreviewNativeState(state: NativeState) {
+  try {
+    window.localStorage.setItem(PREVIEW_STATE_KEY, JSON.stringify(state));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadExtendedSettings(): MobileExtendedSettings {
+  const bridge = getMobileBridge();
+  let parsed: Partial<MobileExtendedSettings> = {};
+  if (bridge?.getMobileSettings) {
+    try {
+      parsed = JSON.parse(bridge.getMobileSettings() || '{}');
+    } catch {
+      parsed = {};
+    }
+  } else {
+    try {
+      const raw = window.localStorage.getItem(EXT_STORAGE_KEY);
+      if (raw) parsed = JSON.parse(raw);
+    } catch {
+      parsed = {};
+    }
+  }
+  return {
+    ...DEFAULT_EXTENDED_SETTINGS,
+    ...parsed,
+    permissions: {
+      ...DEFAULT_MOBILE_PERMISSIONS,
+      ...(parsed.permissions || {}),
+    },
+  };
+}
+
+export function saveExtendedSettings(next: MobileExtendedSettings) {
+  const json = JSON.stringify(next);
+  const bridge = getMobileBridge();
+  if (bridge?.saveMobileSettings) {
+    try {
+      bridge.saveMobileSettings(json);
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    window.localStorage.setItem(EXT_STORAGE_KEY, json);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getModelAvailability(
+  modelId: string,
+  keyConfigured: boolean,
+  availableIds: Set<string> | null,
+): ModelAvailability {
+  if (!keyConfigured) return 'not_configured';
+  if (!availableIds) return 'unverified';
+  return availableIds.has(modelId) ? 'available' : 'unavailable';
+}
+
+export function openExternalUrl(url: string) {
+  const bridge = getMobileBridge();
+  if (bridge?.openUrl) {
+    bridge.openUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}

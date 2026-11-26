@@ -68,8 +68,8 @@ public class MainActivity extends Activity {
   @Override public void onCreate(Bundle saved) {
     super.onCreate(saved);
     prefs = getSharedPreferences("myraa.mobile.v1", MODE_PRIVATE);
-    getWindow().setStatusBarColor(Color.rgb(16,19,23));
-    getWindow().setNavigationBarColor(Color.rgb(16,19,23));
+    getWindow().setStatusBarColor(Color.rgb(3, 3, 10));
+    getWindow().setNavigationBarColor(Color.rgb(3, 3, 10));
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are MYRAA. Match Hindi, Hinglish or English. Be honest about your capabilities."; }
     tts = new TextToSpeech(this, status -> {
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
     } catch (RuntimeException error) {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry."); return;
     }
-    web.setBackgroundColor(Color.rgb(16,19,23));
+    web.setBackgroundColor(Color.rgb(3, 3, 10));
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
@@ -128,9 +128,11 @@ public class MainActivity extends Activity {
           if (ext.equals("png")) mime = "image/png";
           if (ext.equals("jpg") || ext.equals("jpeg")) mime = "image/jpeg";
           if (ext.equals("bmp")) mime = "image/bmp";
+          if (ext.equals("svg")) mime = "image/svg+xml";
+          if (ext.equals("woff2")) mime = "font/woff2";
           Map<String,String> headers = new HashMap<>();
           headers.put("X-Content-Type-Options", "nosniff");
-          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");
+          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");
           return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(file));
         } catch (Exception ignored) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0])); }
       }
@@ -175,7 +177,7 @@ public class MainActivity extends Activity {
 
   private void showWebViewError(String text) {
     TextView message = new TextView(this); message.setText(text); message.setTextColor(Color.WHITE);
-    message.setBackgroundColor(Color.rgb(16,19,23)); message.setPadding(30,70,30,30);
+    message.setBackgroundColor(Color.rgb(3, 3, 10)); message.setPadding(30,70,30,30);
     message.setOnClickListener(v -> createWebView()); setContentView(message);
   }
 
@@ -184,7 +186,11 @@ public class MainActivity extends Activity {
     JSONObject value = json("model", prefs.getString("model", "gemini-3.5-flash"), "quality", prefs.getString("quality", "low"),
       "language", prefs.getString("language", "hi-IN"), "spokenReplies", prefs.getBoolean("spokenReplies", false),
       "keyConfigured", prefs.contains("keyCipher"), "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(prefs.getString("model", "gemini-3.5-flash")),
-      "providerErrorCode", prefs.getString("providerErrorCode", ""), "ttsAvailable", ttsReady, "version", "1.0.0-rc.5", "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"));
+      "providerErrorCode", prefs.getString("providerErrorCode", ""), "ttsAvailable", ttsReady, "version", "2.0.0-rc.5",
+      "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
+      "voiceName", prefs.getString("voiceName", "Aoede"), "speakingStyle", prefs.getString("speakingStyle", "anime"),
+      "voicePitch", prefs.getInt("voicePitch", 0), "dndManual", prefs.getBoolean("dndManual", false),
+      "fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
 
     try { value.put("history", new JSONArray(prefs.getString("history", "[]"))); } catch (Exception ignored) { try { value.put("history", new JSONArray()); } catch (Exception unused) {} }
     return value;
@@ -202,13 +208,21 @@ public class MainActivity extends Activity {
       try {
         JSONObject input = new JSONObject(raw);
         String model = input.optString("model", "gemini-3.5-flash");
-        if (!model.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Gemini model identifier.");
+        if (!"auto".equals(model) && !model.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Gemini model identifier.");
+        String verifyModel = "auto".equals(model) ? "gemini-3.5-flash" : model;
         String liveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"));
         if (!liveModel.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Live voice model identifier.");
         String quality = input.optString("quality", "low");
         if (!Arrays.asList("low", "balanced", "high").contains(quality)) throw new Exception("Invalid graphics preset.");
         String language = input.optString("language", "hi-IN");
         if (!Arrays.asList("hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
+        String voiceName = input.optString("voiceName", prefs.getString("voiceName", "Aoede"));
+        if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
+        String speakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "anime"));
+        if (!Arrays.asList("natural", "anime").contains(speakingStyle)) speakingStyle = "anime";
+        int voicePitch = Math.max(0, Math.min(5, input.optInt("voicePitch", prefs.getInt("voicePitch", 0))));
+        boolean dndManual = input.optBoolean("dndManual", prefs.getBoolean("dndManual", false));
+        boolean fallbackAllowed = input.optBoolean("fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
         String key = input.optString("key", "").trim();
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking Google key and model access…" : key.isEmpty() ? "Saving settings…" : "Checking the new key before saving…"));
@@ -218,7 +232,7 @@ public class MainActivity extends Activity {
             String candidate = key.isEmpty() && checkOnly ? readKey() : key;
             boolean verified = !candidate.isEmpty();
             if (checkOnly && !verified) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Enter a new key in this field, or save one before checking the connection.");
-            if (verified) provider.verify(candidate, model, connection -> {
+            if (verified) provider.verify(candidate, verifyModel, connection -> {
               settingsConnection = connection;
               if (connection != null && settingsGeneration.get() != token) connection.disconnect();
             });
@@ -229,7 +243,12 @@ public class MainActivity extends Activity {
                 if (!key.isEmpty()) writeKey(edit, key);
                 edit.putString("model", model).putString("quality", quality).putString("language", language)
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
-                  .putString("liveModel", liveModel);
+                  .putString("liveModel", liveModel)
+                  .putString("voiceName", voiceName)
+                  .putString("speakingStyle", speakingStyle)
+                  .putInt("voicePitch", voicePitch)
+                  .putBoolean("dndManual", dndManual)
+                  .putBoolean("fallbackAllowed", fallbackAllowed);
               }
               if (verified && (!checkOnly || key.isEmpty())) edit.putLong("keyVerifiedAt", System.currentTimeMillis()).putString("verifiedModel", model).remove("providerErrorCode");
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
@@ -292,6 +311,63 @@ public class MainActivity extends Activity {
     }
     @JavascriptInterface public void clearHistory() { cancel(); prefs.edit().putString("history", "[]").commit(); }
     @JavascriptInterface public void openSettings() { runOnUiThread(() -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))); }
+    @JavascriptInterface public String getMobileSettings() { return prefs.getString("mobile_settings_json", "{}"); }
+    @JavascriptInterface public void saveMobileSettings(String raw) {
+      if (raw != null && raw.length() <= 64000) prefs.edit().putString("mobile_settings_json", raw).apply();
+    }
+    @JavascriptInterface public String getMemories() { return prefs.getString("memories_json", "[]"); }
+    @JavascriptInterface public void saveMemories(String raw) {
+      if (raw != null && raw.length() <= 128000) prefs.edit().putString("memories_json", raw).apply();
+    }
+    @JavascriptInterface public void openUrl(String raw) {
+      if (raw == null) return;
+      try {
+        Uri uri = Uri.parse(raw.trim());
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (!"https".equals(uri.getScheme())) return;
+        if (!host.equals("youtube.com") && !host.equals("www.youtube.com") && !host.equals("chat.whatsapp.com") && !host.equals("aistudio.google.com")) return;
+        runOnUiThread(() -> {
+          try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
+        });
+      } catch (Exception ignored) {}
+    }
+    @JavascriptInterface public void testModel(String raw) {
+      final int token = settingsGeneration.incrementAndGet();
+      settingsNetwork.execute(() -> {
+        try {
+          JSONObject input = new JSONObject(raw == null ? "{}" : raw);
+          String modelId = input.optString("model", prefs.getString("model", "gemini-3.5-flash"));
+          if ("auto".equals(modelId)) modelId = "gemini-3.5-flash";
+          String key = readKey();
+          if (key.isEmpty()) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini API key first.");
+          long ms = provider.testGenerate(key, modelId, conn -> { settingsConnection = conn; });
+          if (settingsGeneration.get() == token) emit(json("type", "model-test", "ok", true, "model", modelId, "latencyMs", ms, "message", "Works · " + ms + " ms"));
+        } catch (Exception failure) {
+          if (settingsGeneration.get() == token) {
+            String msg = failure instanceof GeminiAccess.Failure ? failure.getMessage() : "Test failed. Check your connection.";
+            emit(json("type", "model-test", "ok", false, "message", msg));
+          }
+        }
+      });
+    }
+    @JavascriptInterface public void checkModelsAvailability() {
+      final int token = settingsGeneration.incrementAndGet();
+      settingsNetwork.execute(() -> {
+        try {
+          String key = readKey();
+          if (key.isEmpty()) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini API key first.");
+          Set<String> available = provider.listModels(key, conn -> { settingsConnection = conn; });
+          JSONArray list = new JSONArray();
+          for (String id : available) list.put(id);
+          if (settingsGeneration.get() == token) emit(json("type", "models-availability", "ok", true, "models", list, "message", "Checked " + available.size() + " Google Gemini models."));
+        } catch (Exception failure) {
+          if (settingsGeneration.get() == token) {
+            String msg = failure instanceof GeminiAccess.Failure ? failure.getMessage() : "Could not check availability.";
+            emit(json("type", "models-availability", "ok", false, "message", msg));
+          }
+        }
+      });
+    }
   }
 
   private void startChat(String input, String id) {
@@ -312,22 +388,49 @@ public class MainActivity extends Activity {
           contents.put(json("role", turn.getString("role"), "parts", new JSONArray().put(json("text", turn.getString("text")))));
         }
         contents.put(json("role", "user", "parts", new JSONArray().put(json("text", text))));
-        JSONObject request = json("systemInstruction", json("parts", new JSONArray().put(json("text", personality + "\nYou are on Android. You cannot control other apps or files. Do not claim a device action occurred. Voice and avatar controls are available through visible buttons."))),
+        String styleHint = "anime".equals(prefs.getString("speakingStyle", "anime"))
+          ? "\nSpeak in a warm, lively, expressive anime-companion tone."
+          : "\nSpeak in a natural, calm, helpful tone.";
+        JSONObject request = json("systemInstruction", json("parts", new JSONArray().put(json("text", personality + styleHint + "\nYou are on Android. You can open installed apps, search YouTube/web, and prepare WhatsApp drafts through mobile actions when requested. Do not claim an action occurred unless it ran."))),
           "contents", contents, "generationConfig", json("maxOutputTokens", 2048));
-        String model = prefs.getString("model", "gemini-3.5-flash");
-        if (!model.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Invalid saved model identifier.");
-        connection = (HttpsURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
-        activeConnection = connection;
-        if (generation.get() != token) return;
-        connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
-        connection.setConnectTimeout(15000); connection.setReadTimeout(60000); connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json"); connection.setRequestProperty("x-goog-api-key", key);
-        try (OutputStream out = connection.getOutputStream()) { out.write(request.toString().getBytes(StandardCharsets.UTF_8)); }
-        int status = connection.getResponseCode();
-        String errorBody = "";
-        if (status >= 400 && connection.getErrorStream() != null) errorBody = new String(readLimited(connection.getErrorStream(), 65536), StandardCharsets.UTF_8);
-        if (status < 200 || status >= 300) throw GeminiAccess.failure(status, errorBody);
-        String body = new String(readLimited(connection.getInputStream(), 1024 * 1024), StandardCharsets.UTF_8);
+        String configuredModel = prefs.getString("model", "gemini-3.5-flash");
+        boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
+        List<String> candidatesToTry = new ArrayList<>();
+        if ("auto".equals(configuredModel)) {
+          candidatesToTry.addAll(Arrays.asList("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"));
+        } else {
+          if (!configuredModel.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Invalid saved model identifier.");
+          candidatesToTry.add(configuredModel);
+          if (fallbackAllowed) {
+            for (String fb : Arrays.asList("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite")) {
+              if (!fb.equals(configuredModel)) candidatesToTry.add(fb);
+            }
+          }
+        }
+        String body = null;
+        GeminiAccess.Failure lastFailure = null;
+        for (int attempt = 0; attempt < candidatesToTry.size(); attempt++) {
+          String candidateModel = candidatesToTry.get(attempt);
+          connection = (HttpsURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/" + candidateModel + ":generateContent").openConnection();
+          activeConnection = connection;
+          if (generation.get() != token) return;
+          connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
+          connection.setConnectTimeout(15000); connection.setReadTimeout(60000); connection.setDoOutput(true);
+          connection.setRequestProperty("Content-Type", "application/json"); connection.setRequestProperty("x-goog-api-key", key);
+          try (OutputStream out = connection.getOutputStream()) { out.write(request.toString().getBytes(StandardCharsets.UTF_8)); }
+          int status = connection.getResponseCode();
+          if (status >= 200 && status < 300) {
+            body = new String(readLimited(connection.getInputStream(), 1024 * 1024), StandardCharsets.UTF_8);
+            break;
+          }
+          String errorBody = connection.getErrorStream() != null ? new String(readLimited(connection.getErrorStream(), 65536), StandardCharsets.UTF_8) : "";
+          lastFailure = GeminiAccess.failure(status, errorBody);
+          connection.disconnect();
+          connection = null;
+          boolean retryable = status == 404 || status == 429 || status >= 500;
+          if (!retryable || attempt + 1 >= candidatesToTry.size()) throw lastFailure;
+        }
+        if (body == null) throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
         JSONObject result = new JSONObject(body);
         JSONArray candidates = result.optJSONArray("candidates");
         if (candidates == null || candidates.length() == 0) throw new Exception("No reply was returned. The request may have been blocked by the provider.");
@@ -346,7 +449,7 @@ public class MainActivity extends Activity {
         }
         if (generation.get() != token) return;
         emit(json("type", "reply", "id", id, "text", reply));
-        if (prefs.getBoolean("spokenReplies", false)) runOnUiThread(() -> { if (generation.get() == token) speakText(reply); });
+        if (prefs.getBoolean("spokenReplies", false) && !prefs.getBoolean("dndManual", false)) runOnUiThread(() -> { if (generation.get() == token) speakText(reply); });
       } catch (Exception e) {
         if (generation.get() == token && e instanceof GeminiAccess.Failure) {
           GeminiAccess.Failure issue = (GeminiAccess.Failure)e;
@@ -366,9 +469,12 @@ public class MainActivity extends Activity {
   private void speakText(String text) {
     runOnUiThread(() -> {
       if (!foreground) return;
+      if (prefs.getBoolean("dndManual", false)) return;
       if (!ttsReady || tts == null) { error("tts", "No ready Android text-to-speech engine is available. Text chat still works.", null); return; }
       int language = tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "hi-IN")));
       if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) { error("tts", "This speech engine does not have the selected language installed.", null); return; }
+      int pitchStep = Math.max(0, Math.min(5, prefs.getInt("voicePitch", 0)));
+      tts.setPitch(1.0f + pitchStep * 0.08f);
       String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-reply") == TextToSpeech.ERROR) error("tts", "The installed speech engine could not start.", null);
     });
@@ -428,9 +534,15 @@ public class MainActivity extends Activity {
           if (liveGeneration.get() != mine || !foreground) return;
           String model = prefs.getString("liveModel", "gemini-3.1-flash-live-preview");
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
-          emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
+          String voiceName = prefs.getString("voiceName", "Aoede");
+          if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
+          String speakingStyle = prefs.getString("speakingStyle", "anime");
+          String styleNote = "anime".equals(speakingStyle)
+            ? "\nSpeak in a cute, bright, lively anime-companion tone with natural warmth."
+            : "\nSpeak in a natural, calm, grounded tone.";
+          emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", voiceName,
             "backgroundLive", allowBackgroundLive,
-            "instruction", personality + "\nThis app was developed by SK SEFA (Founder & Developer) and HACKING CYBER (Developer) of HACK ADVANCE x HACKER CYBER. If asked who made you, say so.\nYou are MYRAA on Android. Match Hindi, Hinglish or English naturally. Use the mobile_action tool for opening installed apps, YouTube searches, Chrome/web searches and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp. If permission_required, explain how to enable the permission or return to MYRAA. These tools do not provide arbitrary phone UI, desktop, file or screen control."));
+            "instruction", personality + styleNote + "\nThis app was developed by SK SEFA (Founder & Developer) and HACKING CYBER (Developer) of HACK ADVANCE x HACKER CYBER. If asked who made you, say so.\nYou are MYRAA on Android. Match Hindi, Hinglish or English naturally. Use the mobile_action tool for opening installed apps, YouTube searches, Chrome/web searches and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp. If permission_required, explain how to enable the permission or return to MYRAA. These tools do not provide arbitrary phone UI, desktop, file or screen control."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",

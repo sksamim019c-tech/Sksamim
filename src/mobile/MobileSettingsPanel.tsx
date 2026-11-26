@@ -1,0 +1,1545 @@
+import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Settings,
+  X,
+  Power,
+  Mic,
+  Cpu,
+  Info,
+  Check,
+  AlertTriangle,
+  Sparkles,
+  KeyRound,
+  Loader2,
+  Brain,
+  ShieldCheck,
+  Bell,
+  Eye,
+  MonitorSmartphone,
+  Lock,
+  Wrench,
+  Zap,
+  RefreshCw,
+  Cloud,
+  Trash2,
+} from 'lucide-react';
+import {
+  AVAILABILITY_LABEL,
+  LOCKED_CAPABILITIES,
+  type Decision,
+  type MessageConfirmationMode,
+  type ModelAvailability,
+} from '../lib/appApi';
+import {
+  MOBILE_MODELS,
+  PERMISSION_METADATA,
+  VOICES,
+  getMobileBridge,
+  getModelAvailability,
+  type MobileExtendedSettings,
+  type NativeState,
+} from './mobileTypes';
+
+export type MobileSettingsSection =
+  | 'general'
+  | 'ai'
+  | 'voice'
+  | 'agent'
+  | 'privacy'
+  | 'presence'
+  | 'character'
+  | 'system'
+  | 'about';
+
+interface MobileSettingsPanelProps {
+  isOpen: boolean;
+  onClose: () => void;
+  nativeState: NativeState;
+  ext: MobileExtendedSettings;
+  onExtChange: (patch: Partial<MobileExtendedSettings>) => void;
+  onConfigure: (payload: Record<string, unknown>) => void;
+  onCheckConnection: (payload: Record<string, unknown>) => void;
+  onClearKey: () => void;
+  onClearHistory: () => void;
+  onTestModel: (modelId: string) => void;
+  onCheckAvailability: () => void;
+  availableModels: Set<string> | null;
+  settingsBusy: boolean;
+  settingsStatus: string;
+  modelTestResult: { ok: boolean; text: string } | null;
+  availabilityMessage: { ok: boolean; text: string } | null;
+  initialSection?: MobileSettingsSection;
+  onOpenStudio: () => void;
+  onRestartOnboarding: () => void;
+  diagnosticsJson: string;
+  themeColor: string;
+}
+
+const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
+  { id: 'general', label: 'General', icon: Power },
+  { id: 'ai', label: 'AI models & keys', icon: Brain },
+  { id: 'voice', label: 'Voice', icon: Mic },
+  { id: 'agent', label: 'PC control & safety', icon: ShieldCheck },
+  { id: 'privacy', label: 'Privacy', icon: Lock },
+  { id: 'presence', label: 'Presence', icon: Bell },
+  { id: 'character', label: 'Character & companion', icon: Sparkles },
+  { id: 'system', label: 'System', icon: Cpu },
+  { id: 'about', label: 'About', icon: Info },
+];
+
+const DECISION_OPTIONS: [Decision, string][] = [
+  ['allow', 'Allow'],
+  ['ask', 'Ask'],
+  ['deny', 'Block'],
+];
+
+const RISK_TONE = {
+  low: 'text-emerald-300/80',
+  medium: 'text-amber-300/80',
+  high: 'text-rose-300/80',
+} as const;
+
+const AVAILABILITY_TONE: Record<ModelAvailability, string> = {
+  available: 'text-emerald-300 border-emerald-400/25 bg-emerald-400/10',
+  unverified: 'text-slate-300 border-white/10 bg-white/5',
+  unavailable: 'text-rose-300 border-rose-400/25 bg-rose-400/10',
+  not_configured: 'text-amber-300 border-amber-400/25 bg-amber-400/10',
+  disabled: 'text-slate-500 border-white/5 bg-white/[0.02]',
+};
+
+const ACTION_CAPABILITIES = [
+  'LAUNCH_APP',
+  'BROWSE_WEB',
+  'READ_CONTACTS',
+  'SEND_MESSAGE',
+  'NETWORK_API',
+  'CONTROL_INPUT',
+  'PURCHASE',
+  'ACCOUNT_CHANGE',
+  'POWER_CONTROL',
+];
+
+const PRIVACY_CAPABILITIES = [
+  'SCREEN_CAPTURE',
+  'CLIPBOARD',
+  'ACCESS_MICROPHONE',
+  'ACCESS_CAMERA',
+];
+
+const MESSAGE_MODES: [MessageConfirmationMode, string][] = [
+  ['always_confirm', 'Always ask before sending'],
+  ['confirm_new_recipients', 'Ask for new recipients'],
+  ['trusted_without_confirmation', 'Trusted contacts send without asking'],
+  ['never_without_preview', 'Always show a preview'],
+];
+
+function Group({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="space-y-2">
+      <div>
+        <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-400">{title}</h4>
+        {hint && <p className="mt-0.5 text-[11px] text-slate-500">{hint}</p>}
+      </div>
+      <div className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.03]">{children}</div>
+    </section>
+  );
+}
+
+const Row: React.FC<{ label: string; description?: string; children: ReactNode }> = ({ label, description, children }) => (
+  <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 sm:flex-nowrap sm:gap-4 sm:px-4">
+    <div className="min-w-0 flex-1">
+      <div className="text-xs text-slate-100">{label}</div>
+      {description && <div className="mt-0.5 text-[11px] leading-snug text-slate-500">{description}</div>}
+    </div>
+    <div className="shrink-0">{children}</div>
+  </div>
+);
+
+function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`h-5 w-10 rounded-full p-0.5 transition-colors duration-200 cursor-pointer ${checked ? 'bg-cyan-500' : 'bg-white/10'}`}
+    >
+      <div className={`h-4 w-4 transform rounded-full bg-white shadow-md transition duration-200 ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
+    </button>
+  );
+}
+
+function ToggleRow({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <Row label={label} description={description}>
+      <Switch checked={checked} onChange={onChange} label={label} />
+    </Row>
+  );
+}
+
+function Choice<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-white/10 bg-black/30 p-0.5">
+      {options.map(([id, text]) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          aria-checked={value === id}
+          onClick={() => onChange(id)}
+          className={`rounded-md px-2 py-1 text-[11px] transition cursor-pointer ${
+            value === id ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SliderRow({
+  label,
+  description,
+  value,
+  min,
+  max,
+  step = 1,
+  unit = '',
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  onChange: (v: number) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <div className="px-3.5 py-3 sm:px-4">
+      <div className="flex items-center justify-between">
+        <div className="text-xs text-slate-100">{label}</div>
+        <span className="text-[11px] font-mono text-cyan-300">
+          {draft}
+          {unit}
+        </span>
+      </div>
+      {description && <div className="mt-0.5 text-[11px] text-slate-500">{description}</div>}
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          setDraft(next);
+        }}
+        onPointerUp={() => draft !== value && onChange(draft)}
+        onTouchEnd={() => draft !== value && onChange(draft)}
+        onKeyUp={() => draft !== value && onChange(draft)}
+        className="mt-2 w-full accent-cyan-500 cursor-pointer"
+      />
+    </div>
+  );
+}
+
+function Note({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'ok'; children: ReactNode }) {
+  const styles =
+    tone === 'warn'
+      ? 'border-amber-400/20 bg-amber-400/5 text-amber-200/90'
+      : tone === 'ok'
+        ? 'border-emerald-400/20 bg-emerald-400/5 text-emerald-200/90'
+        : 'border-cyan-400/10 bg-cyan-400/[0.04] text-slate-300';
+  return <div className={`rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${styles}`}>{children}</div>;
+}
+
+export function MobileSettingsPanel({
+  isOpen,
+  onClose,
+  nativeState,
+  ext,
+  onExtChange,
+  onConfigure,
+  onCheckConnection,
+  onClearKey,
+  onClearHistory,
+  onTestModel,
+  onCheckAvailability,
+  availableModels,
+  settingsBusy,
+  settingsStatus,
+  modelTestResult,
+  availabilityMessage,
+  initialSection = 'general',
+  onOpenStudio,
+  onRestartOnboarding,
+  diagnosticsJson,
+  themeColor,
+}: MobileSettingsPanelProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [section, setSection] = useState<MobileSettingsSection>(initialSection);
+  const [role, setRole] = useState<'brain' | 'live' | 'background'>('brain');
+  const [keyDraft, setKeyDraft] = useState('');
+  const [modelDraft, setModelDraft] = useState(nativeState.model);
+  const [liveModelDraft, setLiveModelDraft] = useState(nativeState.liveModel);
+  const [qualityDraft, setQualityDraft] = useState<NativeState['quality']>(nativeState.quality);
+  const [languageDraft, setLanguageDraft] = useState<NativeState['language']>(nativeState.language);
+  const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const modelInputRef = useRef<HTMLInputElement>(null);
+  const liveModelInputRef = useRef<HTMLInputElement>(null);
+  const qualitySelectRef = useRef<HTMLSelectElement>(null);
+  const languageSelectRef = useRef<HTMLSelectElement>(null);
+  const spokenCheckRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) setSection(initialSection);
+  }, [isOpen, initialSection]);
+
+  useEffect(() => {
+    setModelDraft(nativeState.model);
+    setLiveModelDraft(nativeState.liveModel);
+    setQualityDraft(nativeState.quality);
+    setLanguageDraft(nativeState.language);
+    setSpokenDraft(nativeState.spokenReplies);
+  }, [nativeState.model, nativeState.liveModel, nativeState.quality, nativeState.language, nativeState.spokenReplies]);
+
+  // Clear key field when settings save succeeds or key clears
+  useEffect(() => {
+    if (/saved|removed/i.test(settingsStatus) && !settingsBusy) {
+      setKeyDraft('');
+      if (keyInputRef.current) keyInputRef.current.value = '';
+    }
+  }, [settingsStatus, settingsBusy]);
+
+  // Sync .open property on #settings-panel for instrumentation tests
+  useEffect(() => {
+    const el = panelRef.current as (HTMLDivElement & { open?: boolean }) | null;
+    if (!el) return;
+    el.open = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || section !== 'voice' || !navigator.mediaDevices?.enumerateDevices) return;
+    void navigator.mediaDevices
+      .enumerateDevices()
+      .then((d) => setMics(d.filter((x) => x.kind === 'audioinput')))
+      .catch(() => undefined);
+  }, [isOpen, section]);
+
+  const readCurrentForm = () => {
+    const keyVal = (keyInputRef.current?.value ?? keyDraft).trim();
+    const modelVal = (modelInputRef.current?.value ?? modelDraft).trim() || nativeState.model;
+    const liveVal = (liveModelInputRef.current?.value ?? liveModelDraft).trim() || nativeState.liveModel;
+    const qualityVal = (qualitySelectRef.current?.value ?? qualityDraft) as NativeState['quality'];
+    const languageVal = (languageSelectRef.current?.value ?? languageDraft) as NativeState['language'];
+    const spokenVal = spokenCheckRef.current ? spokenCheckRef.current.checked : spokenDraft;
+    return {
+      key: keyVal,
+      model: modelVal,
+      liveModel: liveVal,
+      quality: qualityVal,
+      language: languageVal,
+      spokenReplies: spokenVal,
+      voiceName: nativeState.voiceName || 'Aoede',
+      speakingStyle: nativeState.speakingStyle || 'anime',
+      voicePitch: nativeState.voicePitch ?? 0,
+      dndManual: nativeState.dndManual ?? false,
+      fallbackAllowed: nativeState.fallbackAllowed ?? true,
+    };
+  };
+
+  const patchNative = (overrides: Record<string, unknown>) => {
+    const form = readCurrentForm();
+    onConfigure({
+      ...form,
+      key: '',
+      ...overrides,
+    });
+  };
+
+  const handleSaveAction = () => {
+    const form = readCurrentForm();
+    onConfigure(form);
+  };
+
+  const handleCheckAction = () => {
+    const form = readCurrentForm();
+    onCheckConnection(form);
+  };
+
+  const selectRoleModel = (targetRole: 'brain' | 'live' | 'background', id: string) => {
+    if (targetRole === 'brain') {
+      setModelDraft(id);
+      if (modelInputRef.current) modelInputRef.current.value = id;
+      patchNative({ model: id });
+    } else if (targetRole === 'live') {
+      setLiveModelDraft(id);
+      if (liveModelInputRef.current) liveModelInputRef.current.value = id;
+      patchNative({ liveModel: id });
+    } else {
+      onExtChange({ backgroundModel: id });
+    }
+  };
+
+  const setPermission = (capability: string, decision: Decision) => {
+    onExtChange({
+      permissions: {
+        ...ext.permissions,
+        [capability]: decision,
+      },
+    });
+  };
+
+  const accent =
+    themeColor === 'crimson' || themeColor === 'rose'
+      ? 'text-rose-300'
+      : themeColor === 'emerald'
+        ? 'text-emerald-300'
+        : themeColor === 'gold'
+          ? 'text-amber-300'
+          : 'text-cyan-300';
+
+  const bridge = getMobileBridge();
+  const visibleModels =
+    role === 'live' ? MOBILE_MODELS.filter((m) => m.liveAudio) : MOBILE_MODELS.filter((m) => !m.liveAudio);
+  const currentRoleModelId =
+    role === 'brain' ? modelDraft : role === 'live' ? liveModelDraft : ext.backgroundModel;
+  const labelForModel = (id: string) =>
+    id === 'auto' ? 'Auto' : MOBILE_MODELS.find((m) => m.id === id)?.displayName ?? id;
+
+  return (
+    <>
+      {isOpen && (
+        <div
+          onClick={onClose}
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
+          aria-hidden="true"
+        />
+      )}
+
+      <div
+        id="settings-panel"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-3xl flex-col border-l border-white/15 bg-[#020206]/95 shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl transition-transform duration-200 ${
+          isOpen ? 'translate-x-0 pointer-events-auto' : 'translate-x-full pointer-events-none hidden'
+        }`}
+      >
+        {/* Top bar */}
+        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-3">
+            <Settings size={18} className={accent} />
+            <div>
+              <h3 className="font-display text-lg font-medium tracking-tight text-white">Settings</h3>
+              <p className="text-[11px] text-slate-500">Changes save automatically</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="rounded-xl border border-white/5 bg-white/5 p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Hidden DOM compatibility hooks when active tab does not render those controls visibly */}
+        <div className="hidden" aria-hidden="true">
+          {section !== 'ai' && (
+            <>
+              <input
+                id="key"
+                ref={keyInputRef}
+                type="password"
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+              />
+              <input
+                id="model"
+                ref={modelInputRef}
+                value={modelDraft}
+                onChange={(e) => setModelDraft(e.target.value)}
+              />
+              <input
+                id="live-model"
+                ref={liveModelInputRef}
+                value={liveModelDraft}
+                onChange={(e) => setLiveModelDraft(e.target.value)}
+              />
+              <button id="save" type="button" disabled={settingsBusy} onClick={handleSaveAction}>
+                Save
+              </button>
+              <button id="check-connection" type="button" disabled={settingsBusy} onClick={handleCheckAction}>
+                Check
+              </button>
+              <p id="settings-status">{settingsStatus}</p>
+            </>
+          )}
+          {section !== 'character' && (
+            <select
+              id="quality"
+              ref={qualitySelectRef}
+              value={qualityDraft}
+              onChange={(e) => setQualityDraft(e.target.value as NativeState['quality'])}
+            >
+              <option value="low">Low</option>
+              <option value="balanced">Medium</option>
+              <option value="high">High</option>
+            </select>
+          )}
+          {section !== 'voice' && (
+            <>
+              <select
+                id="language"
+                ref={languageSelectRef}
+                value={languageDraft}
+                onChange={(e) => setLanguageDraft(e.target.value as NativeState['language'])}
+              >
+                <option value="hi-IN">Hindi / Hinglish</option>
+                <option value="en-IN">English (India)</option>
+                <option value="en-US">English</option>
+              </select>
+              <input
+                id="spoken"
+                ref={spokenCheckRef}
+                type="checkbox"
+                checked={spokenDraft}
+                onChange={(e) => setSpokenDraft(e.target.checked)}
+              />
+            </>
+          )}
+        </div>
+
+        {/* Two-column body matching screenshots on both mobile & desktop */}
+        <div className="flex min-h-0 flex-1 flex-row">
+          <nav
+            aria-label="Settings sections"
+            className="flex w-[134px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-white/5 p-2 sm:w-52 sm:p-3"
+          >
+            {SECTIONS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSection(id)}
+                aria-current={section === id ? 'page' : undefined}
+                className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
+                  section === id ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                }`}
+              >
+                <Icon size={13} className={`shrink-0 ${section === id ? accent : ''}`} />
+                <span className="leading-tight">{label}</span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5 sm:p-6">
+            {section === 'general' && (
+              <div className="space-y-5">
+                <Group title="Startup & appearance">
+                  <ToggleRow
+                    label="Keep MYRAA ready on launch"
+                    description="Start MYRAA quietly with saved character and preferences."
+                    checked={ext.autoStart}
+                    onChange={(v) => onExtChange({ autoStart: v })}
+                  />
+                  <ToggleRow
+                    label="Animations"
+                    description="Motion and transitions in the interface."
+                    checked={ext.animations}
+                    onChange={(v) => onExtChange({ animations: v })}
+                  />
+                </Group>
+                <Group title="How chatty MYRAA is">
+                  <Row
+                    label="Talks on her own"
+                    description="Quiet: only answers. Lively: comments and checks in more often."
+                  >
+                    <Choice
+                      label="Proactivity"
+                      value={ext.proactivity}
+                      options={[
+                        ['quiet', 'Quiet'],
+                        ['balanced', 'Balanced'],
+                        ['lively', 'Lively'],
+                      ]}
+                      onChange={(v) => onExtChange({ proactivity: v })}
+                    />
+                  </Row>
+                  <ToggleRow
+                    label="Do not disturb"
+                    description="No spoken interruptions until you turn this off."
+                    checked={Boolean(nativeState.dndManual)}
+                    onChange={(v) => patchNative({ dndManual: v })}
+                  />
+                </Group>
+              </div>
+            )}
+
+            {section === 'ai' && (
+              <div className="space-y-5">
+                <Group title="Keys">
+                  <div className="space-y-2.5 px-3.5 py-3 sm:px-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <KeyRound size={14} className="shrink-0 text-indigo-300" />
+                        <div className="min-w-0">
+                          <div className="text-xs text-slate-100">Google Gemini API key</div>
+                          <div className="text-[11px] text-slate-500">
+                            Stored encrypted in Android Keystore. It is never shown again.
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                          nativeState.keyConfigured
+                            ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
+                            : 'border-amber-400/25 bg-amber-400/10 text-amber-300'
+                        }`}
+                      >
+                        {nativeState.keyConfigured ? 'Saved' : 'Missing'}
+                      </span>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        id="key"
+                        ref={keyInputRef}
+                        type="password"
+                        value={keyDraft}
+                        onChange={(e) => setKeyDraft(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleSaveAction()}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Gemini API key"
+                        placeholder={nativeState.keyConfigured ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
+                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs text-white outline-none focus:border-indigo-400/50"
+                      />
+                      <button
+                        id="save"
+                        type="button"
+                        onClick={handleSaveAction}
+                        disabled={settingsBusy}
+                        className="min-w-18 rounded-lg border border-indigo-400/25 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                      >
+                        {settingsBusy ? (
+                          <Loader2 size={13} className="mx-auto animate-spin" />
+                        ) : nativeState.keyConfigured ? (
+                          'Replace'
+                        ) : (
+                          'Save'
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        id="check-connection"
+                        type="button"
+                        onClick={handleCheckAction}
+                        disabled={settingsBusy}
+                        className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                      >
+                        Check key &amp; model
+                      </button>
+                      {nativeState.keyConfigured && (
+                        <button
+                          type="button"
+                          onClick={onClearKey}
+                          disabled={settingsBusy}
+                          className="flex items-center gap-1 rounded-lg border border-rose-400/20 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                        >
+                          <Trash2 size={10} /> Remove key
+                        </button>
+                      )}
+                    </div>
+
+                    <p
+                      id="settings-status"
+                      role="status"
+                      aria-live="polite"
+                      className={`text-[11px] ${
+                        /error|invalid|missing|suspended|denied|failed|could not|exceeded/i.test(settingsStatus)
+                          ? 'text-rose-300'
+                          : settingsStatus
+                            ? 'text-emerald-300'
+                            : 'hidden'
+                      }`}
+                    >
+                      {settingsStatus}
+                    </p>
+                  </div>
+                </Group>
+
+                <section className="space-y-2">
+                  <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-400">Which model does what</h4>
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 sm:p-4">
+                    <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Model role">
+                      {([
+                        ['brain', 'Brain', Brain],
+                        ['live', 'Voice', Mic],
+                        ['background', 'Background', Zap],
+                      ] as const).map(([r, label, Icon]) => {
+                        const selectedId =
+                          r === 'brain' ? modelDraft : r === 'live' ? liveModelDraft : ext.backgroundModel;
+                        return (
+                          <button
+                            key={r}
+                            type="button"
+                            role="tab"
+                            aria-selected={role === r}
+                            onClick={() => setRole(r)}
+                            className={`rounded-xl border px-2 py-1.5 text-left transition cursor-pointer ${
+                              role === r
+                                ? 'border-cyan-400/50 bg-cyan-400/10'
+                                : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1 text-[9px] font-mono uppercase tracking-widest text-slate-400">
+                              <Icon size={10} /> {label}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[11px] text-white">
+                              {labelForModel(selectedId)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[10px] text-slate-400">
+                      {role === 'brain'
+                        ? 'Conversation, planning and screen understanding'
+                        : role === 'live'
+                          ? 'Realtime voice conversation'
+                          : 'Memory and summaries, runs quietly'}
+                    </p>
+
+                    <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                      {role !== 'live' && (
+                        <button
+                          type="button"
+                          onClick={() => selectRoleModel(role, 'auto')}
+                          className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                            currentRoleModelId === 'auto'
+                              ? 'border-cyan-400/50 bg-cyan-400/10'
+                              : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                            {currentRoleModelId === 'auto' && <Check size={14} />}
+                          </span>
+                          <span>
+                            <span className="block text-xs font-medium text-white">Auto (recommended)</span>
+                            <span className="block text-[10px] text-slate-400">
+                              Picks a model per task and moves on when one runs out of quota
+                            </span>
+                          </span>
+                        </button>
+                      )}
+
+                      {visibleModels.map((model) => {
+                        const selected = currentRoleModelId === model.id;
+                        const availability = getModelAvailability(
+                          model.id,
+                          nativeState.keyConfigured,
+                          availableModels,
+                        );
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={() => selectRoleModel(role, model.id)}
+                            className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                              selected
+                                ? 'border-cyan-400/50 bg-cyan-400/10'
+                                : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                              {selected && <Check size={14} />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-white">{model.displayName}</span>
+                                <Cloud size={10} className="shrink-0 text-slate-500" />
+                                {model.vision && <Eye size={10} className="shrink-0 text-slate-400" />}
+                                {model.tools && <Wrench size={10} className="shrink-0 text-slate-400" />}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[10px] text-slate-400">
+                                Google Gemini · {model.tier} · {model.description}
+                              </span>
+                            </span>
+                            <span
+                              className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] font-mono uppercase ${AVAILABILITY_TONE[availability]}`}
+                            >
+                              {AVAILABILITY_LABEL[availability]}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Custom model input kept subtle for power users & QA compatibility */}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-500">
+                          Brain model ID
+                        </label>
+                        <input
+                          id="model"
+                          ref={modelInputRef}
+                          value={modelDraft}
+                          onChange={(e) => setModelDraft(e.target.value)}
+                          onBlur={() => modelDraft.trim() && patchNative({ model: modelDraft.trim() })}
+                          className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-white outline-none focus:border-cyan-400/50"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-500">
+                          Voice Live model ID
+                        </label>
+                        <input
+                          id="live-model"
+                          ref={liveModelInputRef}
+                          value={liveModelDraft}
+                          onChange={(e) => setLiveModelDraft(e.target.value)}
+                          onBlur={() => liveModelDraft.trim() && patchNative({ liveModel: liveModelDraft.trim() })}
+                          className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-white outline-none focus:border-cyan-400/50"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2">
+                      <span>
+                        <span className="block text-[11px] text-white">Switch automatically if a model fails</span>
+                        <span className="block text-[10px] text-slate-400">
+                          Uses the next suitable model instead of stopping
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={nativeState.fallbackAllowed !== false}
+                        onChange={(e) => patchNative({ fallbackAllowed: e.target.checked })}
+                        className="accent-cyan-500"
+                      />
+                    </label>
+
+                    {availabilityMessage && (
+                      <p className={`text-[10px] ${availabilityMessage.ok ? 'text-emerald-300' : 'text-slate-400'}`}>
+                        {availabilityMessage.text}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onTestModel(modelDraft === 'auto' ? 'gemini-3.5-flash' : modelDraft)}
+                        disabled={settingsBusy}
+                        className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Zap size={11} /> Test
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onCheckAvailability}
+                        disabled={settingsBusy}
+                        className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                      >
+                        <RefreshCw size={11} /> Check availability
+                      </button>
+                    </div>
+
+                    {modelTestResult && (
+                      <p className={`text-[11px] ${modelTestResult.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {modelTestResult.text}
+                      </p>
+                    )}
+                  </div>
+                </section>
+
+                <Note tone="warn">
+                  Free Gemini keys have small daily limits (for example about 20 requests a day on some models).
+                  &ldquo;Auto&rdquo; spreads work across models and tells you when a quota runs out.
+                </Note>
+              </div>
+            )}
+
+            {section === 'voice' && (
+              <div className="space-y-5">
+                <Group title="MYRAA's voice">
+                  <Row label="Voice" description="Used from the next time you connect.">
+                    <select
+                      aria-label="Voice"
+                      value={nativeState.voiceName || 'Aoede'}
+                      onChange={(e) => patchNative({ voiceName: e.target.value })}
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      {VOICES.map(([v, note]) => (
+                        <option key={v} value={v}>
+                          {note ? `${v} — ${note}` : v}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                  <Row
+                    label="Speaking style"
+                    description="Anime: bright, cute and lively delivery. Used from the next time you connect."
+                  >
+                    <Choice
+                      label="Speaking style"
+                      value={(nativeState.speakingStyle || 'anime') as 'natural' | 'anime'}
+                      options={[
+                        ['natural', 'Natural'],
+                        ['anime', 'Anime girl'],
+                      ]}
+                      onChange={(v) => patchNative({ speakingStyle: v })}
+                    />
+                  </Row>
+                  <Row label="Voice pitch" description="Lifts her voice higher and younger-sounding.">
+                    <select
+                      aria-label="Voice pitch"
+                      value={String(nativeState.voicePitch ?? 0)}
+                      onChange={(e) => patchNative({ voicePitch: Number(e.target.value) })}
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      {[
+                        [0, 'Normal'],
+                        [1, '+1 (slightly higher)'],
+                        [2, '+2 (cute)'],
+                        [3, '+3 (very cute)'],
+                        [4, '+4'],
+                        [5, '+5 (max)'],
+                      ].map(([v, label]) => (
+                        <option key={v} value={v}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                  <Row label="Language" description="Preferred language for replies and Android speech.">
+                    <select
+                      id="language"
+                      ref={languageSelectRef}
+                      aria-label="Language"
+                      value={languageDraft}
+                      onChange={(e) => {
+                        const val = e.target.value as NativeState['language'];
+                        setLanguageDraft(val);
+                        patchNative({ language: val });
+                      }}
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      <option value="hi-IN">Hindi / Hinglish</option>
+                      <option value="en-IN">English (India)</option>
+                      <option value="en-US">English</option>
+                    </select>
+                  </Row>
+                  <Row
+                    label="Read text replies with Android voice"
+                    description="Automatically speak typed text replies using Android TTS."
+                  >
+                    <input
+                      id="spoken"
+                      ref={spokenCheckRef}
+                      type="checkbox"
+                      checked={spokenDraft}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setSpokenDraft(v);
+                        patchNative({ spokenReplies: v });
+                      }}
+                      className="h-4 w-4 accent-cyan-500 cursor-pointer"
+                    />
+                  </Row>
+                  <Row
+                    label="Spoken task updates"
+                    description="What MYRAA says out loud while running Android actions."
+                  >
+                    <Choice
+                      label="Spoken task updates"
+                      value={ext.speakTaskUpdates}
+                      options={[
+                        ['all', 'Everything'],
+                        ['important', 'Important'],
+                        ['none', 'Nothing'],
+                      ]}
+                      onChange={(v) => onExtChange({ speakTaskUpdates: v })}
+                    />
+                  </Row>
+                </Group>
+
+                <Group title="Wake word & microphone">
+                  <ToggleRow
+                    label="Wake word"
+                    description="Listen for the phrase below while MYRAA is open."
+                    checked={ext.wakeWordEnabled}
+                    onChange={(v) => onExtChange({ wakeWordEnabled: v })}
+                  />
+                  <Row label="Wake phrase">
+                    <input
+                      type="text"
+                      aria-label="Wake phrase"
+                      value={ext.wakePhrase}
+                      onChange={(e) => onExtChange({ wakePhrase: e.target.value })}
+                      placeholder="hey myraa"
+                      className="w-36 rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-white outline-none focus:border-cyan-400/50"
+                    />
+                  </Row>
+                  <Row
+                    label="Microphone"
+                    description={mics.length ? `${mics.length} found` : 'Allow microphone access to list devices'}
+                  >
+                    <select
+                      aria-label="Microphone"
+                      value={ext.micDeviceId}
+                      onChange={(e) => onExtChange({ micDeviceId: e.target.value })}
+                      className="max-w-[11rem] rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      <option value="">System default</option>
+                      {mics.map((m, i) => (
+                        <option key={m.deviceId || i} value={m.deviceId}>
+                          {m.label || `Microphone ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                  <SliderRow
+                    label="Wake-word sensitivity"
+                    description="Higher reacts faster but may trigger by mistake."
+                    value={ext.sensitivity}
+                    min={0}
+                    max={100}
+                    onChange={(v) => onExtChange({ sensitivity: v })}
+                  />
+                </Group>
+                <Note>The wake word works while MYRAA is open and speech recognition is supported.</Note>
+              </div>
+            )}
+
+            {section === 'agent' && (
+              <div className="space-y-5">
+                <Group title="While MYRAA works">
+                  <ToggleRow
+                    label="Show the task panel"
+                    description="See active actions, approvals and stop controls while MYRAA works on Android."
+                    checked={ext.showTaskHud}
+                    onChange={(v) => onExtChange({ showTaskHud: v })}
+                  />
+                  <SliderRow
+                    label="Step limit per task"
+                    description="A task that needs more actions than this is stopped."
+                    value={ext.maxSteps}
+                    min={5}
+                    max={80}
+                    onChange={(v) => onExtChange({ maxSteps: v })}
+                  />
+                  <SliderRow
+                    label="Wait when you tap the screen"
+                    description="How long MYRAA pauses when you interact during an action."
+                    value={ext.conflictWaitSec}
+                    min={1}
+                    max={30}
+                    unit=" s"
+                    onChange={(v) => onExtChange({ conflictWaitSec: v })}
+                  />
+                  <Row
+                    label="Floating voice controls"
+                    description={
+                      nativeState.floatingControlsAllowed
+                        ? 'Enabled — MYRAA can switch apps during background voice calls.'
+                        : 'Grant overlay permission to control apps while MYRAA is in the background.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => bridge?.openFloatingSettings()}
+                      className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      {nativeState.floatingControlsAllowed ? 'Allowed' : 'Enable'}
+                    </button>
+                  </Row>
+                </Group>
+
+                <Group
+                  title="What MYRAA may do"
+                  hint="Allow: runs immediately. Ask: shows an approval prompt first. Block: never runs. High-risk system actions stay guarded."
+                >
+                  {ACTION_CAPABILITIES.map((cap) => {
+                    const info = PERMISSION_METADATA[cap];
+                    const decision = ext.permissions[cap] ?? 'ask';
+                    const locked = Boolean(info.locked || LOCKED_CAPABILITIES.has(cap));
+                    return (
+                      <Row
+                        key={cap}
+                        label={info.label}
+                        description={`${info.description}${locked ? ' Always asks first.' : ''}`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className={`hidden text-[9px] font-mono uppercase sm:inline ${RISK_TONE[info.risk]}`}>
+                            {info.risk}
+                          </span>
+                          <Choice
+                            label={`${info.label} permission`}
+                            value={decision}
+                            options={locked ? DECISION_OPTIONS.filter(([d]) => d !== 'allow') : DECISION_OPTIONS}
+                            onChange={(d) => setPermission(cap, d)}
+                          />
+                        </div>
+                      </Row>
+                    );
+                  })}
+                </Group>
+
+                <Group title="Messages">
+                  <Row
+                    label="Before sending a message"
+                    description="Applies to WhatsApp drafts and messaging actions."
+                  >
+                    <select
+                      aria-label="Message confirmation"
+                      value={ext.messageConfirmation}
+                      onChange={(e) =>
+                        onExtChange({ messageConfirmation: e.target.value as MessageConfirmationMode })
+                      }
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      {MESSAGE_MODES.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                </Group>
+              </div>
+            )}
+
+            {section === 'privacy' && (
+              <div className="space-y-5">
+                <Group
+                  title="What MYRAA can sense"
+                  hint="Blocking a capability stops MYRAA from using it. Voice still needs microphone access while you talk."
+                >
+                  {PRIVACY_CAPABILITIES.map((cap) => {
+                    const info = PERMISSION_METADATA[cap];
+                    const decision = ext.permissions[cap] ?? 'ask';
+                    return (
+                      <Row key={cap} label={info.label} description={info.description}>
+                        <div className="flex items-center gap-2">
+                          <span className={`hidden text-[9px] font-mono uppercase sm:inline ${RISK_TONE[info.risk]}`}>
+                            {info.risk}
+                          </span>
+                          <Choice
+                            label={`${info.label} permission`}
+                            value={decision}
+                            options={DECISION_OPTIONS}
+                            onChange={(d) => setPermission(cap, d)}
+                          />
+                        </div>
+                      </Row>
+                    );
+                  })}
+                </Group>
+
+                <Group title="Device data & permissions">
+                  <Row label="Clear conversation history" description="Delete saved chat turns stored locally on this phone.">
+                    <button
+                      type="button"
+                      onClick={onClearHistory}
+                      className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </Row>
+                  <Row label="Android app settings" description="Manage Microphone, Contacts and Notifications in Android.">
+                    <button
+                      type="button"
+                      onClick={() => bridge?.openSettings()}
+                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  </Row>
+                </Group>
+
+                <Note>
+                  Your Gemini API key is encrypted inside Android Keystore and never leaves the native layer in plain text.
+                  WhatsApp messages open as drafts only — you review and tap Send yourself.
+                </Note>
+              </div>
+            )}
+
+            {section === 'presence' && (
+              <div className="space-y-5">
+                <Group title="When you step away">
+                  <SliderRow
+                    label="Count me as away after"
+                    value={ext.awayAfterMin}
+                    min={2}
+                    max={60}
+                    unit=" min"
+                    onChange={(v) => onExtChange({ awayAfterMin: v })}
+                  />
+                  <ToggleRow
+                    label="Check in when I'm away"
+                    description="A gentle one-line check after a long break."
+                    checked={ext.awayCheckin}
+                    onChange={(v) => onExtChange({ awayCheckin: v })}
+                  />
+                  <ToggleRow
+                    label="Welcome me back"
+                    description="A short greeting when you return."
+                    checked={ext.returnGreeting}
+                    onChange={(v) => onExtChange({ returnGreeting: v })}
+                  />
+                </Group>
+                <Group title="Automatic do not disturb">
+                  <ToggleRow
+                    label="During full-screen apps and games"
+                    checked={ext.autoDndFullscreen}
+                    onChange={(v) => onExtChange({ autoDndFullscreen: v })}
+                  />
+                  <ToggleRow
+                    label="During meetings and calls"
+                    checked={ext.autoDndMeetings}
+                    onChange={(v) => onExtChange({ autoDndMeetings: v })}
+                  />
+                  <ToggleRow
+                    label="While recording audio or video"
+                    checked={ext.autoDndRecording}
+                    onChange={(v) => onExtChange({ autoDndRecording: v })}
+                  />
+                </Group>
+              </div>
+            )}
+
+            {section === 'character' && (
+              <div className="space-y-5">
+                <Group title="Character">
+                  <Row
+                    label="Character Studio"
+                    description="Change view, import local PMX models, adjust pose and physics."
+                  >
+                    <button
+                      type="button"
+                      onClick={onOpenStudio}
+                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      <Wrench size={12} /> Open
+                    </button>
+                  </Row>
+
+                  <ToggleRow
+                    label="Choose graphics automatically"
+                    description="Balance battery and visual quality automatically. Turn off to pick Low, Medium or High."
+                    checked={ext.qualityAuto}
+                    onChange={(enabled) => {
+                      onExtChange({ qualityAuto: enabled });
+                      if (enabled) {
+                        setQualityDraft('balanced');
+                        patchNative({ quality: 'balanced' });
+                      }
+                    }}
+                  />
+
+                  <Row
+                    label="Graphics preset"
+                    description="Low saves battery at 30 fps. Medium and High increase sharpness."
+                  >
+                    <div role="group" aria-label="Graphics preset" className="flex gap-1">
+                      {([
+                        ['low', 'Low'],
+                        ['balanced', 'Medium'],
+                        ['high', 'High'],
+                      ] as const).map(([quality, label]) => (
+                        <button
+                          key={quality}
+                          type="button"
+                          disabled={ext.qualityAuto}
+                          aria-pressed={qualityDraft === quality}
+                          onClick={() => {
+                            setQualityDraft(quality);
+                            if (qualitySelectRef.current) qualitySelectRef.current.value = quality;
+                            patchNative({ quality });
+                          }}
+                          className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-white aria-pressed:border-cyan-400 aria-pressed:bg-cyan-400/15 disabled:opacity-40 cursor-pointer"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <select
+                      id="quality"
+                      ref={qualitySelectRef}
+                      value={qualityDraft}
+                      onChange={(e) => {
+                        const q = e.target.value as NativeState['quality'];
+                        setQualityDraft(q);
+                        patchNative({ quality: q });
+                      }}
+                      className="hidden"
+                      aria-hidden="true"
+                    >
+                      <option value="low">Low</option>
+                      <option value="balanced">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </Row>
+
+                  <SliderRow
+                    label="Realism"
+                    description="0% is flat anime shading. Higher adds skin depth and studio reflections."
+                    value={Math.round(ext.realism * 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    unit="%"
+                    onChange={(v) => onExtChange({ realism: v / 100 })}
+                  />
+
+                  <ToggleRow
+                    label="Eyes follow touch"
+                    checked={ext.eyeFollowCursor}
+                    onChange={(v) => onExtChange({ eyeFollowCursor: v })}
+                  />
+
+                  <ToggleRow
+                    label="Real cloth"
+                    description="Clothes move naturally when a 3D PMX character is loaded."
+                    checked={ext.clothEnabled}
+                    onChange={(v) => onExtChange({ clothEnabled: v })}
+                  />
+
+                  {ext.clothEnabled && (
+                    <SliderRow
+                      label="Cloth looseness"
+                      description="How much the fabric swings away from her body."
+                      value={Math.round(ext.clothLooseness * 100)}
+                      min={0}
+                      max={200}
+                      step={10}
+                      unit="%"
+                      onChange={(v) => onExtChange({ clothLooseness: v / 100 })}
+                    />
+                  )}
+
+                  <SliderRow
+                    label="Shine"
+                    description="Reflection highlights on the character (not screen brightness)."
+                    value={ext.characterShine}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(v) => onExtChange({ characterShine: v })}
+                  />
+                </Group>
+
+                <Group
+                  title="Floating companion"
+                  hint="Floating voice controls and behavior while using other Android apps."
+                >
+                  <ToggleRow
+                    label="Enable floating voice controls"
+                    description="Allows MYRAA to run app switching while behind another app."
+                    checked={Boolean(nativeState.floatingControlsAllowed)}
+                    onChange={() => bridge?.openFloatingSettings()}
+                  />
+                  <Row label="Interaction mode">
+                    <select
+                      aria-label="Companion interaction mode"
+                      value={ext.companionMode}
+                      onChange={(e) =>
+                        onExtChange({ companionMode: e.target.value as MobileExtendedSettings['companionMode'] })
+                      }
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white"
+                    >
+                      <option value="passive">Passive</option>
+                      <option value="interactive">Interactive</option>
+                      <option value="focus">Focus</option>
+                      <option value="hidden">Hidden</option>
+                      <option value="gaming">Gaming</option>
+                    </select>
+                  </Row>
+                  <SliderRow
+                    label="Size"
+                    value={Math.round(ext.companionScale * 100)}
+                    min={40}
+                    max={250}
+                    step={5}
+                    unit="%"
+                    onChange={(v) => onExtChange({ companionScale: v / 100 })}
+                  />
+                  <Row label="In full-screen apps and games">
+                    <select
+                      aria-label="Full-screen behaviour"
+                      value={ext.fullscreenBehavior}
+                      onChange={(e) =>
+                        onExtChange({
+                          fullscreenBehavior: e.target.value as MobileExtendedSettings['fullscreenBehavior'],
+                        })
+                      }
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      <option value="game_aware">Hide in games</option>
+                      <option value="hide">Always hide</option>
+                      <option value="notifications_only">Only for alerts</option>
+                      <option value="always">Stay visible</option>
+                    </select>
+                  </Row>
+                  <Row label="How lively">
+                    <select
+                      aria-label="Companion liveliness"
+                      value={ext.interactionLevel}
+                      onChange={(e) =>
+                        onExtChange({
+                          interactionLevel: e.target.value as MobileExtendedSettings['interactionLevel'],
+                        })
+                      }
+                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                    >
+                      <option value="minimal">Calm</option>
+                      <option value="normal">Normal</option>
+                      <option value="playful">Playful</option>
+                    </select>
+                  </Row>
+                  <SliderRow
+                    label="Stand out from the wallpaper"
+                    value={Math.round(ext.standOut * 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    unit="%"
+                    onChange={(v) => onExtChange({ standOut: v / 100 })}
+                  />
+                </Group>
+              </div>
+            )}
+
+            {section === 'system' && (
+              <div className="space-y-5">
+                <Group title="Android native bridge">
+                  <Row
+                    label={bridge ? 'Running' : 'Browser preview'}
+                    description={
+                      bridge
+                        ? 'Keystore encryption, Gemini Live provisioning & Android actions active.'
+                        : 'Open inside the Android APK to use native chat, TTS and app actions.'
+                    }
+                  >
+                    <span
+                      className={`block h-2.5 w-2.5 rounded-full ${
+                        bridge ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      }`}
+                    />
+                  </Row>
+                </Group>
+                <Group title="Developer">
+                  <ToggleRow
+                    label="Debug view"
+                    description="Shows internal avatar and native diagnostics below."
+                    checked={ext.debugView}
+                    onChange={(v) => onExtChange({ debugView: v })}
+                  />
+                  <ToggleRow
+                    label="Verbose log files"
+                    description="Includes detailed trace events during this session."
+                    checked={ext.verboseLogs}
+                    onChange={(v) => onExtChange({ verboseLogs: v })}
+                  />
+                </Group>
+                <Group title="Setup">
+                  <Row
+                    label="Run the welcome setup again"
+                    description="Walks through character, models, permissions and preferences."
+                  >
+                    <button
+                      type="button"
+                      onClick={onRestartOnboarding}
+                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      Start
+                    </button>
+                  </Row>
+                </Group>
+                <output
+                  id="diagnostics"
+                  className={
+                    ext.debugView
+                      ? 'block rounded-xl border border-white/10 bg-black/50 p-3 font-mono text-[10px] text-slate-400 break-all'
+                      : 'hidden'
+                  }
+                >
+                  {diagnosticsJson}
+                </output>
+              </div>
+            )}
+
+            {section === 'about' && (
+              <div className="space-y-5">
+                <Group title="MYRAA">
+                  <Row label="Version">
+                    <span className="font-mono text-[11px] text-slate-300">
+                      {nativeState.version || (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0-rc.5')}
+                    </span>
+                  </Row>
+                  <Row label="AI">
+                    <span className="text-[11px] text-slate-300">Google Gemini, with your own key</span>
+                  </Row>
+                  <Row label="Device control">
+                    <span className="text-[11px] text-slate-300">Android intents &amp; drafts, permission-checked</span>
+                  </Row>
+                </Group>
+                <Note tone="warn">
+                  <AlertTriangle size={12} className="mr-1 inline" />
+                  Characters you import stay on this device. Many fan-made models forbid redistribution, so MYRAA never
+                  uploads or shares them.
+                </Note>
+                <Note tone="ok">
+                  <Check size={12} className="mr-1 inline" />
+                  <Eye size={12} className="mr-1 inline" /> Everything runs locally on your phone except requests to the AI
+                  provider you chose.
+                </Note>
+                <Note>
+                  <MonitorSmartphone size={12} className="mr-1 inline" /> Tip: touch-drag rotates the 3D view and pinch/buttons
+                  adjust framing in Character Studio.
+                </Note>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}

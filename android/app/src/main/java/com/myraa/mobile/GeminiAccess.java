@@ -100,6 +100,59 @@ public final class GeminiAccess {
     } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
   }
 
+  /** Run a minimal text generation check and return latency in ms. */
+  public long testGenerate(String key, String model, ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini API key without spaces.");
+    if (model == null || !model.matches("[A-Za-z0-9._-]{1,100}")) throw new Failure("MODEL_FORMAT_INVALID", 0, "Enter a valid Gemini model identifier.");
+    HttpsURLConnection connection = null;
+    long start = System.currentTimeMillis();
+    try {
+      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"));
+      observer.opened(connection);
+      connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
+      connection.setConnectTimeout(10000); connection.setReadTimeout(15000); connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("x-goog-api-key", key);
+      JSONObject body = new JSONObject()
+        .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", "Reply with OK.")))))
+        .put("generationConfig", new JSONObject().put("maxOutputTokens", 8));
+      try (OutputStream out = connection.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) throw failure(status, read(connection.getErrorStream(), 65536));
+      read(connection.getInputStream(), 65536);
+      return Math.max(1L, System.currentTimeMillis() - start);
+    } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+  }
+
+  /** Fetch available Gemini model IDs for the active key. */
+  public Set<String> listModels(String key, ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini API key without spaces.");
+    HttpsURLConnection connection = null;
+    try {
+      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"));
+      observer.opened(connection);
+      connection.setInstanceFollowRedirects(false); connection.setRequestMethod("GET");
+      connection.setConnectTimeout(10000); connection.setReadTimeout(15000);
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("x-goog-api-key", key);
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) throw failure(status, read(connection.getErrorStream(), 65536));
+      JSONObject response = new JSONObject(read(connection.getInputStream(), 512 * 1024));
+      JSONArray items = response.optJSONArray("models");
+      Set<String> ids = new HashSet<>();
+      if (items != null) {
+        for (int i = 0; i < items.length(); i++) {
+          JSONObject item = items.optJSONObject(i);
+          if (item == null) continue;
+          String name = item.optString("name", "");
+          if (name.startsWith("models/")) name = name.substring("models/".length());
+          if (!name.isEmpty()) ids.add(name);
+        }
+      }
+      return ids;
+    } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+  }
+
   private static String read(InputStream input, int limit) throws IOException {
     if (input == null) return "";
     try (InputStream source = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
