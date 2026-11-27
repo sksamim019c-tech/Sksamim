@@ -43,6 +43,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     }
   }
 
+  public static volatile boolean listenerConnected;
+
   private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
   public static boolean isNotificationAccessEnabled(Context context) {
@@ -57,6 +59,31 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     } catch (Exception ignored) {
       return false;
     }
+  }
+
+  @Override
+  public void onListenerConnected() {
+    super.onListenerConnected();
+    listenerConnected = true;
+    notifyStateChanged();
+  }
+
+  @Override
+  public void onListenerDisconnected() {
+    listenerConnected = false;
+    notifyStateChanged();
+    if (Build.VERSION.SDK_INT >= 24 && isNotificationAccessEnabled(this)) {
+      try {
+        requestRebind(new ComponentName(this, WhatsAppAutoReplyService.class));
+      } catch (Exception ignored) {}
+    }
+    super.onListenerDisconnected();
+  }
+
+  private void notifyStateChanged() {
+    try {
+      sendBroadcast(new Intent(AutoReplyForegroundService.ACTION_STATE_CHANGED).setPackage(getPackageName()));
+    } catch (Exception ignored) {}
   }
 
   @Override
@@ -81,7 +108,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (isGroup && !allowGroups) return;
 
     final Notification.Action replyAction = findReplyAction(notification);
+    final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
     if (replyAction == null && extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null) return;
+    if (replyAction == null && autoSend && (sbn.getTag() == null || sbn.getTag().trim().isEmpty())) return;
 
     final String rawTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_TITLE));
     final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
@@ -100,10 +129,13 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(tagKey, senderKey, payload.text, payload.timestamp);
     if (state == null) return;
 
-    final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
     final String sbnKey = sbn.getKey();
 
-    executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, isGroup, replyAction, autoSend));
+    try {
+      executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, isGroup, replyAction, autoSend));
+    } catch (Throwable submitError) {
+      AutoReplyBrain.rollbackAndReleaseInFlight(state);
+    }
   }
 
   private void processIncomingMessage(
@@ -116,6 +148,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       boolean isGroup,
       Notification.Action replyAction,
       boolean autoSend) {
+    boolean completed = false;
     try {
       if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
       String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
@@ -129,15 +162,20 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
             results.putCharSequence(inputs[i].getResultKey(), reply);
           }
           RemoteInput.addResultsToIntent(inputs, intent, results);
+          if (Build.VERSION.SDK_INT >= 28) {
+            RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT);
+          }
           replyAction.actionIntent.send(this, 0, intent);
           try {
             cancelNotification(sbnKey);
           } catch (Exception ignored) {}
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "sent", "Auto-sent via WhatsApp notification reply.");
+          completed = true;
           return;
         } catch (PendingIntent.CanceledException sendError) {
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", "WhatsApp inline reply expired; reply prepared for manual review.");
           postPreparedNotification(sender, reply, pkg);
+          completed = true;
           return;
         }
       }
@@ -147,11 +185,16 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         : "Auto-send is off; intelligent reply prepared for review.";
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", reason);
       postPreparedNotification(sender, reply, pkg);
+      completed = true;
     } catch (Exception error) {
       String msg = error.getMessage() == null ? "Could not generate WhatsApp auto-reply." : error.getMessage();
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", msg);
     } finally {
-      AutoReplyBrain.releaseInFlight(state);
+      if (completed) {
+        AutoReplyBrain.releaseInFlight(state);
+      } else {
+        AutoReplyBrain.rollbackAndReleaseInFlight(state);
+      }
     }
   }
 
@@ -182,11 +225,13 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   }
 
   private static Notification.Action findReplyAction(Notification notification) {
+    Notification.Action fallback = null;
     if (notification.actions != null) {
       for (int i = 0; i < notification.actions.length; i++) {
         Notification.Action action = notification.actions[i];
-        if (action != null && action.getRemoteInputs() != null && action.getRemoteInputs().length > 0 && action.actionIntent != null) {
-          return action;
+        if (isReplyCapableAction(action)) {
+          if (looksLikeReplyTitle(action.title)) return action;
+          if (fallback == null) fallback = action;
         }
       }
     }
@@ -194,12 +239,23 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (wearableActions != null) {
       for (int i = 0; i < wearableActions.size(); i++) {
         Notification.Action action = wearableActions.get(i);
-        if (action != null && action.getRemoteInputs() != null && action.getRemoteInputs().length > 0 && action.actionIntent != null) {
-          return action;
+        if (isReplyCapableAction(action)) {
+          if (looksLikeReplyTitle(action.title)) return action;
+          if (fallback == null) fallback = action;
         }
       }
     }
-    return null;
+    return fallback;
+  }
+
+  private static boolean isReplyCapableAction(Notification.Action action) {
+    return action != null && action.getRemoteInputs() != null && action.getRemoteInputs().length > 0 && action.actionIntent != null;
+  }
+
+  private static boolean looksLikeReplyTitle(CharSequence title) {
+    if (title == null) return false;
+    String lower = title.toString().trim().toLowerCase(Locale.ROOT);
+    return lower.contains("reply") || lower.contains("उत्तर") || lower.contains("জবাব") || lower.contains("উত্তর");
   }
 
   private static IncomingPayload extractIncomingPayload(Bundle extras, long fallbackWhen) {
@@ -225,6 +281,11 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         boolean fromSelf = !msgSender.isEmpty() && (
           msgSender.equals("you")
           || msgSender.equals("me")
+          || msgSender.equals("আপনি")
+          || msgSender.equals("তুমি")
+          || msgSender.equals("আমি")
+          || msgSender.equals("आप")
+          || msgSender.equals("मैं")
           || (!selfName.isEmpty() && msgSender.equals(selfName))
         );
         if (!text.isEmpty()) {
@@ -252,6 +313,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
   @Override
   public void onDestroy() {
+    listenerConnected = false;
+    notifyStateChanged();
     executor.shutdownNow();
     super.onDestroy();
   }

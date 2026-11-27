@@ -119,3 +119,49 @@ test('parses expanded Android device controls (status, alarms, timers, settings)
     assert.equal(parseMobileAction(text),null,text);
   }
 });
+
+test('handles Roman Bengali shorthand/typos and keeps Android Auto-Reply sources valid', async () => {
+  const fs = await import('node:fs/promises');
+  for (const text of [
+    'kmn acho',
+    'ami vlo asi',
+    'ki khbr tmr',
+    'tmi ki korchho',
+    'valobashi tomake',
+    'thikache ami jabo',
+    'ajke baje lagche',
+  ]) {
+    assert.equal(detectConversationLanguage(text, 'hi-IN'), 'bn', text);
+  }
+  for (const text of [
+    'kse ho bhai',
+    'thik h yaar',
+    'kya krdo mjhe btao',
+    'aaj khana khaana hai',
+  ]) {
+    assert.equal(detectConversationLanguage(text, 'bn-IN'), 'hi', text);
+  }
+  assert.equal(detectConversationLanguage('good morning', 'hi-IN'), 'en');
+
+  const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+  const listenerJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8');
+  const directJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppDirectReplyService.java', 'utf8');
+  const fgJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyForegroundService.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+
+  assert.match(geminiJava, /gemini-2\.5-flash/);
+  assert.match(geminiJava, /gemini-2\.0-flash/);
+  assert.match(geminiJava, /extractReplyText/);
+  assert.match(brainJava, /rollbackAndReleaseInFlight/);
+  assert.match(brainJava, /confirmedNewTurn/);
+  assert.match(listenerJava, /onListenerConnected/);
+  assert.match(listenerJava, /setResultsSource/);
+  assert.match(directJava, /onServiceConnected/);
+  assert.match(directJava, /attemptClickSendWithRetry/);
+  assert.match(fgJava, /\.commit\(\)/);
+  assert.match(mainJava, /requestRebind/);
+  assert.match(mainJava, /listenerConnected/);
+  assert.match(mainJava, /accessibilityConnected/);
+});
+

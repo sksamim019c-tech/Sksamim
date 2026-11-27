@@ -1270,6 +1270,39 @@ export function MobileSettingsPanel({
                   title="WhatsApp Auto-Reply"
                   hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
                 >
+                  <div className="px-3.5 py-2.5 sm:px-4 border-b border-white/5 bg-black/20 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-300">
+                      {!autoReplyState.enabled
+                        ? 'Auto-Reply is switched OFF.'
+                        : !nativeState.keyConfigured
+                          ? 'Needs Gemini API key in AI models & keys.'
+                          : !autoReplyState.notificationAccessGranted &&
+                              !(autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
+                            ? 'Grant Notification Access or Accessibility Access below to start replying.'
+                            : autoReplyState.listenerConnected || autoReplyState.accessibilityConnected
+                              ? 'Connected & listening for incoming WhatsApp messages.'
+                              : 'Permissions granted — waiting for Android service bind (open or toggle Access if paused).'}
+                    </span>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        !autoReplyState.enabled
+                          ? 'border-rose-400/35 bg-rose-500/10 text-rose-300'
+                          : nativeState.keyConfigured &&
+                              (autoReplyState.notificationAccessGranted ||
+                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                            : 'border-amber-400/35 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      {!autoReplyState.enabled
+                        ? 'Off'
+                        : nativeState.keyConfigured &&
+                            (autoReplyState.notificationAccessGranted ||
+                              (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                          ? 'Ready'
+                          : 'Setup needed'}
+                    </span>
+                  </div>
                   <ToggleRow
                     label="Enable WhatsApp Auto-Reply"
                     description="Never reads incoming messages while turned off."
@@ -1280,7 +1313,9 @@ export function MobileSettingsPanel({
                     label="Notification access (Background replies)"
                     description={
                       autoReplyState.notificationAccessGranted
-                        ? 'Granted — auto-replies when WhatsApp is in the background.'
+                        ? autoReplyState.listenerConnected
+                          ? 'Granted & bound — auto-replies when WhatsApp is in the background.'
+                          : 'Granted — rebinding Android Notification Listener...'
                         : 'Required so MYRAA can detect incoming WhatsApp notifications.'
                     }
                   >
@@ -1312,7 +1347,9 @@ export function MobileSettingsPanel({
                     label="Accessibility access (Open-chat reply)"
                     description={
                       autoReplyState.directReplyAccessGranted
-                        ? 'Granted — detects new incoming messages inside open WhatsApp chats.'
+                        ? autoReplyState.accessibilityConnected
+                          ? 'Granted & connected — detects new incoming messages inside open WhatsApp chats.'
+                          : 'Granted — waiting for Accessibility service connection.'
                         : 'Required to read incoming messages and auto-send inside open WhatsApp chats.'
                     }
                   >
@@ -1952,21 +1989,34 @@ export function MobileSettingsPanel({
                   <Row
                     label="WhatsApp Auto-Reply"
                     description={
-                      autoReplyState.enabled && autoReplyState.notificationAccessGranted
-                        ? 'Active via Android NotificationListenerService.'
-                        : autoReplyState.enabled
-                          ? 'Turned on, waiting for Android Notification Access.'
-                          : 'Off'
+                      !autoReplyState.enabled
+                        ? 'Off'
+                        : !nativeState.keyConfigured
+                          ? 'Enabled, waiting for Gemini API key.'
+                          : autoReplyState.notificationAccessGranted ||
+                              (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
+                            ? 'Ready via Android Notification & Accessibility listeners.'
+                            : 'Turned on, waiting for Android Notification or Accessibility Access.'
                     }
                   >
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
-                        autoReplyState.enabled && autoReplyState.notificationAccessGranted
+                        autoReplyState.enabled &&
+                        nativeState.keyConfigured &&
+                        (autoReplyState.notificationAccessGranted ||
+                          (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
                           ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
                           : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      {autoReplyState.enabled && autoReplyState.notificationAccessGranted ? 'Active' : 'Standby'}
+                      {autoReplyState.enabled &&
+                      nativeState.keyConfigured &&
+                      (autoReplyState.notificationAccessGranted ||
+                        (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                        ? 'Active'
+                        : autoReplyState.enabled
+                          ? 'Setup'
+                          : 'Off'}
                     </span>
                   </Row>
                   <Row

@@ -81,7 +81,10 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   includeGroups: false,
   directReplyEnabled: true,
   notificationAccessGranted: false,
+  listenerConnected: false,
   directReplyAccessGranted: false,
+  accessibilityConnected: false,
+  keyConfigured: false,
   batteryOptimizationIgnored: false,
   foregroundServiceRunning: false,
   logs: [],
@@ -335,6 +338,8 @@ export default function MobileApp() {
   extRef.current = ext;
   const nativeStateRef = useRef(nativeState);
   nativeStateRef.current = nativeState;
+  const autoReplyStateRef = useRef(autoReplyState);
+  autoReplyStateRef.current = autoReplyState;
 
   const modelPopoverRef = useRef<HTMLDivElement>(null);
   const wakeDetectorRef = useRef<MyraaWakeWordDetector | null>(null);
@@ -582,10 +587,19 @@ export default function MobileApp() {
       language: nativeStateRef.current.language,
       proactivity: extRef.current.proactivity,
       backgroundModel: extRef.current.backgroundModel,
-      whatsappAutoReply: autoReplyState.enabled && autoReplyState.notificationAccessGranted,
+      whatsappAutoReply:
+        autoReplyState.enabled &&
+        nativeStateRef.current.keyConfigured &&
+        (autoReplyState.notificationAccessGranted ||
+          (autoReplyState.directReplyEnabled !== false && Boolean(autoReplyState.directReplyAccessGranted))),
       ...(extRef.current.verboseLogs ? { trace: traceEventsRef.current } : {}),
     }),
-    [autoReplyState.enabled, autoReplyState.notificationAccessGranted],
+    [
+      autoReplyState.enabled,
+      autoReplyState.notificationAccessGranted,
+      autoReplyState.directReplyEnabled,
+      autoReplyState.directReplyAccessGranted,
+    ],
   );
 
   useEffect(() => {
@@ -1629,31 +1643,44 @@ export default function MobileApp() {
           ? 'Connecting voice…'
           : 'Type a message or start voice.';
 
+  const hasAutoReplyChannel = Boolean(
+    autoReplyState.notificationAccessGranted ||
+      (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted),
+  );
+  const autoReplyReady = autoReplyState.enabled && (!bridge || (nativeState.keyConfigured && hasAutoReplyChannel));
+  const autoReplyNeedsSetup = autoReplyState.enabled && Boolean(bridge) && !autoReplyReady;
+
   const handleConfigureAutoReply = useCallback(
     (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean; directReplyEnabled?: boolean }) => {
-      setAutoReplyState((prev) => {
-        const next: WhatsAppAutoReplyState = {
-          ...prev,
-          ...patch,
-        };
-        if (bridge?.configureWhatsAppAutoReply) {
-          bridge.configureWhatsAppAutoReply(
-            JSON.stringify({
-              enabled: next.enabled,
-              autoSend: next.autoSend,
-              includeGroups: next.includeGroups,
-              directReplyEnabled: next.directReplyEnabled !== false,
-            }),
-          );
-        } else {
-          try {
-            window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
-          } catch {
-            /* ignore */
+      const prev = autoReplyStateRef.current;
+      const next: WhatsAppAutoReplyState = {
+        ...prev,
+        ...patch,
+      };
+      setAutoReplyState(next);
+      if (bridge?.configureWhatsAppAutoReply) {
+        bridge.configureWhatsAppAutoReply(
+          JSON.stringify({
+            enabled: next.enabled,
+            autoSend: next.autoSend,
+            includeGroups: next.includeGroups,
+            directReplyEnabled: next.directReplyEnabled !== false,
+          }),
+        );
+        if (next.enabled) {
+          if (!nativeStateRef.current.keyConfigured) {
+            setNoticeText('Auto-Reply ON — add a Gemini API key in Settings so replies can generate.');
+          } else if (!next.notificationAccessGranted && !(next.directReplyEnabled !== false && next.directReplyAccessGranted)) {
+            setNoticeText('Auto-Reply ON — grant Notification Access in Settings to reply automatically.');
           }
         }
-        return next;
-      });
+      } else {
+        try {
+          window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+        } catch {
+          /* ignore */
+        }
+      }
     },
     [bridge],
   );
@@ -1757,11 +1784,15 @@ export default function MobileApp() {
           <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-white/95 dark:bg-slate-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-xl">
             <span
               className={`h-2 w-2 rounded-sm ${
-                autoReplyState.enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                !autoReplyState.enabled
+                  ? 'bg-rose-500'
+                  : autoReplyNeedsSetup
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
               }`}
             />
             <span className="text-[11px] font-mono tracking-wider text-slate-800 dark:text-slate-200">
-              SEFA AI · {autoReplyState.enabled ? 'AUTO ON' : 'AUTO OFF'}
+              SEFA AI · {!autoReplyState.enabled ? 'AUTO OFF' : autoReplyNeedsSetup ? 'AUTO SETUP' : 'AUTO ON'}
             </span>
             <button
               type="button"
@@ -1804,21 +1835,47 @@ export default function MobileApp() {
             </span>
             <button
               type="button"
-              onClick={() => handleConfigureAutoReply({ enabled: !autoReplyState.enabled })}
+              onClick={() => {
+                if (autoReplyNeedsSetup) {
+                  refreshBackgroundStatus();
+                  setSettingsSection(nativeState.keyConfigured ? 'agent' : 'ai');
+                  setShowSettings(true);
+                  return;
+                }
+                handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
+              }}
               aria-pressed={autoReplyState.enabled}
-              aria-label={autoReplyState.enabled ? 'Auto reply active. Tap to switch off' : 'Auto reply off. Tap to switch on'}
+              aria-label={
+                !autoReplyState.enabled
+                  ? 'Auto reply off. Tap to switch on'
+                  : autoReplyNeedsSetup
+                    ? 'Auto reply needs setup. Tap to configure'
+                    : 'Auto reply active. Tap to switch off'
+              }
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
-                autoReplyState.enabled
-                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                !autoReplyState.enabled
+                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : autoReplyNeedsSetup
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
               }`}
             >
               <span
                 className={`h-2 w-2 rounded-xs shrink-0 ${
-                  autoReplyState.enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                  !autoReplyState.enabled
+                    ? 'bg-rose-500'
+                    : autoReplyNeedsSetup
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
                 }`}
               />
-              <span>{autoReplyState.enabled ? 'AUTO REPLY ACTIVE' : 'AUTO REPLY OFF'}</span>
+              <span>
+                {!autoReplyState.enabled
+                  ? 'AUTO REPLY OFF'
+                  : autoReplyNeedsSetup
+                    ? 'AUTO: SETUP'
+                    : 'AUTO REPLY ACTIVE'}
+              </span>
             </button>
           </div>
 
@@ -2418,7 +2475,7 @@ export default function MobileApp() {
                     onClick={() => {
                       setShowDeviceDeck(false);
                       refreshBackgroundStatus();
-                      setSettingsSection('autoreply');
+                      setSettingsSection('agent');
                       setShowSettings(true);
                     }}
                     className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer"

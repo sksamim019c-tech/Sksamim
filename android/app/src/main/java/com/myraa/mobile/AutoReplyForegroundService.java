@@ -33,7 +33,7 @@ public final class AutoReplyForegroundService extends Service {
     final SharedPreferences prefs = getSharedPreferences(AutoReplyBrain.PREFS_NAME, MODE_PRIVATE);
 
     if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-      prefs.edit().putBoolean("whatsappAutoReplyEnabled", false).apply();
+      prefs.edit().putBoolean("whatsappAutoReplyEnabled", false).commit();
       stopImmediately();
       return START_NOT_STICKY;
     }
@@ -74,20 +74,25 @@ public final class AutoReplyForegroundService extends Service {
       .addAction(new Notification.Action.Builder(null, "Turn Off", turnOff).build())
       .build();
 
-    if (Build.VERSION.SDK_INT >= 29) {
-      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-    } else {
-      startForeground(NOTIFICATION_ID, notification);
+    try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+      } else {
+        startForeground(NOTIFICATION_ID, notification);
+      }
+      running = true;
+      broadcastState();
+      return START_STICKY;
+    } catch (RuntimeException error) {
+      stopImmediately();
+      return START_NOT_STICKY;
     }
-    running = true;
-    broadcastState();
-    return START_STICKY;
   }
 
   private void stopImmediately() {
     running = false;
     broadcastState();
-    stopForeground(true);
+    try { stopForeground(true); } catch (Exception ignored) {}
     stopSelf();
   }
 

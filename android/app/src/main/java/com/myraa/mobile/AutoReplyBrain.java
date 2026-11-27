@@ -40,6 +40,10 @@ public final class AutoReplyBrain {
     String lastIncomingNormalized = "";
     String lastSentReplyNormalized = "";
     String lastDetectedLang = "";
+    long prevMsgTimestamp;
+    long prevHandledAt;
+    String prevIncomingNormalized = "";
+    String prevDetectedLang = "";
     final List<String> recentReplies = new ArrayList<>();
   }
 
@@ -56,6 +60,15 @@ public final class AutoReplyBrain {
       String secondaryKey,
       String incomingText,
       long msgTimestamp) {
+    return acquireIncomingSlot(primaryKey, secondaryKey, incomingText, msgTimestamp, false);
+  }
+
+  public static ChatState acquireIncomingSlot(
+      String primaryKey,
+      String secondaryKey,
+      String incomingText,
+      long msgTimestamp,
+      boolean confirmedNewTurn) {
     String norm = normalizeForDedup(incomingText);
     if (norm.isEmpty()) return null;
     long now = System.currentTimeMillis();
@@ -70,13 +83,22 @@ public final class AutoReplyBrain {
       if (msgTimestamp > 0 && state.lastMsgTimestamp > 0 && msgTimestamp <= state.lastMsgTimestamp) {
         return null;
       }
-      if (norm.equals(state.lastIncomingNormalized)
+      boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
+      boolean alreadyRepliedSinceLast = state.lastRepliedAt > state.lastHandledAt;
+      boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
+      if (!allowRepeatAfterReply
+          && norm.equals(state.lastIncomingNormalized)
           && (now - state.lastHandledAt) < DUPLICATE_TEXT_WINDOW_MS) {
         return null;
       }
       if ((now - state.lastRepliedAt) < SENDER_COOLDOWN_MS) {
         return null;
       }
+      state.prevMsgTimestamp = state.lastMsgTimestamp;
+      state.prevHandledAt = state.lastHandledAt;
+      state.prevIncomingNormalized = state.lastIncomingNormalized;
+      state.prevDetectedLang = state.lastDetectedLang;
+
       state.inFlight = true;
       if (msgTimestamp > 0) state.lastMsgTimestamp = msgTimestamp;
       state.lastIncomingNormalized = norm;
@@ -88,6 +110,17 @@ public final class AutoReplyBrain {
   public static void releaseInFlight(ChatState state) {
     if (state == null) return;
     synchronized (DEDUP_LOCK) {
+      state.inFlight = false;
+    }
+  }
+
+  public static void rollbackAndReleaseInFlight(ChatState state) {
+    if (state == null) return;
+    synchronized (DEDUP_LOCK) {
+      state.lastMsgTimestamp = state.prevMsgTimestamp;
+      state.lastHandledAt = state.prevHandledAt;
+      state.lastIncomingNormalized = state.prevIncomingNormalized;
+      state.lastDetectedLang = state.prevDetectedLang;
       state.inFlight = false;
     }
   }
@@ -325,12 +358,15 @@ public final class AutoReplyBrain {
       .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent))
-      ? 256
-      : (incomingWords <= 3 ? 96 : 192);
+      ? 360
+      : (incomingWords <= 3 ? 256 : 320);
 
     String reply = cleanOutgoingReply(
       GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, null)
     );
+    if (reply.isEmpty()) {
+      throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
+    }
 
     synchronized (history) {
       history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));

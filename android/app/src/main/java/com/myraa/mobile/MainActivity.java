@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -20,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.service.notification.NotificationListenerService;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -291,6 +293,15 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void requestNotificationListenerRebindIfEnabled() {
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
+    if (Build.VERSION.SDK_INT >= 24 && WhatsAppAutoReplyService.isNotificationAccessEnabled(this)) {
+      try {
+        NotificationListenerService.requestRebind(new ComponentName(this, WhatsAppAutoReplyService.class));
+      } catch (Exception ignored) {}
+    }
+  }
+
   private void syncAutoReplyForegroundService() {
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
     Intent serviceIntent = new Intent(this, AutoReplyForegroundService.class);
@@ -298,8 +309,8 @@ public class MainActivity extends Activity {
       try { stopService(serviceIntent); } catch (Exception ignored) {}
       return;
     }
-    boolean canNotify = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-    if (foreground && canNotify) {
+    requestNotificationListenerRebindIfEnabled();
+    if (foreground) {
       try { startForegroundService(serviceIntent); } catch (RuntimeException ignored) {}
     }
   }
@@ -309,15 +320,19 @@ public class MainActivity extends Activity {
     boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
     boolean directReplyEnabled = prefs.getBoolean("whatsappDirectReplyEnabled", true);
+    boolean keyConfigured = prefs.contains("keyCipher");
     return json(
       "notificationAccessGranted", notifGranted,
+      "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
       "accessibilityAccessGranted", directGranted,
+      "accessibilityConnected", WhatsAppDirectReplyService.serviceConnected,
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this),
       "liveServiceRunning", LiveVoiceService.running,
       "foregroundServiceRunning", AutoReplyForegroundService.running,
-      "autoReplyActive", (notifGranted || (directGranted && directReplyEnabled)) && autoReplyEnabled,
-      "directReplyActive", directGranted && autoReplyEnabled && directReplyEnabled,
+      "keyConfigured", keyConfigured,
+      "autoReplyActive", autoReplyEnabled && keyConfigured && (notifGranted || (directGranted && directReplyEnabled)),
+      "directReplyActive", directGranted && autoReplyEnabled && directReplyEnabled && keyConfigured,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
       "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     );
@@ -387,7 +402,10 @@ public class MainActivity extends Activity {
       "includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
+      "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
       "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
+      "accessibilityConnected", WhatsAppDirectReplyService.serviceConnected,
+      "keyConfigured", prefs.contains("keyCipher"),
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "foregroundServiceRunning", AutoReplyForegroundService.running
     );
@@ -641,7 +659,7 @@ public class MainActivity extends Activity {
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
           .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
-          .apply();
+          .commit();
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
           if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -1212,6 +1230,7 @@ public class MainActivity extends Activity {
       web.onResume();
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:" + allowBackgroundLive + "}}))", null);
       emit(json("type", "state", "state", state()));
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
     }
     maybeRestartWakeWord();
   }

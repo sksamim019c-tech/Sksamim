@@ -216,7 +216,7 @@ public final class GeminiAccess {
       boolean stripTools = false;
       for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(128, maxOutputTokens))
+          .put("maxOutputTokens", Math.max(256, maxOutputTokens))
           .put("temperature", 0.5);
         if (fastMode) applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
 
@@ -291,7 +291,9 @@ public final class GeminiAccess {
             continue;
           }
           lastFailure = failure(status, errorPayload);
-          boolean retryable = status == 404 || status == 429 || status >= 500;
+          boolean authFailure = status == 401 || status == 403;
+          if (authFailure) throw lastFailure;
+          boolean retryable = status == 400 || status == 404 || status == 429 || status >= 500;
           if (!retryable) throw lastFailure;
           break;
         } catch (IOException ioError) {
@@ -336,7 +338,6 @@ public final class GeminiAccess {
       throw new Failure("MODEL_FORMAT_INVALID", 0, "No valid Gemini model configured.");
     }
 
-    String body = null;
     Failure lastFailure = null;
     for (int attempt = 0; attempt < candidateModels.size(); attempt++) {
       String candidateModel = candidateModels.get(attempt);
@@ -345,7 +346,7 @@ public final class GeminiAccess {
       boolean stripTools = false;
       for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(128, maxOutputTokens))
+          .put("maxOutputTokens", Math.max(256, maxOutputTokens))
           .put("temperature", 0.45);
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
         JSONObject request = new JSONObject()
@@ -372,7 +373,10 @@ public final class GeminiAccess {
           }
           int status = connection.getResponseCode();
           if (status >= 200 && status < 300) {
-            body = read(connection.getInputStream(), 1024 * 1024);
+            String body = read(connection.getInputStream(), 1024 * 1024);
+            String parsed = extractReplyText(body);
+            if (!parsed.isEmpty()) return parsed;
+            lastFailure = new Failure("EMPTY_REPLY", 200, "The provider returned an empty text reply.");
             break;
           }
           String errorPayload = read(connection.getErrorStream(), 65536);
@@ -385,38 +389,45 @@ public final class GeminiAccess {
             continue;
           }
           lastFailure = failure(status, errorPayload);
-          boolean retryable = status == 404 || status == 429 || status >= 500;
+          boolean authFailure = status == 401 || status == 403;
+          if (authFailure) throw lastFailure;
+          boolean retryable = status == 400 || status == 404 || status == 429 || status >= 500;
           if (!retryable || attempt + 1 >= candidateModels.size()) throw lastFailure;
+          break;
+        } catch (IOException ioError) {
+          lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "Network request failed." : ioError.getMessage());
+          if (attempt + 1 >= candidateModels.size()) throw ioError;
           break;
         } finally {
           if (connection != null) connection.disconnect();
           if (observer != null) observer.opened(null);
         }
       }
-      if (body != null) break;
     }
-    if (body == null) throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
-    JSONObject result = new JSONObject(body);
-    JSONArray candidates = result.optJSONArray("candidates");
-    if (candidates == null || candidates.length() == 0) {
-      throw new Exception("No reply was returned. The request may have been filtered by the provider.");
-    }
-    JSONObject firstCandidate = candidates.getJSONObject(0);
-    JSONObject content = firstCandidate.optJSONObject("content");
-    JSONArray parts = content != null ? content.optJSONArray("parts") : null;
-    if (parts == null || parts.length() == 0) {
-      throw new Exception("The provider returned no text reply.");
-    }
-    StringBuilder answer = new StringBuilder();
-    for (int i = 0; i < parts.length(); i++) {
-      JSONObject part = parts.optJSONObject(i);
-      if (part != null && !part.optBoolean("thought", false)) {
-        answer.append(part.optString("text", ""));
+    throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
+  }
+
+  private static String extractReplyText(String body) {
+    if (body == null || body.isEmpty()) return "";
+    try {
+      JSONObject result = new JSONObject(body);
+      JSONArray candidates = result.optJSONArray("candidates");
+      if (candidates == null || candidates.length() == 0) return "";
+      JSONObject firstCandidate = candidates.getJSONObject(0);
+      JSONObject content = firstCandidate.optJSONObject("content");
+      JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+      if (parts == null || parts.length() == 0) return "";
+      StringBuilder answer = new StringBuilder();
+      for (int i = 0; i < parts.length(); i++) {
+        JSONObject part = parts.optJSONObject(i);
+        if (part != null && !part.optBoolean("thought", false)) {
+          answer.append(part.optString("text", ""));
+        }
       }
+      return answer.toString().trim();
+    } catch (Exception ignored) {
+      return "";
     }
-    String reply = answer.toString().trim();
-    if (reply.isEmpty()) throw new Exception("The provider returned an empty text reply.");
-    return reply;
   }
 
   public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed) {
@@ -425,8 +436,8 @@ public final class GeminiAccess {
 
   public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed, boolean preferFast) {
     List<String> defaults = preferFast
-      ? Arrays.asList("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.8-flash")
-      : Arrays.asList("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash");
+      ? Arrays.asList("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+      : Arrays.asList("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash");
     List<String> list = new ArrayList<>();
     if ("auto".equals(configuredModel) || configuredModel == null || configuredModel.trim().isEmpty()) {
       list.addAll(defaults);
@@ -495,6 +506,15 @@ public final class GeminiAccess {
     return cleaned.isEmpty() ? text.trim() : cleaned;
   }
 
+  private static final String BANGLISH_REGEX =
+    "\\b(kemon|kmn|kmno|kemne|kemni|kemno|korcho|korchho|korchi|korchhi|korbo|krbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|kortsi|kortesi|bhalo|valo|vlo|bhlo|bhalobashi|valobashi|valobasi|achen|acho|accho|achho|aso|achi|achhi|achis|acchi|asi|ami|tumi|tmi|tui|tor|apni|amake|amk|tomake|tmk|apnake|amar|amr|tomar|tmr|apnar|kothay|kothai|kothae|keno|kn|kno|ekhon|ekhn|ajke|aajke|kalke|hoyeche|hoyechhe|hoise|hocche|hoche|hobe|hbe|holo|gelo|hoyni|hoini|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|asho|esho|bolcho|bolchi|blcho|blchi|bolbo|bolecho|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|parina|parben|lagbe|lgbe|chai|chao|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|akta|duita|onek|kichu|kichhu|kisu|beshi|baje|shundor|sundor|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khbr|khabo|kheyecho|khaisos|khechis|ghum|ghumabo|ghumache|bari|barite|pagol|kire|ekdom|ektu|hyan|hean|thikache|thikase|byapar|bepar|tai\\s+na|taina|ki\\s+(?:kor|khabar|khobor|holo|hobe|re|bepar|byapar|chai|lagbe)|ar\\s+ki)\\b";
+
+  private static final String HINGLISH_REGEX =
+    "\\b(kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja)\\b";
+
+  private static final String ENGLISH_REGEX =
+    ".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings)\\b.*";
+
   public static String detectIncomingLanguage(String text, String preferredLanguage) {
     if (text != null && !text.trim().isEmpty()) {
       for (int i = 0; i < text.length(); i++) {
@@ -503,11 +523,11 @@ public final class GeminiAccess {
         if (c >= '\u0900' && c <= '\u097F') return "hi_script";
       }
       String lower = text.toLowerCase(Locale.ROOT);
-      int bnCount = countRegexMatches(lower, "\\b(kemon|kmn|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|bhalo|valo|bhlo|achen|acho|aso|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|kn|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|asbi|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shun|ekta|likhe|pathao|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khabo|kheyecho|bari|barite|pagol|kire|ekdom|ektu|hyan|hean)\\b");
-      int hiCount = countRegexMatches(lower, "\\b(kya|ky|kaise|kse|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|nah|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|acha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kidhar|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|bol|suno|sun|oye|pagal|kuch|chal|bas|sahi|mast|bakwas|chup)\\b");
+      int bnCount = countRegexMatches(lower, BANGLISH_REGEX);
+      int hiCount = countRegexMatches(lower, HINGLISH_REGEX);
       if (bnCount > 0 && bnCount >= hiCount) return "bn";
       if (hiCount > 0 && hiCount > bnCount) return "hi";
-      if (lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings)\\b.*")) {
+      if (lower.matches(ENGLISH_REGEX)) {
         return "en";
       }
     }
@@ -523,9 +543,9 @@ public final class GeminiAccess {
       if ((c >= '\u0980' && c <= '\u09FF') || (c >= '\u0900' && c <= '\u097F')) return true;
     }
     String lower = text.toLowerCase(Locale.ROOT);
-    if (countRegexMatches(lower, "\\b(kemon|kmn|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|bhalo|valo|bhlo|achen|acho|aso|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|keno|kn|ekhon|ajke|aajke|hoyeche|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|asbi|bolcho|bolchi|bolbo|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|parchi|parbo|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shun|ekta|likhe|pathao|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khabo|kheyecho|bari|barite|pagol|kire|ekdom|ektu|hyan|hean)\\b") > 0) return true;
-    if (countRegexMatches(lower, "\\b(kya|ky|kaise|kse|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|nah|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|acha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kidhar|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolo|bol|suno|sun|oye|pagal|kuch|chal|bas|sahi|mast|bakwas|chup)\\b") > 0) return true;
-    return lower.matches(".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings)\\b.*");
+    if (countRegexMatches(lower, BANGLISH_REGEX) > 0) return true;
+    if (countRegexMatches(lower, HINGLISH_REGEX) > 0) return true;
+    return lower.matches(ENGLISH_REGEX);
   }
 
   private static int countRegexMatches(String text, String pattern) {

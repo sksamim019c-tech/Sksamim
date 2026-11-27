@@ -22,7 +22,10 @@ export interface WhatsAppAutoReplyState {
   includeGroups: boolean;
   directReplyEnabled?: boolean;
   notificationAccessGranted: boolean;
+  listenerConnected?: boolean;
   directReplyAccessGranted?: boolean;
+  accessibilityConnected?: boolean;
+  keyConfigured?: boolean;
   batteryOptimizationIgnored: boolean;
   foregroundServiceRunning?: boolean;
   logs: WhatsAppAutoReplyLogItem[];
@@ -30,11 +33,14 @@ export interface WhatsAppAutoReplyState {
 
 export interface BackgroundStatus {
   notificationAccessGranted: boolean;
+  listenerConnected?: boolean;
   accessibilityAccessGranted?: boolean;
+  accessibilityConnected?: boolean;
   batteryOptimizationIgnored: boolean;
   floatingControlsAllowed: boolean;
   liveServiceRunning: boolean;
   foregroundServiceRunning?: boolean;
+  keyConfigured?: boolean;
   autoReplyActive: boolean;
   directReplyActive?: boolean;
   speechRecognizerAvailable: boolean;
