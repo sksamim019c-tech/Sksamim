@@ -151,10 +151,10 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
   return (
     <section className="space-y-2">
       <div>
-        <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-400">{title}</h4>
+        <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-slate-400">{title}</h4>
         {hint && <p className="mt-0.5 text-[11px] text-slate-500">{hint}</p>}
       </div>
-      <div className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.03]">{children}</div>
+      <div className="divide-y divide-slate-200 dark:divide-white/5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.03]">{children}</div>
     </section>
   );
 }
@@ -162,8 +162,8 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
 const Row: React.FC<{ label: string; description?: string; children: ReactNode }> = ({ label, description, children }) => (
   <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 sm:flex-nowrap sm:gap-4 sm:px-4">
     <div className="min-w-0 flex-1">
-      <div className="text-xs text-slate-100">{label}</div>
-      {description && <div className="mt-0.5 text-[11px] leading-snug text-slate-500">{description}</div>}
+      <div className="text-xs text-slate-900 dark:text-slate-100">{label}</div>
+      {description && <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">{description}</div>}
     </div>
     <div className="shrink-0">{children}</div>
   </div>
@@ -177,7 +177,7 @@ function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: 
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`h-5 w-10 rounded-full p-0.5 transition-colors duration-200 cursor-pointer ${checked ? 'bg-cyan-500' : 'bg-white/10'}`}
+      className={`h-5 w-10 rounded-full p-0.5 transition-colors duration-200 cursor-pointer ${checked ? 'bg-cyan-500' : 'bg-slate-300 dark:bg-white/10'}`}
     >
       <div className={`h-4 w-4 transform rounded-full bg-white shadow-md transition duration-200 ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
     </button>
@@ -214,7 +214,7 @@ function Choice<T extends string>({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-white/10 bg-black/30 p-0.5">
+    <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/30 p-0.5">
       {options.map(([id, text]) => (
         <button
           key={id}
@@ -223,7 +223,9 @@ function Choice<T extends string>({
           aria-checked={value === id}
           onClick={() => onChange(id)}
           className={`rounded-md px-2 py-1 text-[11px] transition cursor-pointer ${
-            value === id ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-white'
+            value === id
+              ? 'bg-cyan-600 text-white dark:bg-cyan-500/20 dark:text-cyan-100'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
           }`}
         >
           {text}
@@ -257,13 +259,13 @@ function SliderRow({
   return (
     <div className="px-3.5 py-3 sm:px-4">
       <div className="flex items-center justify-between">
-        <div className="text-xs text-slate-100">{label}</div>
-        <span className="text-[11px] font-mono text-cyan-300">
+        <div className="text-xs text-slate-900 dark:text-slate-100">{label}</div>
+        <span className="text-[11px] font-mono text-cyan-700 dark:text-cyan-300">
           {draft}
           {unit}
         </span>
       </div>
-      {description && <div className="mt-0.5 text-[11px] text-slate-500">{description}</div>}
+      {description && <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-500">{description}</div>}
       <input
         type="range"
         aria-label={label}
@@ -287,10 +289,10 @@ function SliderRow({
 function Note({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'ok'; children: ReactNode }) {
   const styles =
     tone === 'warn'
-      ? 'border-amber-400/20 bg-amber-400/5 text-amber-200/90'
+      ? 'border-amber-400/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/5 dark:text-amber-200/90'
       : tone === 'ok'
-        ? 'border-emerald-400/20 bg-emerald-400/5 text-emerald-200/90'
-        : 'border-cyan-400/10 bg-cyan-400/[0.04] text-slate-300';
+        ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/20 dark:bg-emerald-400/5 dark:text-emerald-200/90'
+        : 'border-cyan-500/25 bg-cyan-500/10 text-slate-700 dark:border-cyan-400/10 dark:bg-cyan-400/[0.04] dark:text-slate-300';
   return <div className={`rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${styles}`}>{children}</div>;
 }
 
@@ -480,16 +482,16 @@ export function MobileSettingsPanel({
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
-        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-3xl flex-col border-l border-white/15 bg-[#020206]/95 shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl transition-transform duration-200 ${
+        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-3xl flex-col border-l border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#020206]/95 text-slate-900 dark:text-white shadow-[0_0_50px_rgba(0,0,0,0.45)] dark:shadow-[0_0_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl transition-transform duration-200 ${
           isOpen ? 'translate-x-0 pointer-events-auto' : 'translate-x-full pointer-events-none hidden'
         }`}
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <Settings size={18} className={accent} />
             <div>
-              <h3 className="font-display text-lg font-medium tracking-tight text-white">Settings</h3>
+              <h3 className="font-display text-lg font-medium tracking-tight text-slate-900 dark:text-white">Settings</h3>
               <p className="text-[11px] text-slate-500">Changes save automatically</p>
             </div>
           </div>
@@ -497,7 +499,7 @@ export function MobileSettingsPanel({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="rounded-xl border border-white/5 bg-white/5 p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -576,7 +578,7 @@ export function MobileSettingsPanel({
         <div className="flex min-h-0 flex-1 flex-row">
           <nav
             aria-label="Settings sections"
-            className="flex w-[134px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-white/5 p-2 sm:w-52 sm:p-3"
+            className="flex w-[134px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 sm:w-52 sm:p-3"
           >
             {SECTIONS.map(({ id, label, icon: Icon }) => (
               <button
@@ -585,7 +587,9 @@ export function MobileSettingsPanel({
                 onClick={() => setSection(id)}
                 aria-current={section === id ? 'page' : undefined}
                 className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
-                  section === id ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                  section === id
+                    ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
                 }`}
               >
                 <Icon size={13} className={`shrink-0 ${section === id ? accent : ''}`} />
@@ -598,6 +602,20 @@ export function MobileSettingsPanel({
             {section === 'general' && (
               <div className="space-y-5">
                 <Group title="Startup & appearance">
+                  <Row
+                    label="Theme mode"
+                    description="Switch between crisp Dark neural mode and Daylight clean mode."
+                  >
+                    <Choice
+                      label="Theme mode"
+                      value={ext.themeMode || 'dark'}
+                      options={[
+                        ['dark', 'Dark'],
+                        ['light', 'Light'],
+                      ]}
+                      onChange={(v) => onExtChange({ themeMode: v })}
+                    />
+                  </Row>
                   <ToggleRow
                     label="Keep MYRAA ready on launch"
                     description="Start MYRAA quietly with saved character and preferences."
@@ -1922,14 +1940,14 @@ export function MobileSettingsPanel({
                   >
                     <span
                       className={`block h-2.5 w-2.5 rounded-full ${
-                        bridge ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                        bridge ? 'bg-emerald-400' : 'bg-amber-400'
                       }`}
                     />
                   </Row>
                 </Group>
                 <Group
                   title="Background services & Android limits"
-                  hint="Honest Android capability status. Background execution stops if battery saver kills the process or permissions are missing."
+                  hint="Honest Android capability status. Auto-Reply Foreground Service keeps background replies responsive when minimized."
                 >
                   <Row
                     label="WhatsApp Auto-Reply"
@@ -1945,10 +1963,28 @@ export function MobileSettingsPanel({
                       className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
                         autoReplyState.enabled && autoReplyState.notificationAccessGranted
                           ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-                          : 'border-white/10 bg-white/5 text-slate-400'
+                          : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       {autoReplyState.enabled && autoReplyState.notificationAccessGranted ? 'Active' : 'Standby'}
+                    </span>
+                  </Row>
+                  <Row
+                    label="Auto-Reply foreground service"
+                    description={
+                      backgroundStatus?.foregroundServiceRunning
+                        ? 'Persistent Android service active even when minimized.'
+                        : 'Stopped automatically whenever Auto-Reply is turned OFF.'
+                    }
+                  >
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        backgroundStatus?.foregroundServiceRunning
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-600 dark:text-emerald-300'
+                          : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {backgroundStatus?.foregroundServiceRunning ? 'Active' : 'Off'}
                     </span>
                   </Row>
                   <Row
@@ -1959,7 +1995,7 @@ export function MobileSettingsPanel({
                         : 'Starts automatically during an active Live Voice session.'
                     }
                   >
-                    <span className="text-[11px] text-slate-300">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
                       {backgroundStatus?.liveServiceRunning ? 'Running' : 'Standby'}
                     </span>
                   </Row>

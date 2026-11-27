@@ -94,6 +94,11 @@ public class MainActivity extends Activity {
       } catch (JSONException ignored) {}
     }
   };
+  private final BroadcastReceiver autoReplyFgReceiver = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) {
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+  };
 
   private WebView web;
   private SharedPreferences prefs;
@@ -157,11 +162,14 @@ public class MainActivity extends Activity {
     if (Build.VERSION.SDK_INT >= 33) {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT), Context.RECEIVER_NOT_EXPORTED);
+      registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED), Context.RECEIVER_NOT_EXPORTED);
     } else {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP));
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT));
+      registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED));
     }
     createWebView();
+    syncAutoReplyForegroundService();
   }
 
   @SuppressWarnings("SetJavaScriptEnabled") private void createWebView() {
@@ -283,10 +291,23 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void syncAutoReplyForegroundService() {
+    boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
+    Intent serviceIntent = new Intent(this, AutoReplyForegroundService.class);
+    if (!autoReplyEnabled) {
+      try { stopService(serviceIntent); } catch (Exception ignored) {}
+      return;
+    }
+    boolean canNotify = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    if (foreground && canNotify) {
+      try { startForegroundService(serviceIntent); } catch (RuntimeException ignored) {}
+    }
+  }
+
   private JSONObject backgroundStatusJson() {
     boolean notifGranted = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
     boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
-    boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", false);
+    boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
     boolean directReplyEnabled = prefs.getBoolean("whatsappDirectReplyEnabled", true);
     return json(
       "notificationAccessGranted", notifGranted,
@@ -294,6 +315,7 @@ public class MainActivity extends Activity {
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this),
       "liveServiceRunning", LiveVoiceService.running,
+      "foregroundServiceRunning", AutoReplyForegroundService.running,
       "autoReplyActive", (notifGranted || (directGranted && directReplyEnabled)) && autoReplyEnabled,
       "directReplyActive", directGranted && autoReplyEnabled && directReplyEnabled,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
@@ -344,7 +366,7 @@ public class MainActivity extends Activity {
       "fallbackAllowed", prefs.getBoolean("fallbackAllowed", true),
       "proactivity", prefs.getString("proactivity", "balanced"),
       "backgroundModel", prefs.getString("backgroundModel", "auto"),
-      "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", false),
+      "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
       "whatsappAutoReplyGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "whatsappDirectReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
@@ -360,13 +382,14 @@ public class MainActivity extends Activity {
 
   private JSONObject whatsAppAutoReplyStateJson() {
     JSONObject obj = json(
-      "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", false),
+      "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
       "includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
-      "batteryOptimizationIgnored", isIgnoringBatteryOptimizations()
+      "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
+      "foregroundServiceRunning", AutoReplyForegroundService.running
     );
     try { obj.put("logs", new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]"))); }
     catch (Exception ignored) { try { obj.put("logs", new JSONArray()); } catch (Exception unused) {} }
@@ -609,7 +632,7 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void configureWhatsAppAutoReply(final String raw) {
       try {
         JSONObject input = new JSONObject(raw == null ? "{}" : raw);
-        boolean enabled = input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", false));
+        boolean enabled = input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true));
         boolean autoSend = input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
         boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
@@ -619,10 +642,13 @@ public class MainActivity extends Activity {
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
           .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
           .apply();
-        if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-          runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 80));
-        }
-        emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+        runOnUiThread(() -> {
+          syncAutoReplyForegroundService();
+          if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, FULL_PERMISSIONS_REQUEST);
+          }
+          emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+        });
       } catch (Exception ignored) {}
     }
     @JavascriptInterface public String getWhatsAppAutoReplyState() {
@@ -667,6 +693,9 @@ public class MainActivity extends Activity {
     @JavascriptInterface public String getBackgroundStatus() {
       return backgroundStatusJson().toString();
     }
+    @JavascriptInterface public String getDeviceSnapshot() {
+      return MobileActions.getDeviceSnapshotJson(MainActivity.this).toString();
+    }
     @JavascriptInterface public String getPermissionStatus() {
       return permissionStatusJson().toString();
     }
@@ -678,6 +707,9 @@ public class MainActivity extends Activity {
         }
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
           needed.add(Manifest.permission.READ_CONTACTS);
+        }
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.READ_PHONE_STATE);
         }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
           needed.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -885,7 +917,8 @@ public class MainActivity extends Activity {
           + GeminiAccess.buildTurnDirective(text, preferredLang)
           + smartContextNote
           + buildMemoryContextSnippet()
-          + "\nYou are on Android. You can open installed apps, search YouTube/web, and prepare WhatsApp drafts through mobile actions when requested. Do not claim an action occurred unless it ran.";
+          + "\nDeveloper identity rule: If asked who created, built, developed, or owns you, always answer clearly: \"I was developed by SK SEFA OFFICIAL.\""
+          + "\nYou are on Android. You can open installed apps, check battery/network/device status, set alarms or timers, open system settings (Wi-Fi, Bluetooth, Display, Battery, Sound), search YouTube/web, and prepare WhatsApp drafts through mobile_action when requested. Do not claim an action occurred unless it ran.";
 
         String configuredModel = prefs.getString("model", "gemini-3.5-flash");
         boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
@@ -948,7 +981,7 @@ public class MainActivity extends Activity {
 
   private static String detectSpeechLocale(String text, String preferredLanguage) {
     String lang = GeminiAccess.detectIncomingLanguage(text, preferredLanguage);
-    if ("bn".equals(lang)) return "bn-IN";
+    if ("bn".equals(lang) || "bn_script".equals(lang)) return "bn-IN";
     if ("hi".equals(lang) || "hi_script".equals(lang)) return "hi-IN";
     return "en-US".equals(preferredLanguage) ? "en-US" : "en-IN";
   }
@@ -1109,8 +1142,8 @@ public class MainActivity extends Activity {
             "instruction", personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
-              + "\nThis app was developed by SK SEFA (Founder & Developer) and HACKING CYBER (Developer) of HACK ADVANCE x HACKER CYBER. Whenever asked who you are, say naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" If asked who made you, mention your developers."
-              + "\nYou are Sefa AI (MYRAA) on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali, Hindi/Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, YouTube searches, Chrome/web searches and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp. If permission_required, explain how to enable the permission or return to MYRAA."));
+              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" If asked who created, built, developed, or owns you, say: \"I was developed by SK SEFA OFFICIAL.\""
+              + "\nYou are Sefa AI (MYRAA) on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
@@ -1130,6 +1163,7 @@ public class MainActivity extends Activity {
       return;
     }
     if (request == FULL_PERMISSIONS_REQUEST) {
+      syncAutoReplyForegroundService();
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
       return;
     }
@@ -1165,6 +1199,7 @@ public class MainActivity extends Activity {
   @Override protected void onResume() {
     foreground = true;
     super.onResume();
+    syncAutoReplyForegroundService();
     if (pendingUiAction != null) {
       Runnable action = pendingUiAction;
       pendingUiAction = null;
@@ -1195,6 +1230,7 @@ public class MainActivity extends Activity {
     if (mobileActions != null) mobileActions.close();
     try { unregisterReceiver(stopLiveReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(autoReplyReceiver); } catch (IllegalArgumentException ignored) {}
+    try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }

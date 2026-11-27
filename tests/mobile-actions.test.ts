@@ -37,7 +37,7 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(detectConversationLanguage('kemon acho tumi', 'hi-IN'), 'bn');
   assert.equal(detectConversationLanguage('ami bhalo achi, ki korcho?', 'hi-IN'), 'bn');
   assert.equal(detectConversationLanguage('tomar ki khabar? sob thikthak?', 'hi-IN'), 'bn');
-  assert.equal(detectConversationLanguage('কেমন আছো', 'hi-IN'), 'bn');
+  assert.equal(detectConversationLanguage('কেমন আছো', 'hi-IN'), 'bn_script');
 
   // Hindi (Devanagari script) -> Devanagari Hindi
   assert.equal(detectConversationLanguage('कैसे हो भाई?', 'hi-IN'), 'hi_script');
@@ -53,6 +53,10 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(detectConversationLanguage('write a short leave email to my manager', 'hi-IN'), 'en');
 
   // Directives & word-count mirroring
+  const bnScriptDirective = buildConversationDirective('কেমন আছো', 'hi-IN');
+  assert.match(bnScriptDirective, /BENGALI SCRIPT/i);
+  assert.match(bnScriptDirective, /বাংলা লিপি/);
+
   const bnDirective = buildConversationDirective('ki korcho', 'hi-IN');
   assert.match(bnDirective, /English letters/i);
   assert.match(bnDirective, /NEVER reply in Hindi/i);
@@ -71,6 +75,7 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
   assert.equal(isWritingRequest('kemon acho'), false);
   assert.match(MYRAA_PERSONALITY, /Main Sefa AI hoon\. Aapki personal AI assistant\./);
+  assert.match(MYRAA_PERSONALITY, /I was developed by SK SEFA OFFICIAL\./);
 });
 
 test('detects smart intents (video, song, funny, search, translate) and language override requests',()=>{
@@ -96,4 +101,21 @@ test('detects smart intents (video, song, funny, search, translate) and language
   assert.match(overrideDir, /USER REQUESTED.*Bengali/i);
 });
 
+test('parses expanded Android device controls (status, alarms, timers, settings) with guards',()=>{
+  assert.deepEqual(parseMobileAction('check battery percentage'),{action:'device_status',target:'battery'});
+  assert.deepEqual(parseMobileAction('wifi network status batao'),{action:'device_status',target:'network'});
+  assert.deepEqual(parseMobileAction('sim status check koro'),{action:'device_status',target:'sim'});
+  assert.deepEqual(parseMobileAction('phone device info check'),{action:'device_status',target:'device'});
 
+  assert.deepEqual(parseMobileAction('set alarm for 7:30 am'),{action:'set_alarm',type:'alarm',hour:7,minute:30,label:'MYRAA Alarm'});
+  assert.deepEqual(parseMobileAction('6:15 pm ka alarm lagao'),{action:'set_alarm',type:'alarm',hour:18,minute:15,label:'MYRAA Alarm'});
+  assert.deepEqual(parseMobileAction('set a 5 minute timer'),{action:'set_alarm',type:'timer',seconds:300,label:'MYRAA Timer'});
+
+  assert.deepEqual(parseMobileAction('open wifi settings'),{action:'open_settings',panel:'wifi'});
+  assert.deepEqual(parseMobileAction('bluetooth settings kholo'),{action:'open_settings',panel:'bluetooth'});
+  assert.deepEqual(parseMobileAction('accessibility settings open karo'),{action:'open_settings',panel:'accessibility'});
+
+  for(const text of ['how do I set an alarm?','do not open wifi settings','explain how battery works']) {
+    assert.equal(parseMobileAction(text),null,text);
+  }
+});

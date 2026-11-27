@@ -66,7 +66,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (!"com.whatsapp".equals(pkg) && !"com.whatsapp.w4b".equals(pkg)) return;
 
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", false)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
 
     final Notification notification = sbn.getNotification();
     if (notification == null) return;
@@ -117,7 +117,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       Notification.Action replyAction,
       boolean autoSend) {
     try {
-      if (!prefs.getBoolean("whatsappAutoReplyEnabled", false)) return;
+      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
       String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
 
       if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {

@@ -24,6 +24,7 @@ export interface WhatsAppAutoReplyState {
   notificationAccessGranted: boolean;
   directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored: boolean;
+  foregroundServiceRunning?: boolean;
   logs: WhatsAppAutoReplyLogItem[];
 }
 
@@ -33,10 +34,24 @@ export interface BackgroundStatus {
   batteryOptimizationIgnored: boolean;
   floatingControlsAllowed: boolean;
   liveServiceRunning: boolean;
+  foregroundServiceRunning?: boolean;
   autoReplyActive: boolean;
   directReplyActive?: boolean;
   speechRecognizerAvailable: boolean;
   micPermissionGranted: boolean;
+}
+
+export interface DeviceSnapshot {
+  batteryPercent: number;
+  charging: boolean;
+  networkType: string;
+  connected: boolean;
+  storageFreeGb: number;
+  storageTotalGb: number;
+  ramFreeMb: number;
+  ramTotalMb: number;
+  deviceModel: string;
+  androidVersion: string;
 }
 
 export interface PermissionStatus {
@@ -115,6 +130,7 @@ export interface MobileBridge {
   openBatteryOptimizationSettings?(): void;
   minimizeToBackground?(): void;
   getBackgroundStatus?(): string;
+  getDeviceSnapshot?(): string;
   getPermissionStatus?(): string;
   requestFullPermissions?(): void;
 }
@@ -161,6 +177,7 @@ export interface MobileExtendedSettings {
   onboardingComplete: boolean;
   uiHidden?: boolean;
   trustedRecipients?: string[];
+  themeMode: 'dark' | 'light';
 }
 
 export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
@@ -177,6 +194,8 @@ export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
   CLIPBOARD: 'allow',
   ACCESS_MICROPHONE: 'allow',
   ACCESS_CAMERA: 'deny',
+  DEVICE_INFO: 'allow',
+  SYSTEM_CONTROL: 'allow',
 };
 
 export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
@@ -221,6 +240,7 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   onboardingComplete: false,
   uiHidden: false,
   trustedRecipients: [],
+  themeMode: 'dark',
 };
 
 export interface MobileModelEntry {
@@ -313,6 +333,8 @@ export const PERMISSION_METADATA: Record<string, { label: string; description: s
   CLIPBOARD: { label: 'Clipboard', description: 'Read or paste text you explicitly share with MYRAA.', risk: 'medium' },
   ACCESS_MICROPHONE: { label: 'Microphone', description: 'Listen through your microphone during Live voice sessions.', risk: 'medium' },
   ACCESS_CAMERA: { label: 'Camera', description: 'Camera-based presence (off unless enabled).', risk: 'high' },
+  DEVICE_INFO: { label: 'Device telemetry', description: 'Read battery %, network type, storage, and SIM count.', risk: 'low' },
+  SYSTEM_CONTROL: { label: 'Alarms & system settings', description: 'Open Android Clock alarms/timers and system settings pages.', risk: 'low' },
 };
 
 export const VOICES: Array<[string, string]> = [
@@ -345,6 +367,9 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,
+  whatsappAutoReplyEnabled: true,
+  whatsappAutoSend: true,
+  whatsappDirectReplyEnabled: true,
   history: [],
 };
 

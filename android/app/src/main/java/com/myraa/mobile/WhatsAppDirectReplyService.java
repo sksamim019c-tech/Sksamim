@@ -66,7 +66,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     lastEventCheckAt = now;
 
     final SharedPreferences prefs = getSharedPreferences(AutoReplyBrain.PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", false)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
     if (!prefs.getBoolean("whatsappDirectReplyEnabled", true)) return;
 
     AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -145,7 +145,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
 
     executor.execute(() -> {
       try {
-        if (!prefs.getBoolean("whatsappAutoReplyEnabled", false)
+        if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
             || !prefs.getBoolean("whatsappDirectReplyEnabled", true)) {
           return;
         }

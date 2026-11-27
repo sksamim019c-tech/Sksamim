@@ -237,8 +237,10 @@ public final class AutoReplyBrain {
     String strictTurnLanguageRule;
     if (langOverride != null) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (USER REQUESTED): Reply or translate ONLY in " + langOverride + ".";
+    } else if ("bn_script".equals(detectedLang)) {
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI SCRIPT): Reply ONLY in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তুমি?'). NEVER reply in Hindi!";
     } else if ("bn".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER reply in Hindi!";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ROMAN BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER reply in Hindi!";
     } else if ("hi_script".equals(detectedLang)) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI): Reply ONLY in natural Hindi using Devanagari script (हिन्दी).";
     } else if ("en".equals(detectedLang)) {

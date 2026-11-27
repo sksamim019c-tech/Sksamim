@@ -22,6 +22,14 @@ import {
   Upload,
   EyeOff,
   Minimize2,
+  Sun,
+  Moon,
+  LayoutGrid,
+  BatteryCharging,
+  Wifi,
+  Clock,
+  SlidersHorizontal,
+  History,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
@@ -47,6 +55,7 @@ import {
   saveExtendedSettings,
   savePreviewNativeState,
   type BackgroundStatus,
+  type DeviceSnapshot,
   type MobileBridge,
   type MobileExtendedSettings,
   type NativeState,
@@ -67,13 +76,14 @@ const OFFLINE_BYPASS_KEY = 'myraa:mobile-offline-session';
 const PREVIEW_AUTOREPLY_KEY = 'myraa.mobile.preview.autoreply.v1';
 
 const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
-  enabled: false,
+  enabled: true,
   autoSend: true,
   includeGroups: false,
   directReplyEnabled: true,
   notificationAccessGranted: false,
   directReplyAccessGranted: false,
   batteryOptimizationIgnored: false,
+  foregroundServiceRunning: false,
   logs: [],
 };
 
@@ -216,6 +226,24 @@ function capabilityForAction(action: MobileAction): { capability: string; label:
         label: 'Prepare WhatsApp draft',
         description: `MYRAA wants to prepare a WhatsApp message draft to "${action.recipient}": "${action.message}". You will still tap Send yourself.`,
       };
+    case 'device_status':
+      return {
+        capability: 'DEVICE_INFO',
+        label: 'Check phone status',
+        description: `MYRAA wants to read real ${action.target} status from this device.`,
+      };
+    case 'set_alarm':
+      return {
+        capability: 'SYSTEM_CONTROL',
+        label: action.type === 'timer' ? 'Set timer' : 'Set alarm',
+        description: `MYRAA wants to open Android Clock to prepare a ${action.type}.`,
+      };
+    case 'open_settings':
+      return {
+        capability: 'SYSTEM_CONTROL',
+        label: `Open ${action.panel} settings`,
+        description: `MYRAA wants to open Android ${action.panel} settings.`,
+      };
   }
 }
 
@@ -248,6 +276,8 @@ export default function MobileApp() {
   const [showModelPopover, setShowModelPopover] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
+  const [showDeviceDeck, setShowDeviceDeck] = useState(false);
+  const [deviceSnapshot, setDeviceSnapshot] = useState<DeviceSnapshot | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [offlineBypass, setOfflineBypass] = useState<boolean>(() => {
     try {
@@ -364,11 +394,35 @@ export default function MobileApp() {
     [bridge],
   );
 
+  const isDarkMode = (ext.themeMode ?? 'dark') === 'dark';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', isDarkMode);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDarkMode ? '#03060f' : '#eff6fc');
+    }
+  }, [isDarkMode]);
+
+  const refreshDeviceSnapshot = useCallback(() => {
+    if (bridge?.getDeviceSnapshot) {
+      try {
+        setDeviceSnapshot(JSON.parse(bridge.getDeviceSnapshot()) as DeviceSnapshot);
+        return;
+      } catch {
+        /* ignore */
+      }
+    }
+    setDeviceSnapshot(null);
+  }, [bridge]);
+
   const refreshBackgroundStatus = useCallback(() => {
     setBackgroundStatus(loadBackgroundStatus(bridge));
     setAutoReplyState(loadAutoReplyState(bridge));
     setPermissionStatus(loadPermissionStatus(bridge));
-  }, [bridge]);
+    refreshDeviceSnapshot();
+  }, [bridge, refreshDeviceSnapshot]);
 
   const handleGrantFullPermissions = useCallback(() => {
     updateExt({
@@ -1632,8 +1686,7 @@ export default function MobileApp() {
   const handleHideInterface = useCallback(() => {
     updateExt({ uiHidden: true, companionMode: 'hidden' });
     setShowSettings(false);
-    setShowGuide(false);
-    setShowModelPopover(false);
+    setNoticeText('Interface hidden. Tap Show at the bottom to restore.');
   }, [updateExt]);
 
   const isInterfaceHidden = Boolean(ext.uiHidden || ext.companionMode === 'hidden') && !showSettings;
@@ -1654,17 +1707,22 @@ export default function MobileApp() {
       <div
         id="myraa-holographic-desktop"
         data-ui-motion={uiMotion ? 'full' : 'reduced'}
-        className={`relative w-full h-[100dvh] overflow-hidden bg-[#020205] text-white ${getAmbientStyles()} theme-transition flex flex-col justify-between p-3 sm:p-8 select-none`}
+        className={`relative w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-2.5 sm:p-5 select-none ${
+          isDarkMode ? `bg-[#03060f] text-slate-100 ${getAmbientStyles()}` : 'bg-[#eff6fc] text-slate-900'
+        }`}
       >
-        {/* Ambient background glows */}
-        <div className="absolute top-[-10%] left-[-10%] w-[420px] h-[420px] bg-purple-900/15 rounded-full blur-[120px] pointer-events-none" />
-        <div className="absolute bottom-[-10%] right-[-10%] w-[520px] h-[520px] bg-cyan-900/15 rounded-full blur-[140px] pointer-events-none" />
-        <div className="absolute top-[20%] right-[10%] w-[260px] h-[260px] bg-indigo-800/10 rounded-full blur-[100px] pointer-events-none" />
-        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.012)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.012)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-40" />
-
-        {/* FULL VIEWPORT HOLOGRAPHIC + OPTIONAL 3D PMX STAGE */}
+        {/* Ambient grid lines in Dark mode */}
         <div
-          className={`absolute inset-0 z-0 pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass} ${
+          className={`absolute inset-0 pointer-events-none ${
+            isDarkMode
+              ? 'bg-[linear-gradient(rgba(34,211,238,0.025)_1px,transparent_1px),linear-gradient(90deg,rgba(56,189,248,0.025)_1px,transparent_1px)] bg-[size:32px_32px] opacity-60'
+              : 'opacity-0'
+          }`}
+        />
+
+        {/* FULL VIEWPORT 3D HOLOGRAPHIC ORB / OPTIONAL 3D PMX STAGE */}
+        <div
+          className={`absolute inset-x-0 top-14 bottom-40 z-0 pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass} ${
             isInterfaceHidden ? 'opacity-25 pointer-events-none' : ''
           }`}
         >
@@ -1689,28 +1747,26 @@ export default function MobileApp() {
               characterState={characterState}
               reflectionStrength={ext.characterShine / 50}
               animateBackground={uiMotion}
+              isDarkMode={isDarkMode}
             />
           )}
         </div>
 
-        {/* MINIMIZED / HIDDEN ASSISTANT PILL (keeps voice & background services accessible) */}
+        {/* MINIMIZED / HIDDEN ASSISTANT PILL */}
         {isInterfaceHidden && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border border-cyan-400/30 bg-slate-950/90 px-4 py-2 shadow-[0_12px_40px_rgba(0,0,0,0.8)] backdrop-blur-2xl">
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-white/95 dark:bg-slate-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-xl">
             <span
-              className={`h-2 w-2 rounded-full ${
-                autoReplyState.enabled && autoReplyState.notificationAccessGranted
-                  ? 'bg-emerald-400 animate-pulse'
-                  : 'bg-cyan-400'
+              className={`h-2 w-2 rounded-sm ${
+                autoReplyState.enabled ? 'bg-emerald-500' : 'bg-rose-500'
               }`}
             />
-            <span className="text-[11px] font-mono tracking-wider text-slate-200">
-              DARK MYRAA
-              {autoReplyState.enabled && autoReplyState.notificationAccessGranted ? ' · WA Auto-Reply ON' : ''}
+            <span className="text-[11px] font-mono tracking-wider text-slate-800 dark:text-slate-200">
+              SEFA AI · {autoReplyState.enabled ? 'AUTO ON' : 'AUTO OFF'}
             </span>
             <button
               type="button"
               onClick={() => updateExt({ uiHidden: false, companionMode: 'interactive' })}
-              className="rounded-full border border-cyan-400/40 bg-cyan-500/20 px-3 py-1 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
             >
               Show
             </button>
@@ -1718,10 +1774,10 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoice}
               aria-label="Toggle live voice"
-              className={`rounded-full border px-2.5 py-1 text-[11px] cursor-pointer ${
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
                 liveState !== 'disconnected'
-                  ? 'border-cyan-400/50 bg-cyan-500/25 text-cyan-100'
-                  : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+                  ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100'
+                  : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200'
               }`}
             >
               {liveState === 'disconnected' ? 'Live' : 'Stop'}
@@ -1731,7 +1787,7 @@ export default function MobileApp() {
                 type="button"
                 onClick={handleMinimizeToBackground}
                 aria-label="Minimize app"
-                className="rounded-full border border-white/15 bg-white/5 p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                className="rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 p-1.5 text-slate-700 dark:text-slate-300 cursor-pointer"
                 title="Minimize to Android background"
               >
                 <Minimize2 size={12} />
@@ -1740,71 +1796,45 @@ export default function MobileApp() {
           </div>
         )}
 
-        {/* HEADER BAR matching DARK MYRAA screenshots */}
-        <header className="relative z-30 flex flex-wrap items-center justify-between gap-2 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-lg backdrop-blur-xl select-none">
-          <div className="flex items-center gap-2">
-            <span className="text-xs sm:text-sm font-semibold tracking-[0.26em] sm:tracking-[0.3em] text-slate-100 uppercase font-sans">
-              DARK MYRAA
+        {/* COMPACT TOP HEADER BAR */}
+        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/85 dark:bg-slate-950/80 px-3 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs sm:text-sm font-bold tracking-[0.22em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
+              MYRAA AI
             </span>
-            <div
-              className={`w-1.5 h-1.5 rounded-full ${
-                liveState === 'listening' || liveState === 'speaking' ? 'bg-cyan-400 animate-pulse' : 'bg-white/15'
+            <button
+              type="button"
+              onClick={() => handleConfigureAutoReply({ enabled: !autoReplyState.enabled })}
+              aria-pressed={autoReplyState.enabled}
+              aria-label={autoReplyState.enabled ? 'Auto reply active. Tap to switch off' : 'Auto reply off. Tap to switch on'}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
+                autoReplyState.enabled
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
               }`}
-            />
+            >
+              <span
+                className={`h-2 w-2 rounded-xs shrink-0 ${
+                  autoReplyState.enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                }`}
+              />
+              <span>{autoReplyState.enabled ? 'AUTO REPLY ACTIVE' : 'AUTO REPLY OFF'}</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
-            <button
-              type="button"
-              onClick={() => setShowGuide((v) => !v)}
-              className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
-              title="Conversation suggestions"
-              aria-label="Conversation suggestions"
-              aria-expanded={showGuide}
-            >
-              <Compass size={14} />
-              <span className="hidden sm:inline">TOPICS</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowMemoryDashboard((v) => !v)}
-              className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
-              title="Memories"
-              aria-label="Memories"
-              aria-expanded={showMemoryDashboard}
-            >
-              <Brain size={14} />
-              <span className="hidden sm:inline">RECALLS</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowStudio(true)}
-              className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
-              aria-label="Character Studio"
-              title="Character Studio"
-            >
-              <Sparkles size={14} />
-              <span className="hidden sm:inline">CHARACTER</span>
-            </button>
-
-            {/* Header Brain Model Chip + quick popover */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Brain model selector square button */}
             <div ref={modelPopoverRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowModelPopover((v) => !v)}
                 aria-expanded={showModelPopover}
                 aria-haspopup="dialog"
-                className={`flex items-center gap-1 text-xs font-mono tracking-wider transition cursor-pointer ${
-                  showModelPopover ? 'text-cyan-300' : 'text-slate-300 hover:text-white'
-                }`}
+                className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 cursor-pointer"
                 aria-label="Choose AI model"
               >
-                <Brain size={14} />
-                <span className="max-w-[6.5rem] sm:max-w-[9rem] truncate uppercase text-[10px] sm:text-xs">
-                  {brainName}
-                </span>
+                <Brain size={13} className="text-cyan-600 dark:text-cyan-400" />
+                <span className="hidden sm:inline max-w-[7rem] truncate uppercase">{brainName}</span>
                 <ChevronDown size={11} />
               </button>
 
@@ -1816,10 +1846,10 @@ export default function MobileApp() {
                     exit={{ opacity: 0, y: -6 }}
                     role="dialog"
                     aria-label="AI models"
-                    className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-8 z-50 w-[min(92vw,21rem)] rounded-2xl border border-white/10 bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                    className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-9 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
                   >
                     <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
+                      <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
                         Brain AI Model
                       </span>
                       <button
@@ -1829,7 +1859,7 @@ export default function MobileApp() {
                           setSettingsSection('ai');
                           setShowSettings(true);
                         }}
-                        className="text-[10px] font-mono text-cyan-300 hover:underline cursor-pointer"
+                        className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
                       >
                         All settings →
                       </button>
@@ -1841,18 +1871,18 @@ export default function MobileApp() {
                           handleConfigure({ model: 'auto' });
                           setShowModelPopover(false);
                         }}
-                        className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                        className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
                           nativeState.model === 'auto'
-                            ? 'border-cyan-400/50 bg-cyan-400/10'
-                            : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                            ? 'border-cyan-500/50 bg-cyan-500/10'
+                            : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
                         }`}
                       >
-                        <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                        <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
                           {nativeState.model === 'auto' && <Check size={14} />}
                         </span>
                         <span>
-                          <span className="block text-xs font-medium text-white">Auto (recommended)</span>
-                          <span className="block text-[10px] text-slate-400">Switches automatically on quota limits</span>
+                          <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
                         </span>
                       </button>
                       {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
@@ -1863,18 +1893,18 @@ export default function MobileApp() {
                             handleConfigure({ model: m.id });
                             setShowModelPopover(false);
                           }}
-                          className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                          className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
                             nativeState.model === m.id
-                              ? 'border-cyan-400/50 bg-cyan-400/10'
-                              : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                              ? 'border-cyan-500/50 bg-cyan-500/10'
+                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
                           }`}
                         >
-                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
                             {nativeState.model === m.id && <Check size={14} />}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-white">{m.displayName}</span>
-                            <span className="block truncate text-[10px] text-slate-400">{m.description}</span>
+                            <span className="block truncate text-xs font-medium text-slate-900 dark:text-white">{m.displayName}</span>
+                            <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">{m.description}</span>
                           </span>
                         </button>
                       ))}
@@ -1884,16 +1914,18 @@ export default function MobileApp() {
               </AnimatePresence>
             </div>
 
+            {/* Dark / Light Mode Toggle */}
             <button
               type="button"
-              onClick={handleHideInterface}
-              className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
-              title="Hide interface while background features run"
-              aria-label="Hide assistant interface"
+              onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
+              aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isDarkMode ? 'Light mode' : 'Dark mode'}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
             >
-              <EyeOff size={14} />
+              {isDarkMode ? <Sun size={14} /> : <Moon size={14} />}
             </button>
 
+            {/* Settings Button */}
             <button
               id="settings"
               type="button"
@@ -1906,69 +1938,82 @@ export default function MobileApp() {
                   setShowSettings(true);
                 }
               }}
-              className={`flex items-center gap-1.5 transition text-xs font-mono tracking-widest cursor-pointer ${
-                showSettings ? 'text-cyan-400 opacity-100 font-semibold' : 'text-slate-300 hover:text-white'
+              className={`flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
+                showSettings
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
               }`}
               title="MYRAA Configuration"
               aria-label="Settings"
               aria-expanded={showSettings}
               aria-haspopup="dialog"
             >
-              <SettingsIcon size={14} className={showSettings ? 'animate-spin [animation-duration:6s]' : ''} />
-              <span className="hidden xs:inline sm:inline">SETTINGS</span>
+              <SettingsIcon size={14} />
+              <span className="hidden sm:inline text-[10px] tracking-wider">SETTINGS</span>
             </button>
           </div>
         </header>
 
-        {/* CENTER STAGE: Presence badge + Cinematic Subtitles + Topics + Errors */}
+        {/* CENTER STAGE: Compact Presence Chip + Cinematic Subtitles + Prompts + Approvals */}
         <main
-          className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col items-center justify-between py-2 sm:py-4 min-h-0 ${
+          className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col items-center justify-between py-2 min-h-0 ${
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
-          <div className="flex w-full items-center justify-between px-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1 text-[10px] font-mono tracking-wider text-slate-300 backdrop-blur">
+          <div className="flex w-full items-center justify-between px-1">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 backdrop-blur">
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  liveState !== 'disconnected' ? 'bg-cyan-400 animate-pulse' : 'bg-emerald-400'
+                className={`h-1.5 w-1.5 rounded-xs ${
+                  liveState !== 'disconnected' ? 'bg-cyan-400' : 'bg-emerald-500'
                 }`}
               />
               <span id="presence">{presenceLabel}</span>
             </span>
-            {nativeState.dndManual && (
-              <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-0.5 text-[10px] font-mono text-amber-200">
-                DND ON
-              </span>
-            )}
+
+            <div className="flex items-center gap-1.5">
+              {nativeState.dndManual && (
+                <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-200">
+                  DND
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowGuide((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 cursor-pointer"
+                aria-expanded={showGuide}
+              >
+                <Compass size={11} />
+                <span>PROMPTS</span>
+              </button>
+            </div>
           </div>
 
-          {/* Cinematic dialogue overlay */}
+          {/* Cinematic dialogue overlay cleanly floating near lower orb */}
           <div
             id="cinematic-subtitles"
-            className="w-full max-w-3xl flex flex-col items-center justify-center text-center px-3 sm:px-6 relative z-20 mt-auto mb-2 sm:mb-4 pointer-events-none min-h-[4rem] max-h-[34vh] overflow-y-auto"
+            className="w-full max-w-2xl flex flex-col items-center justify-end text-center px-3 relative z-20 mt-auto mb-1 pointer-events-none min-h-[2.75rem] max-h-[26vh] overflow-y-auto"
           >
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTextType}
-                initial={{ opacity: 0, y: 8 }}
+                initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
+                exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
                 className="flex flex-col items-center justify-center w-full"
               >
                 {activeTextType === 'model' && (
-                  <h2 className="text-base sm:text-2xl font-light text-white leading-relaxed tracking-wide font-display max-w-2xl drop-shadow-[0_2px_20px_rgba(0,0,0,0.9)]">
+                  <h2 className="rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/80 dark:bg-slate-950/75 px-3.5 py-2 text-sm sm:text-lg font-normal text-slate-900 dark:text-white leading-snug font-display shadow-lg backdrop-blur-md">
                     {activeSubtitle}
                   </h2>
                 )}
                 {activeTextType === 'user' && (
-                  <p className="text-cyan-300 font-mono text-xs sm:text-base tracking-wider flex items-center justify-center gap-2 drop-shadow-[0_1px_10px_rgba(0,0,0,0.85)] font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                    <span>&ldquo;{activeSubtitle}&rdquo;</span>
+                  <p className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-800 dark:text-cyan-200 font-mono text-xs sm:text-sm font-medium backdrop-blur">
+                    &ldquo;{activeSubtitle}&rdquo;
                   </p>
                 )}
                 {activeTextType === 'status' && liveState !== 'disconnected' && (
-                  <span className="rounded-full border border-white/10 bg-slate-950/85 px-4 py-2 text-xs sm:text-sm font-medium text-slate-200 font-sans shadow-lg">
+                  <span className="rounded-lg border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-slate-950/85 px-3.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 shadow-lg">
                     {activeSubtitle}
                   </span>
                 )}
@@ -1985,8 +2030,7 @@ export default function MobileApp() {
             ))}
           </div>
 
-          {/* Status notice line */}
-          <p id="notice" role="status" className="text-[11px] font-mono text-amber-200/90 text-center px-4 min-h-4 empty:hidden">
+          <p id="notice" role="status" className="text-[11px] font-mono text-amber-700 dark:text-amber-200/90 text-center px-3 min-h-4 empty:hidden">
             {noticeText}
           </p>
 
@@ -1994,45 +2038,30 @@ export default function MobileApp() {
           <AnimatePresence>
             {showGuide && (
               <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                initial={{ opacity: 0, scale: 0.96, y: 8 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                className="mt-4 p-5 rounded-2xl border border-white/10 bg-slate-900/95 backdrop-blur-2xl max-w-md text-left w-full absolute z-40 shadow-2xl"
+                exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                className="mt-2 p-4 rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl max-w-md text-left w-full absolute top-10 z-40 shadow-2xl"
               >
-                <div className="flex items-center justify-between mb-3 text-white">
-                  <div className="flex items-center gap-1.5 font-display text-sm font-bold tracking-wide">
-                    <Compass size={16} className="text-indigo-400" />
-                    <span>PLAYFUL CORE SUGGESTIONS</span>
+                <div className="flex items-center justify-between mb-2.5 text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-1.5 font-display text-xs font-bold tracking-wider uppercase">
+                    <Compass size={14} className="text-cyan-600 dark:text-cyan-400" />
+                    <span>Quick Commands &amp; Topics</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowGuide(false)}
-                    className="text-slate-400 hover:text-white transition cursor-pointer"
+                    className="rounded-lg p-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                   >
                     <X size={14} />
                   </button>
                 </div>
-                <p className="text-xs text-slate-400 mb-3 font-mono leading-relaxed">
-                  MYRAA runs Android actions and replies naturally in Hindi, Hinglish or English. Tap any prompt to try:
-                </p>
-                <div className="space-y-2 text-xs text-indigo-300">
+                <div className="space-y-1.5 text-xs">
                   {[
-                    {
-                      prompt: 'Change atmosphere of your core to crimson',
-                      hint: 'Shifts theme color background',
-                    },
-                    {
-                      prompt: 'Open YouTube and search for Lofi chill beats',
-                      hint: 'Opens YouTube app or browser directly',
-                    },
-                    {
-                      prompt: 'Open WhatsApp',
-                      hint: 'Launches installed WhatsApp on Android',
-                    },
-                    {
-                      prompt: 'Tell me a witty joke in Hinglish',
-                      hint: 'Converses with Gemini Brain',
-                    },
+                    { prompt: 'Check phone battery and network status', hint: 'Real Android telemetry' },
+                    { prompt: 'Set alarm for 7:00 am', hint: 'Prepares Android Clock alarm' },
+                    { prompt: 'Open YouTube and search for Lofi chill beats', hint: 'Direct YouTube search' },
+                    { prompt: 'Who developed you?', hint: 'Assistant identity & creator' },
                   ].map((item) => (
                     <button
                       key={item.prompt}
@@ -2041,10 +2070,10 @@ export default function MobileApp() {
                         setShowGuide(false);
                         void sendTextPrompt(item.prompt);
                       }}
-                      className="w-full text-left p-2.5 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 transition cursor-pointer text-slate-200"
+                      className="w-full text-left p-2.5 rounded-lg bg-slate-100/90 dark:bg-white/5 border border-slate-200 dark:border-white/10 hover:border-cyan-500/40 transition cursor-pointer text-slate-800 dark:text-slate-200"
                     >
-                      ⚡ &ldquo;{item.prompt}&rdquo;
-                      <span className="text-[10px] font-mono text-indigo-400 block mt-0.5 font-medium">
+                      <span className="font-medium block">&ldquo;{item.prompt}&rdquo;</span>
+                      <span className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 block mt-0.5">
                         {item.hint}
                       </span>
                     </button>
@@ -2054,41 +2083,41 @@ export default function MobileApp() {
             )}
           </AnimatePresence>
 
-          {/* Pending Permission Approval Card (when capability = Ask) */}
+          {/* Pending Permission Approval Card */}
           <AnimatePresence>
             {pendingApproval && ext.showTaskHud && (
               <motion.div
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 12 }}
-                className="absolute bottom-2 z-40 w-full max-w-md rounded-2xl border border-amber-400/30 bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                className="absolute bottom-2 z-40 w-full max-w-md rounded-xl border border-amber-500/40 bg-white/95 dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
                 role="alertdialog"
                 aria-label="Action approval"
               >
                 <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="mt-0.5 shrink-0 text-amber-300" size={18} />
+                  <ShieldCheck className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" size={18} />
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-xs font-semibold text-white">{pendingApproval.label}</h4>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-300">{pendingApproval.description}</p>
+                    <h4 className="text-xs font-semibold text-slate-900 dark:text-white">{pendingApproval.label}</h4>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">{pendingApproval.description}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => pendingApproval.resolve('allow_once')}
-                        className="rounded-lg bg-cyan-500/20 border border-cyan-400/40 px-3 py-1.5 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
+                        className="rounded-lg bg-cyan-500/15 border border-cyan-500/40 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-100 cursor-pointer"
                       >
                         Allow once
                       </button>
                       <button
                         type="button"
                         onClick={() => pendingApproval.resolve('allow_always')}
-                        className="rounded-lg bg-white/5 border border-white/10 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                        className="rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 cursor-pointer"
                       >
                         Always allow
                       </button>
                       <button
                         type="button"
                         onClick={() => pendingApproval.resolve('deny')}
-                        className="rounded-lg bg-rose-500/15 border border-rose-400/30 px-3 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                        className="rounded-lg bg-rose-500/15 border border-rose-500/30 px-3 py-1.5 text-[11px] text-rose-700 dark:text-rose-200 cursor-pointer"
                       >
                         Block
                       </button>
@@ -2106,16 +2135,16 @@ export default function MobileApp() {
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 12 }}
-                className="mt-2 flex items-start gap-3 p-3.5 rounded-2xl border border-rose-500/20 bg-rose-950/50 backdrop-blur-xl max-w-md w-full text-left z-30"
+                className="mt-1 flex items-start gap-2.5 p-3 rounded-xl border border-rose-500/30 bg-rose-50/95 dark:bg-rose-950/75 backdrop-blur-xl max-w-md w-full text-left z-30 shadow-lg"
               >
-                <CircleAlert className="text-rose-400 shrink-0 mt-0.5" size={16} />
+                <CircleAlert className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" size={16} />
                 <div className="min-w-0 flex-1">
-                  <h4 className="text-xs font-semibold text-rose-300">MYRAA needs attention</h4>
-                  <p className="text-xs text-rose-200 mt-1 leading-relaxed break-words">{errorText}</p>
+                  <h4 className="text-xs font-semibold text-rose-800 dark:text-rose-300">MYRAA needs attention</h4>
+                  <p className="text-xs text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed break-words">{errorText}</p>
                   <button
                     type="button"
                     onClick={() => setErrorText(null)}
-                    className="mt-1.5 text-[10px] font-bold text-rose-400 underline font-mono uppercase cursor-pointer"
+                    className="mt-1 text-[10px] font-bold text-rose-700 dark:text-rose-400 underline font-mono uppercase cursor-pointer"
                   >
                     Dismiss
                   </button>
@@ -2125,192 +2154,138 @@ export default function MobileApp() {
           </AnimatePresence>
         </main>
 
-        {/* DARK MYRAA COMMUNITY + DEVELOPER PANEL */}
-        <section
-          className={`dark-myraa-community relative z-20 w-full max-w-4xl mx-auto mb-2 ${
-            isInterfaceHidden || ext.companionMode === 'focus' ? 'hidden' : ''
-          }`}
-          aria-label="Developers and community"
-        >
-          <div className="dark-myraa-section-heading">
-            <span>BUILT BY</span>
-            <b>THE DEVELOPERS</b>
-            <i />
-          </div>
-          <div className="dark-myraa-developers">
-            <article className="dark-myraa-profile dark-myraa-profile--purple">
-              <div className="dark-myraa-avatar">
-                S<span>●</span>
-              </div>
-              <div className="dark-myraa-profile-copy">
-                <small>FOUNDER / DEVELOPER</small>
-                <strong>SKSEFA OFFICIAL</strong>
-                <a
-                  href="https://youtube.com/@sksefa.official"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    openExternalUrl('https://youtube.com/@sksefa.official');
-                  }}
-                >
-                  ▶ &nbsp; SUBSCRIBE ON YOUTUBE
-                </a>
-              </div>
-            </article>
-            <article className="dark-myraa-profile dark-myraa-profile--blue">
-              <div className="dark-myraa-avatar">
-                H<span>●</span>
-              </div>
-              <div className="dark-myraa-profile-copy">
-                <small>DEVELOPER / CYBER TECH</small>
-                <strong>HACKING CYBER</strong>
-                <a
-                  href="https://youtube.com/@hackingcyber-q4s"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    openExternalUrl('https://youtube.com/@hackingcyber-q4s');
-                  }}
-                >
-                  ▶ &nbsp; SUBSCRIBE ON YOUTUBE
-                </a>
-              </div>
-            </article>
-          </div>
-          <div className="dark-myraa-groups">
-            <a
-              href="https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2"
-              onClick={(e) => {
-                e.preventDefault();
-                openExternalUrl('https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2');
-              }}
-            >
-              ◉ &nbsp; WHATSAPP GROUP 01
-            </a>
-            <a
-              href="https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&p=a&iam=2"
-              onClick={(e) => {
-                e.preventDefault();
-                openExternalUrl('https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&p=a&iam=2');
-              }}
-            >
-              ◉ &nbsp; WHATSAPP GROUP 02
-            </a>
-          </div>
-        </section>
-
-        {/* FOOTER COMPOSER & CONTROLS matching web App.tsx */}
+        {/* COMPACT SQUARE QUICK CONTROLS + COMPOSER DOCK (Fits entire screen with zero cutoff) */}
         <footer
-          className={`relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-slate-950/90 p-2.5 sm:p-3 shadow-2xl backdrop-blur-xl ${
+          className={`relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-slate-950/90 p-2 sm:p-2.5 shadow-2xl backdrop-blur-xl shrink-0 ${
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
-          <details className="w-full">
-            <summary className="cursor-pointer text-xs text-slate-300">Character controls</summary>
-            <div
-              role="group"
-              aria-label="Character controls"
-              className="flex w-full flex-wrap items-center justify-center gap-1.5 pt-2 text-xs"
+          {/* 4-Column Square Action Deck */}
+          <div className="grid grid-cols-4 gap-1.5 w-full" role="group" aria-label="Quick dashboard controls">
+            <button
+              type="button"
+              onClick={() => handleConfigureAutoReply({ enabled: !autoReplyState.enabled })}
+              aria-pressed={autoReplyState.enabled}
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+                autoReplyState.enabled
+                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                  : 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+              }`}
             >
-              <button
-                id="wave"
-                type="button"
-                onClick={() => handleCharacterControl('wave')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                Wave
-              </button>
-              <button
-                id="sit"
-                type="button"
-                onClick={() => handleCharacterControl('sit')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                Sit
-              </button>
-              <button
-                id="stand"
-                type="button"
-                onClick={() => handleCharacterControl('stand')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                Stand
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCharacterControl('smile')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                Smile
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCharacterControl('view')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                {fullBody ? 'Portrait' : 'Full body'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCharacterControl('stop')}
-                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                Stop
-              </button>
-            </div>
-          </details>
+              <Power size={15} />
+              <span className="truncate w-full text-center">
+                {autoReplyState.enabled ? 'AUTO: ON' : 'AUTO: OFF'}
+              </span>
+            </button>
 
-          <div className="flex w-full items-center justify-between gap-2 px-1">
-            {liveState === 'disconnected' && (modelCaption || nativeState.history.length > 0) ? (
-              <button
-                type="button"
-                className="text-[11px] text-slate-300 hover:text-white cursor-pointer"
-                onClick={() => {
-                  const text =
-                    modelCaption ||
-                    lastReplyRef.current ||
-                    nativeState.history.filter((t) => t.role === 'model').at(-1)?.text;
-                  if (!text) return;
-                  if (localSpeaking) {
-                    bridge?.stopSpeech();
-                    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-                    setLocalSpeaking(false);
-                    return;
-                  }
-                  stopVoice();
-                  speakWithAssistantVoice(text);
-                }}
-              >
-                {localSpeaking ? 'Stop speech' : 'Read aloud with Android voice'}
-              </button>
-            ) : (
-              <span />
-            )}
-            <div className="flex items-center gap-3">
-              {liveState === 'disconnected' && (
-                <button
-                  type="button"
-                  onClick={handleToggleVoiceInput}
-                  aria-pressed={voiceInputActive}
-                  className={`flex items-center gap-1 text-xs cursor-pointer transition ${
-                    voiceInputActive ? 'text-cyan-300 font-medium animate-pulse' : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Mic size={12} />
-                  <span>{voiceInputActive ? 'Listening…' : 'Voice input'}</span>
-                </button>
+            <button
+              type="button"
+              onClick={handleToggleVoiceInput}
+              aria-pressed={voiceInputActive}
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+                voiceInputActive
+                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/40'
+              }`}
+            >
+              <Mic size={15} />
+              <span className="truncate w-full text-center">
+                {voiceInputActive ? 'LISTENING' : 'VOICE'}
+              </span>
+            </button>
+
+            <button
+              id="voice"
+              type="button"
+              onClick={handleToggleVoice}
+              aria-pressed={liveState !== 'disconnected'}
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+                liveState !== 'disconnected'
+                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/40'
+              }`}
+            >
+              {liveState === 'connecting' ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <Volume2 size={15} />
               )}
-              <button
-                type="button"
-                className="text-xs text-slate-300 hover:text-white cursor-pointer"
-                onClick={() => setShowHistoryModal(true)}
-              >
-                History
-              </button>
-            </div>
+              <span className="truncate w-full text-center">
+                {liveState === 'disconnected' ? 'LIVE CALL' : liveState === 'connecting' ? 'CONNECTING' : 'STOP LIVE'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                refreshBackgroundStatus();
+                setShowDeviceDeck(true);
+              }}
+              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] py-2 px-1 text-[10px] font-mono font-semibold tracking-wide text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 transition cursor-pointer"
+            >
+              <LayoutGrid size={15} className="text-cyan-600 dark:text-cyan-400" />
+              <span className="truncate w-full text-center">CONTROLS</span>
+            </button>
           </div>
 
+          {/* Read aloud / Stop / History quick line */}
+          {(textBusy || localSpeaking || modelCaption || nativeState.history.length > 0) && (
+            <div className="flex w-full items-center justify-between gap-2 px-1 text-[11px]">
+              {liveState === 'disconnected' && (modelCaption || nativeState.history.length > 0) ? (
+                <button
+                  type="button"
+                  className="text-slate-600 dark:text-slate-300 hover:text-cyan-600 dark:hover:text-cyan-300 font-medium cursor-pointer"
+                  onClick={() => {
+                    const text =
+                      modelCaption ||
+                      lastReplyRef.current ||
+                      nativeState.history.filter((t) => t.role === 'model').at(-1)?.text;
+                    if (!text) return;
+                    if (localSpeaking) {
+                      bridge?.stopSpeech();
+                      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+                      setLocalSpeaking(false);
+                      return;
+                    }
+                    stopVoice();
+                    speakWithAssistantVoice(text);
+                  }}
+                >
+                  {localSpeaking ? 'Stop speech' : 'Speak reply aloud'}
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-3">
+                {textBusy && (
+                  <button
+                    type="button"
+                    className="text-rose-600 dark:text-rose-300 font-medium hover:underline cursor-pointer"
+                    onClick={() => {
+                      bridge?.cancel();
+                      setTextBusy(false);
+                      setCharacterState('idle');
+                      setNoticeText('Cancelled.');
+                    }}
+                  >
+                    Stop reply
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-slate-600 dark:text-slate-300 hover:text-cyan-600 dark:hover:text-cyan-300 font-medium cursor-pointer"
+                  onClick={() => setShowHistoryModal(true)}
+                >
+                  History
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Composer Input */}
           <form
             onSubmit={handleFormSubmit}
-            className="flex w-full max-w-xl items-center gap-2 rounded-2xl border border-white/10 bg-black/30 p-1.5 sm:p-2 shadow-lg backdrop-blur-xl"
+            className="flex w-full items-center gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-black/40 p-1.5 shadow-inner"
           >
             <input
               id="input"
@@ -2318,62 +2293,234 @@ export default function MobileApp() {
               value={textMessage}
               onChange={(event) => setTextMessage(event.target.value)}
               aria-label="Message MYRAA"
-              placeholder="Type a message to MYRAA..."
-              className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-white outline-none placeholder:text-slate-400"
+              placeholder="Ask in Hindi, বাংলা, Hinglish, or English..."
+              className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
             />
             <button
               id="send"
               type="submit"
               aria-label="Send message"
               disabled={liveState === 'connecting' || textBusy}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/30 transition hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-600 dark:bg-cyan-500/20 text-white dark:text-cyan-200 border border-cyan-500/40 transition hover:bg-cyan-700 dark:hover:bg-cyan-500/35 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
-              <Send size={16} />
-            </button>
-            <button
-              id="voice"
-              type="button"
-              onClick={handleToggleVoice}
-              aria-pressed={liveState !== 'disconnected'}
-              className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all duration-500 cursor-pointer ${
-                liveState === 'disconnected'
-                  ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white shadow-[0_0_20px_rgba(255,255,255,0.02)] hover:scale-105 active:scale-95'
-                  : liveState === 'listening'
-                    ? 'bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/80 text-cyan-200 shadow-[0_0_35px_rgba(34,211,238,0.3)]'
-                    : liveState === 'speaking'
-                      ? 'bg-purple-500/90 hover:bg-purple-600 border border-purple-400/95 text-white shadow-[0_0_35px_rgba(168,85,247,0.4)]'
-                      : 'bg-amber-600 border border-amber-300 text-white'
-              }`}
-              title={liveState === 'disconnected' ? 'Start voice conversation' : 'Disconnect voice'}
-              aria-label={liveState === 'disconnected' ? 'Start voice conversation' : 'Disconnect voice'}
-            >
-              {liveState === 'disconnected' ? (
-                <Power className="opacity-80" size={18} />
-              ) : liveState === 'connecting' ? (
-                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : liveState === 'listening' ? (
-                <Mic size={18} className="text-cyan-200" />
-              ) : (
-                <Volume2 size={18} className="text-white" />
-              )}
+              <Send size={15} />
             </button>
           </form>
-
-          {textBusy && (
-            <button
-              type="button"
-              className="text-xs text-rose-300 hover:underline cursor-pointer"
-              onClick={() => {
-                bridge?.cancel();
-                setTextBusy(false);
-                setCharacterState('idle');
-                setNoticeText('Cancelled.');
-              }}
-            >
-              Stop reply
-            </button>
-          )}
         </footer>
+
+        {/* SMART PHONE CONTROLS, TELEMETRY & CREATOR HUB DRAWER */}
+        {showDeviceDeck && (
+          <div className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/65 p-3 sm:p-6 backdrop-blur-sm">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label="Phone controls and MYRAA hub"
+              className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-cyan-400/25 bg-white dark:bg-slate-950 p-4 sm:p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal size={16} className="text-cyan-600 dark:text-cyan-400" />
+                  <h2 className="font-display text-base font-semibold">Smart Controls &amp; Phone Hub</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDeviceDeck(false)}
+                  aria-label="Close phone hub"
+                  className="rounded-lg border border-slate-200 dark:border-white/10 p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {/* Live Device Telemetry Readout */}
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-2.5">
+                  <BatteryCharging size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 uppercase">Battery</div>
+                    <div className="font-semibold truncate">
+                      {deviceSnapshot && deviceSnapshot.batteryPercent >= 0
+                        ? `${deviceSnapshot.batteryPercent}%${deviceSnapshot.charging ? ' · Charging' : ''}`
+                        : 'APK Telemetry'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-2.5">
+                  <Wifi size={16} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 uppercase">Network</div>
+                    <div className="font-semibold truncate">
+                      {deviceSnapshot ? deviceSnapshot.networkType : navigator.onLine ? 'Online' : 'Offline'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Android Actions */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                  Android Quick Actions
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      void sendTextPrompt('Check battery and device status');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    Battery &amp; Info
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      void sendTextPrompt('Open Wi-Fi settings');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    Wi-Fi Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      void sendTextPrompt('Open Bluetooth settings');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    Bluetooth Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      void sendTextPrompt('Set alarm for 7:00 am');
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    <Clock size={13} />
+                    <span>7:00 AM Alarm</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      void sendTextPrompt('Open WhatsApp');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    Open WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      refreshBackgroundStatus();
+                      setSettingsSection('autoreply');
+                      setShowSettings(true);
+                    }}
+                    className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    Auto-Reply Logs
+                  </button>
+                </div>
+              </div>
+
+              {/* Assistant Workspace Shortcuts */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                  Workspace &amp; Stage
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowMemoryDashboard(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                  >
+                    <Brain size={13} /> Recalls
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowStudio(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                  >
+                    <Sparkles size={13} /> Character
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowHistoryModal(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                  >
+                    <History size={13} /> History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      updateExt({ uiHidden: true, companionMode: 'hidden' });
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                  >
+                    <EyeOff size={13} /> Minimize UI
+                  </button>
+                </div>
+              </div>
+
+              {/* Developer Identity & Community */}
+              <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] p-3 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span>Developed by SK SEFA OFFICIAL</span>
+                  <span className="text-cyan-600 dark:text-cyan-400">HACK ADVANCE</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl('https://youtube.com/@sksefa.official')}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-2 text-left cursor-pointer"
+                  >
+                    <span className="font-semibold truncate">SK SEFA OFFICIAL</span>
+                    <ExternalLink size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl('https://youtube.com/@hackingcyber-q4s')}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-2 text-left cursor-pointer"
+                  >
+                    <span className="font-semibold truncate">HACKING CYBER</span>
+                    <ExternalLink size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl('https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2')}
+                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    WhatsApp Group 01
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl('https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&p=a&iam=2')}
+                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    WhatsApp Group 02
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
 
         {/* Conversation History Modal */}
         {showHistoryModal && (
@@ -2680,6 +2827,9 @@ const DEFAULT_STATE_FALLBACK: NativeState = {
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,
+  whatsappAutoReplyEnabled: true,
+  whatsappAutoSend: true,
+  whatsappDirectReplyEnabled: true,
   history: [],
 };
 
