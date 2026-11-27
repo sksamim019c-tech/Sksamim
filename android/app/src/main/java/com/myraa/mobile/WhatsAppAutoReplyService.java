@@ -93,7 +93,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (!"com.whatsapp".equals(pkg) && !"com.whatsapp.w4b".equals(pkg)) return;
 
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isAutoReplyPaused(prefs)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
+        || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
+        || !AutoReplyBrain.isAutoDetectEnabled(prefs)
+        || AutoReplyBrain.isAutoReplyPaused(prefs)) {
+      return;
+    }
 
     final Notification notification = sbn.getNotification();
     if (notification == null) return;
@@ -127,7 +132,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       ? pkg + "|" + sbn.getTag().trim().toLowerCase(Locale.ROOT)
       : senderKey;
 
-    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(tagKey, senderKey, payload.text, payload.timestamp);
+    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, tagKey, senderKey, payload.text, payload.timestamp, false);
     if (state == null) return;
 
     final String sbnKey = sbn.getKey();
@@ -151,7 +156,11 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       boolean autoSend) {
     boolean completed = false;
     try {
-      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isAutoReplyPaused(prefs)) return;
+      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
+          || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
+          || AutoReplyBrain.isAutoReplyPaused(prefs)) {
+        return;
+      }
       String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
 
       if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {

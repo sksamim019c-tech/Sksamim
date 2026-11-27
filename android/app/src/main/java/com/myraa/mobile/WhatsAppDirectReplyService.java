@@ -96,8 +96,12 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
 
   private void inspectActiveWindow() {
     final SharedPreferences prefs = getSharedPreferences(AutoReplyBrain.PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isAutoReplyPaused(prefs)) return;
-    if (!prefs.getBoolean("whatsappDirectReplyEnabled", true)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
+        || !prefs.getBoolean("whatsappDirectReplyEnabled", true)
+        || !AutoReplyBrain.isAutoDetectEnabled(prefs)
+        || AutoReplyBrain.isAutoReplyPaused(prefs)) {
+      return;
+    }
 
     AccessibilityNodeInfo root = getRootInActiveWindow();
     if (root == null) return;
@@ -168,7 +172,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     }
 
     boolean confirmedNewTurn = previousBaseline != null;
-    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(chatKey, chatKey, incomingText, 0L, confirmedNewTurn);
+    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, chatKey, chatKey, incomingText, 0L, confirmedNewTurn);
     if (state == null) return;
 
     final String finalPkg = rootPkg;

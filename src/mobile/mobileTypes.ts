@@ -23,7 +23,11 @@ export interface WhatsAppAutoReplyState {
   pausedUntil?: number;
   autoSend: boolean;
   includeGroups: boolean;
+  notificationReplyEnabled?: boolean;
   directReplyEnabled?: boolean;
+  backgroundServiceEnabled?: boolean;
+  autoDetectEnabled?: boolean;
+  duplicateProtectionEnabled?: boolean;
   conversationRuleMode?: 'all' | 'only_selected' | 'except_selected';
   selectedConversations?: string[];
   notificationAccessGranted: boolean;
@@ -50,8 +54,13 @@ export interface BackgroundStatus {
   autoReplyPausedUntil?: number;
   autoReplyActive: boolean;
   directReplyActive?: boolean;
+  notificationReplyEnabled?: boolean;
+  autoDetectEnabled?: boolean;
+  duplicateProtectionEnabled?: boolean;
+  backgroundServiceEnabled?: boolean;
   speechRecognizerAvailable: boolean;
   micPermissionGranted: boolean;
+  internetConnected?: boolean;
 }
 
 export interface DeviceSnapshot {
@@ -73,11 +82,17 @@ export interface PermissionStatus {
   notifications: boolean;
   notificationAccess: boolean;
   accessibilityAccess?: boolean;
+  speechRecognition?: boolean;
+  foregroundService?: boolean;
+  backgroundOperation?: boolean;
   overlay: boolean;
   batteryUnrestricted: boolean;
+  internetAccess?: boolean;
   runtimeAllGranted: boolean;
   allSystemGranted: boolean;
 }
+
+export type ReplyOutputMode = 'text_and_voice' | 'voice_only' | 'text_only';
 
 export interface NativeState {
   model: string;
@@ -85,6 +100,11 @@ export interface NativeState {
   quality: 'low' | 'balanced' | 'high';
   language: 'hi-IN' | 'bn-IN' | 'en-IN' | 'en-US' | 'auto';
   spokenReplies: boolean;
+  textReplyEnabled?: boolean;
+  replyOutputMode?: ReplyOutputMode;
+  voiceSpeed?: number;
+  incomingVoiceRecognition?: boolean;
+  autoVoiceResponse?: boolean;
   keyConfigured: boolean;
   keyVerified: boolean;
   providerErrorCode?: string;
@@ -103,11 +123,16 @@ export interface NativeState {
   whatsappAutoReplyPausedUntil?: number;
   whatsappAutoSend?: boolean;
   whatsappAutoReplyGroups?: boolean;
+  whatsappNotificationReplyEnabled?: boolean;
   whatsappDirectReplyEnabled?: boolean;
+  whatsappAutoDetectEnabled?: boolean;
+  whatsappDuplicateProtectionEnabled?: boolean;
+  whatsappBackgroundServiceEnabled?: boolean;
   notificationAccessGranted?: boolean;
   directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
   speechRecognizerAvailable?: boolean;
+  internetConnected?: boolean;
   history: HistoryTurn[];
 }
 
@@ -143,6 +168,8 @@ export interface MobileBridge {
   openNotificationAccessSettings?(): void;
   openAccessibilitySettings?(): void;
   openBatteryOptimizationSettings?(): void;
+  openSpeechRecognitionSettings?(): void;
+  testAiVoice?(sampleText: string): void;
   minimizeToBackground?(): void;
   getBackgroundStatus?(): string;
   getDeviceSnapshot?(): string;
@@ -377,6 +404,11 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   quality: 'low',
   language: 'hi-IN',
   spokenReplies: false,
+  textReplyEnabled: true,
+  replyOutputMode: 'text_only',
+  voiceSpeed: 1.0,
+  incomingVoiceRecognition: true,
+  autoVoiceResponse: true,
   keyConfigured: false,
   keyVerified: false,
   voiceName: 'Aoede',
@@ -386,7 +418,11 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   fallbackAllowed: true,
   whatsappAutoReplyEnabled: true,
   whatsappAutoSend: true,
+  whatsappNotificationReplyEnabled: true,
   whatsappDirectReplyEnabled: true,
+  whatsappAutoDetectEnabled: true,
+  whatsappDuplicateProtectionEnabled: true,
+  whatsappBackgroundServiceEnabled: true,
   history: [],
 };
 

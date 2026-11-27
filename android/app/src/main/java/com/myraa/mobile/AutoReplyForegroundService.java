@@ -38,7 +38,7 @@ public final class AutoReplyForegroundService extends Service {
       return START_NOT_STICKY;
     }
 
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) {
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || !AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
       stopImmediately();
       return START_NOT_STICKY;
     }

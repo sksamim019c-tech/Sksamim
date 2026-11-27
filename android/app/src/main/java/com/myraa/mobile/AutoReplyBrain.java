@@ -30,8 +30,13 @@ public final class AutoReplyBrain {
   public static final String KEY_PAUSED_UNTIL = "whatsappAutoReplyPausedUntil";
   public static final String KEY_RULE_MODE = "whatsappAutoReplyRuleMode";
   public static final String KEY_SELECTED_CONTACTS = "whatsappAutoReplyContacts";
+  public static final String KEY_NOTIFICATION_REPLY_ENABLED = "whatsappNotificationReplyEnabled";
+  public static final String KEY_AUTO_DETECT_ENABLED = "whatsappAutoDetectEnabled";
+  public static final String KEY_DUPLICATE_PROTECTION_ENABLED = "whatsappDuplicateProtectionEnabled";
+  public static final String KEY_BACKGROUND_SERVICE_ENABLED = "whatsappBackgroundServiceEnabled";
 
   private static final long SENDER_COOLDOWN_MS = 3200L;
+  private static final long RELAXED_COOLDOWN_MS = 1200L;
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
 
@@ -57,6 +62,22 @@ public final class AutoReplyBrain {
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
 
   private AutoReplyBrain() {}
+
+  public static boolean isNotificationReplyEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_NOTIFICATION_REPLY_ENABLED, true);
+  }
+
+  public static boolean isAutoDetectEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_AUTO_DETECT_ENABLED, true);
+  }
+
+  public static boolean isDuplicateProtectionEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_DUPLICATE_PROTECTION_ENABLED, true);
+  }
+
+  public static boolean isBackgroundServiceEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_BACKGROUND_SERVICE_ENABLED, true);
+  }
 
   public static long getPausedUntil(SharedPreferences prefs) {
     if (prefs == null) return 0L;
@@ -133,7 +154,7 @@ public final class AutoReplyBrain {
       String secondaryKey,
       String incomingText,
       long msgTimestamp) {
-    return acquireIncomingSlot(primaryKey, secondaryKey, incomingText, msgTimestamp, false);
+    return acquireIncomingSlot(null, primaryKey, secondaryKey, incomingText, msgTimestamp, false);
   }
 
   public static ChatState acquireIncomingSlot(
@@ -142,30 +163,48 @@ public final class AutoReplyBrain {
       String incomingText,
       long msgTimestamp,
       boolean confirmedNewTurn) {
+    return acquireIncomingSlot(null, primaryKey, secondaryKey, incomingText, msgTimestamp, confirmedNewTurn);
+  }
+
+  public static ChatState acquireIncomingSlot(
+      SharedPreferences prefs,
+      String primaryKey,
+      String secondaryKey,
+      String incomingText,
+      long msgTimestamp,
+      boolean confirmedNewTurn) {
     String norm = normalizeForDedup(incomingText);
     if (norm.isEmpty()) return null;
+    boolean duplicateProtection = isDuplicateProtectionEnabled(prefs);
     long now = System.currentTimeMillis();
     synchronized (DEDUP_LOCK) {
       ChatState state = resolveSharedChatState(primaryKey, secondaryKey);
       if (state.inFlight) return null;
+      // Always block self-reply echo loops for safety.
       if (!state.lastSentReplyNormalized.isEmpty()
           && norm.equals(state.lastSentReplyNormalized)
           && (now - state.lastRepliedAt) < ECHO_WINDOW_MS) {
         return null;
       }
-      if (msgTimestamp > 0 && state.lastMsgTimestamp > 0 && msgTimestamp <= state.lastMsgTimestamp) {
-        return null;
-      }
-      boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
-      boolean alreadyRepliedSinceLast = state.lastRepliedAt > state.lastHandledAt;
-      boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
-      if (!allowRepeatAfterReply
-          && norm.equals(state.lastIncomingNormalized)
-          && (now - state.lastHandledAt) < DUPLICATE_TEXT_WINDOW_MS) {
-        return null;
-      }
-      if ((now - state.lastRepliedAt) < SENDER_COOLDOWN_MS) {
-        return null;
+      if (duplicateProtection) {
+        if (msgTimestamp > 0 && state.lastMsgTimestamp > 0 && msgTimestamp <= state.lastMsgTimestamp) {
+          return null;
+        }
+        boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
+        boolean alreadyRepliedSinceLast = state.lastRepliedAt > state.lastHandledAt;
+        boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
+        if (!allowRepeatAfterReply
+            && norm.equals(state.lastIncomingNormalized)
+            && (now - state.lastHandledAt) < DUPLICATE_TEXT_WINDOW_MS) {
+          return null;
+        }
+        if ((now - state.lastRepliedAt) < SENDER_COOLDOWN_MS) {
+          return null;
+        }
+      } else {
+        if ((now - state.lastRepliedAt) < RELAXED_COOLDOWN_MS) {
+          return null;
+        }
       }
       state.prevMsgTimestamp = state.lastMsgTimestamp;
       state.prevHandledAt = state.lastHandledAt;

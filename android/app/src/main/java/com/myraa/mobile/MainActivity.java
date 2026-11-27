@@ -14,6 +14,9 @@ import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -293,8 +296,48 @@ public class MainActivity extends Activity {
     }
   }
 
+  private boolean isInternetConnected() {
+    try {
+      ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+      if (cm == null) return false;
+      Network network = cm.getActiveNetwork();
+      if (network == null) return false;
+      NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+      return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  private boolean isBackgroundOperationUnrestricted() {
+    if (isIgnoringBatteryOptimizations()) return true;
+    try {
+      PowerManager pm = getSystemService(PowerManager.class);
+      return pm != null && !pm.isPowerSaveMode();
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  private float getConfiguredVoiceSpeed() {
+    float raw = prefs.getFloat("voiceSpeed", 1.0f);
+    return Math.max(0.65f, Math.min(1.60f, raw));
+  }
+
+  private String resolveReplyOutputMode() {
+    String saved = prefs.getString("replyOutputMode", "");
+    if ("voice_only".equals(saved) || "text_only".equals(saved) || "text_and_voice".equals(saved)) {
+      return saved;
+    }
+    boolean spoken = prefs.getBoolean("spokenReplies", false);
+    boolean textEnabled = prefs.getBoolean("textReplyEnabled", true);
+    if (spoken && !textEnabled) return "voice_only";
+    if (spoken) return "text_and_voice";
+    return "text_only";
+  }
+
   private void requestNotificationListenerRebindIfEnabled() {
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || !AutoReplyBrain.isNotificationReplyEnabled(prefs)) return;
     if (Build.VERSION.SDK_INT >= 24 && WhatsAppAutoReplyService.isNotificationAccessEnabled(this)) {
       try {
         NotificationListenerService.requestRebind(new ComponentName(this, WhatsAppAutoReplyService.class));
@@ -304,9 +347,11 @@ public class MainActivity extends Activity {
 
   private void syncAutoReplyForegroundService() {
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
+    boolean bgEnabled = AutoReplyBrain.isBackgroundServiceEnabled(prefs);
     Intent serviceIntent = new Intent(this, AutoReplyForegroundService.class);
-    if (!autoReplyEnabled) {
+    if (!autoReplyEnabled || !bgEnabled) {
       try { stopService(serviceIntent); } catch (Exception ignored) {}
+      if (autoReplyEnabled) requestNotificationListenerRebindIfEnabled();
       return;
     }
     requestNotificationListenerRebindIfEnabled();
@@ -319,9 +364,15 @@ public class MainActivity extends Activity {
     boolean notifGranted = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
     boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
+    boolean notifReplyEnabled = AutoReplyBrain.isNotificationReplyEnabled(prefs);
     boolean directReplyEnabled = prefs.getBoolean("whatsappDirectReplyEnabled", true);
+    boolean autoDetectEnabled = AutoReplyBrain.isAutoDetectEnabled(prefs);
+    boolean duplicateProtectionEnabled = AutoReplyBrain.isDuplicateProtectionEnabled(prefs);
+    boolean bgServiceEnabled = AutoReplyBrain.isBackgroundServiceEnabled(prefs);
     boolean autoReplyPaused = AutoReplyBrain.isAutoReplyPaused(prefs);
     boolean keyConfigured = prefs.contains("keyCipher");
+    boolean notifChannelReady = notifGranted && notifReplyEnabled;
+    boolean directChannelReady = directGranted && directReplyEnabled;
     return json(
       "notificationAccessGranted", notifGranted,
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
@@ -334,10 +385,15 @@ public class MainActivity extends Activity {
       "keyConfigured", keyConfigured,
       "autoReplyPaused", autoReplyPaused,
       "autoReplyPausedUntil", AutoReplyBrain.getPausedUntil(prefs),
-      "autoReplyActive", autoReplyEnabled && !autoReplyPaused && keyConfigured && (notifGranted || (directGranted && directReplyEnabled)),
-      "directReplyActive", directGranted && autoReplyEnabled && !autoReplyPaused && directReplyEnabled && keyConfigured,
+      "autoReplyActive", autoReplyEnabled && autoDetectEnabled && !autoReplyPaused && keyConfigured && (notifChannelReady || directChannelReady),
+      "directReplyActive", directChannelReady && autoReplyEnabled && autoDetectEnabled && !autoReplyPaused && keyConfigured,
+      "notificationReplyEnabled", notifReplyEnabled,
+      "autoDetectEnabled", autoDetectEnabled,
+      "duplicateProtectionEnabled", duplicateProtectionEnabled,
+      "backgroundServiceEnabled", bgServiceEnabled,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
-      "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+      "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+      "internetConnected", isInternetConnected()
     );
   }
 
@@ -349,16 +405,24 @@ public class MainActivity extends Activity {
     boolean accessibilityAccess = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean overlay = Settings.canDrawOverlays(this);
     boolean batteryUnrestricted = isIgnoringBatteryOptimizations();
+    boolean speechRecognition = SpeechRecognizer.isRecognitionAvailable(this) && mic;
+    boolean foregroundService = notifications;
+    boolean backgroundOperation = isBackgroundOperationUnrestricted();
+    boolean internetAccess = isInternetConnected();
     return json(
       "microphone", mic,
       "contacts", contacts,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
       "accessibilityAccess", accessibilityAccess,
+      "speechRecognition", speechRecognition,
+      "foregroundService", foregroundService,
+      "backgroundOperation", backgroundOperation,
       "overlay", overlay,
       "batteryUnrestricted", batteryUnrestricted,
+      "internetAccess", internetAccess,
       "runtimeAllGranted", mic && contacts && notifications,
-      "allSystemGranted", mic && contacts && notifications && notificationAccess && accessibilityAccess && overlay && batteryUnrestricted
+      "allSystemGranted", mic && contacts && notifications && notificationAccess && accessibilityAccess && overlay && batteryUnrestricted && speechRecognition
     );
   }
 
@@ -370,6 +434,11 @@ public class MainActivity extends Activity {
       "quality", prefs.getString("quality", "low"),
       "language", prefs.getString("language", "hi-IN"),
       "spokenReplies", prefs.getBoolean("spokenReplies", false),
+      "textReplyEnabled", prefs.getBoolean("textReplyEnabled", true),
+      "replyOutputMode", resolveReplyOutputMode(),
+      "voiceSpeed", Math.round(getConfiguredVoiceSpeed() * 100.0) / 100.0,
+      "incomingVoiceRecognition", prefs.getBoolean("incomingVoiceRecognition", true),
+      "autoVoiceResponse", prefs.getBoolean("autoVoiceResponse", true),
       "keyConfigured", prefs.contains("keyCipher"),
       "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(prefs.getString("model", "gemini-3.5-flash")),
       "providerErrorCode", prefs.getString("providerErrorCode", ""),
@@ -390,10 +459,15 @@ public class MainActivity extends Activity {
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
       "whatsappAutoReplyGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "whatsappDirectReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
+      "whatsappNotificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs),
+      "whatsappAutoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs),
+      "whatsappDuplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
+      "whatsappBackgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs),
       "notificationAccessGranted", notifGranted,
       "directReplyAccessGranted", directGranted,
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
-      "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this)
+      "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
+      "internetConnected", isInternetConnected()
     );
     try { value.put("history", new JSONArray(prefs.getString("history", "[]"))); }
     catch (Exception ignored) { try { value.put("history", new JSONArray()); } catch (Exception unused) {} }
@@ -409,7 +483,11 @@ public class MainActivity extends Activity {
       "pausedUntil", pausedUntil,
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
       "includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
+      "notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs),
       "directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
+      "backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs),
+      "autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs),
+      "duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
@@ -456,9 +534,17 @@ public class MainActivity extends Activity {
         final String rawBgModel = input.optString("backgroundModel", prefs.getString("backgroundModel", "auto"));
         final String backgroundModel = ("auto".equals(rawBgModel) || rawBgModel.matches("[A-Za-z0-9._-]{1,100}")) ? rawBgModel : "auto";
         final int voicePitch = Math.max(0, Math.min(5, input.optInt("voicePitch", prefs.getInt("voicePitch", 0))));
+        final float voiceSpeed = Math.max(0.65f, Math.min(1.60f, (float) input.optDouble("voiceSpeed", getConfiguredVoiceSpeed())));
         final boolean dndManual = input.optBoolean("dndManual", prefs.getBoolean("dndManual", false));
         final boolean fallbackAllowed = input.optBoolean("fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
-        final boolean spokenReplies = input.optBoolean("spokenReplies", false);
+        final boolean spokenReplies = input.optBoolean("spokenReplies", prefs.getBoolean("spokenReplies", false));
+        final boolean textReplyEnabled = input.optBoolean("textReplyEnabled", prefs.getBoolean("textReplyEnabled", true));
+        final String rawOutputMode = input.optString("replyOutputMode", resolveReplyOutputMode());
+        final String replyOutputMode = ("voice_only".equals(rawOutputMode) || "text_only".equals(rawOutputMode) || "text_and_voice".equals(rawOutputMode))
+          ? rawOutputMode
+          : resolveReplyOutputMode();
+        final boolean incomingVoiceRecognition = input.optBoolean("incomingVoiceRecognition", prefs.getBoolean("incomingVoiceRecognition", true));
+        final boolean autoVoiceResponse = input.optBoolean("autoVoiceResponse", prefs.getBoolean("autoVoiceResponse", true));
         final String key = input.optString("key", "").trim();
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking Google key and model access…" : key.isEmpty() ? "Saving settings…" : "Checking the new key before saving…"));
@@ -479,6 +565,11 @@ public class MainActivity extends Activity {
                 if (!key.isEmpty()) KeyVault.writeKey(edit, key);
                 edit.putString("model", model).putString("quality", quality).putString("language", language)
                   .putBoolean("spokenReplies", spokenReplies)
+                  .putBoolean("textReplyEnabled", textReplyEnabled)
+                  .putString("replyOutputMode", replyOutputMode)
+                  .putFloat("voiceSpeed", voiceSpeed)
+                  .putBoolean("incomingVoiceRecognition", incomingVoiceRecognition)
+                  .putBoolean("autoVoiceResponse", autoVoiceResponse)
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
                   .putString("speakingStyle", speakingStyle)
@@ -672,12 +763,20 @@ public class MainActivity extends Activity {
         boolean enabled = input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true));
         boolean autoSend = input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
+        boolean notificationReplyEnabled = input.optBoolean("notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs));
         boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
+        boolean backgroundServiceEnabled = input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
+        boolean autoDetectEnabled = input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
+        boolean duplicateProtectionEnabled = input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
-          .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled);
+          .putBoolean(AutoReplyBrain.KEY_NOTIFICATION_REPLY_ENABLED, notificationReplyEnabled)
+          .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
+          .putBoolean(AutoReplyBrain.KEY_BACKGROUND_SERVICE_ENABLED, backgroundServiceEnabled)
+          .putBoolean(AutoReplyBrain.KEY_AUTO_DETECT_ENABLED, autoDetectEnabled)
+          .putBoolean(AutoReplyBrain.KEY_DUPLICATE_PROTECTION_ENABLED, duplicateProtectionEnabled);
 
         if (input.has("pausedUntil")) {
           edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, input.optLong("pausedUntil", 0L));
@@ -757,6 +856,21 @@ public class MainActivity extends Activity {
           catch (Exception unused) {}
         }
       });
+    }
+    @JavascriptInterface public void openSpeechRecognitionSettings() {
+      runOnUiThread(() -> {
+        try {
+          startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {
+          startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        }
+      });
+    }
+    @JavascriptInterface public void testAiVoice(final String sampleText) {
+      String sample = (sampleText == null || sampleText.trim().isEmpty())
+        ? "Main DARK MASK AI hoon. Voice check ready."
+        : sampleText.trim();
+      speakText(sample);
     }
     @JavascriptInterface public void minimizeToBackground() {
       runOnUiThread(() -> moveTaskToBack(true));
@@ -1036,7 +1150,9 @@ public class MainActivity extends Activity {
         }
         if (generation.get() != token) return;
         emit(json("type", "reply", "id", id, "text", reply));
-        if (prefs.getBoolean("spokenReplies", false) && !prefs.getBoolean("dndManual", false)) {
+        boolean shouldSpeak = (prefs.getBoolean("spokenReplies", false) || "voice_only".equals(resolveReplyOutputMode()))
+          && !prefs.getBoolean("dndManual", false);
+        if (shouldSpeak) {
           runOnUiThread(() -> { if (generation.get() == token) speakText(reply); });
         }
       } catch (Exception e) {
@@ -1139,7 +1255,7 @@ public class MainActivity extends Activity {
       selectClearVoiceForLocale(targetLocale);
       int pitchStep = Math.max(0, Math.min(5, prefs.getInt("voicePitch", 0)));
       tts.setPitch(1.0f + pitchStep * 0.08f);
-      tts.setSpeechRate(0.98f);
+      tts.setSpeechRate(getConfiguredVoiceSpeed());
       requestTtsFocus();
       Bundle params = new Bundle();
       params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);

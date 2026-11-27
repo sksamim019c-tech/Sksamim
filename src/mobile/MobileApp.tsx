@@ -59,6 +59,7 @@ import { parseCharacterCommand } from '../../shared/character/commands';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction, type MobileAction } from './actions';
 import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSettingsPanel';
+import { type AutoReplyPatch, type VipSubTab } from './MobileVipSettings';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -95,6 +96,10 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   autoSend: true,
   includeGroups: false,
   directReplyEnabled: true,
+  notificationReplyEnabled: true,
+  backgroundServiceEnabled: true,
+  autoDetectEnabled: true,
+  duplicateProtectionEnabled: true,
   conversationRuleMode: 'all',
   selectedConversations: [],
   notificationAccessGranted: false,
@@ -293,6 +298,7 @@ export default function MobileApp() {
   const [showMemoryDashboard, setShowMemoryDashboard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<MobileSettingsSection>('general');
+  const [vipSubTab, setVipSubTab] = useState<VipSubTab>('dashboard');
   const [showModelPopover, setShowModelPopover] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
@@ -401,7 +407,8 @@ export default function MobileApp() {
         const lang = detectBrowserTtsLang(clean, nativeStateRef.current.language);
         u.lang = lang;
         u.volume = 1.0;
-        u.rate = 0.98;
+        const speed = nativeStateRef.current.voiceSpeed ?? 1.0;
+        u.rate = Math.max(0.65, Math.min(1.6, speed));
         const pitch = Math.max(0, Math.min(5, nativeStateRef.current.voicePitch ?? 0));
         u.pitch = 1.0 + pitch * 0.08;
         const voices = window.speechSynthesis.getVoices?.() || [];
@@ -414,6 +421,18 @@ export default function MobileApp() {
       }
     },
     [bridge],
+  );
+
+  const handleTestAiVoice = useCallback(
+    (sampleText: string) => {
+      const clean = sampleText.trim() || 'Main DARK MASK AI hoon. Aapki personal AI assistant.';
+      if (bridge?.testAiVoice) {
+        bridge.testAiVoice(clean);
+        return;
+      }
+      speakWithAssistantVoice(clean);
+    },
+    [bridge, speakWithAssistantVoice],
   );
 
   const isDarkMode = (ext.themeMode ?? 'dark') === 'dark';
@@ -445,6 +464,16 @@ export default function MobileApp() {
     setPermissionStatus(loadPermissionStatus(bridge));
     refreshDeviceSnapshot();
   }, [bridge, refreshDeviceSnapshot]);
+
+  const openVipSettings = useCallback(
+    (subTab: VipSubTab = 'dashboard') => {
+      refreshBackgroundStatus();
+      setSettingsSection('vip');
+      setVipSubTab(subTab);
+      setShowSettings(true);
+    },
+    [refreshBackgroundStatus],
+  );
 
   const handleGrantFullPermissions = useCallback(() => {
     updateExt({
@@ -939,11 +968,22 @@ export default function MobileApp() {
         avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'happy' });
         if (bridge) {
           setNativeState(loadNativeState());
-          if (wasVoicePrompt && !nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          const autoVoice = nativeStateRef.current.autoVoiceResponse !== false;
+          const nativeAlreadySpoke =
+            nativeStateRef.current.spokenReplies || nativeStateRef.current.replyOutputMode === 'voice_only';
+          if (wasVoicePrompt && autoVoice && !nativeAlreadySpoke && !nativeStateRef.current.dndManual) {
             bridge.speak(replyText);
           }
-        } else if (wasVoicePrompt) {
-          speakWithAssistantVoice(replyText);
+        } else {
+          const autoVoice = nativeStateRef.current.autoVoiceResponse !== false;
+          const shouldSpeakPreview =
+            ((wasVoicePrompt && autoVoice) ||
+              nativeStateRef.current.spokenReplies ||
+              nativeStateRef.current.replyOutputMode === 'voice_only') &&
+            !nativeStateRef.current.dndManual;
+          if (shouldSpeakPreview) {
+            speakWithAssistantVoice(replyText);
+          }
         }
         return;
       }
@@ -1033,10 +1073,15 @@ export default function MobileApp() {
 
   // Wake word detector (native SpeechRecognizer inside APK; Web Speech API in browser preview)
   useEffect(() => {
+    const recognitionAllowed = nativeState.incomingVoiceRecognition !== false;
     if (bridge?.setWakeWordConfig) {
       wakeDetectorRef.current?.stop();
       const shouldListen =
-        ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive && !ext.uiHidden;
+        recognitionAllowed &&
+        ext.wakeWordEnabled &&
+        liveState === 'disconnected' &&
+        !voiceInputActive &&
+        !ext.uiHidden;
       bridge.setWakeWordConfig(shouldListen, ext.wakePhrase, ext.sensitivity, nativeState.language);
       return () => {
         bridge.setWakeWordConfig?.(false, ext.wakePhrase, ext.sensitivity, nativeState.language);
@@ -1047,7 +1092,7 @@ export default function MobileApp() {
       wakeDetectorRef.current = new MyraaWakeWordDetector();
     }
     const det = wakeDetectorRef.current;
-    if (ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive) {
+    if (recognitionAllowed && ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive) {
       det.start({
         phrase: ext.wakePhrase,
         sensitivity: ext.sensitivity,
@@ -1060,7 +1105,17 @@ export default function MobileApp() {
       det.stop();
     }
     return () => det.stop();
-  }, [bridge, ext.wakeWordEnabled, ext.wakePhrase, ext.sensitivity, ext.uiHidden, liveState, nativeState.language, voiceInputActive]);
+  }, [
+    bridge,
+    ext.wakeWordEnabled,
+    ext.wakePhrase,
+    ext.sensitivity,
+    ext.uiHidden,
+    liveState,
+    nativeState.incomingVoiceRecognition,
+    nativeState.language,
+    voiceInputActive,
+  ]);
 
   // Close header model popover on outside click / Escape
   useEffect(() => {
@@ -1095,11 +1150,27 @@ export default function MobileApp() {
           language: (payload.language as NativeState['language']) || nativeStateRef.current.language,
           spokenReplies:
             typeof payload.spokenReplies === 'boolean' ? payload.spokenReplies : nativeStateRef.current.spokenReplies,
+          textReplyEnabled:
+            typeof payload.textReplyEnabled === 'boolean'
+              ? payload.textReplyEnabled
+              : nativeStateRef.current.textReplyEnabled,
+          replyOutputMode:
+            (payload.replyOutputMode as NativeState['replyOutputMode']) || nativeStateRef.current.replyOutputMode,
           voiceName: typeof payload.voiceName === 'string' ? payload.voiceName : nativeStateRef.current.voiceName,
           speakingStyle:
             (payload.speakingStyle as NativeState['speakingStyle']) || nativeStateRef.current.speakingStyle,
           voicePitch:
             typeof payload.voicePitch === 'number' ? payload.voicePitch : nativeStateRef.current.voicePitch,
+          voiceSpeed:
+            typeof payload.voiceSpeed === 'number' ? payload.voiceSpeed : nativeStateRef.current.voiceSpeed,
+          incomingVoiceRecognition:
+            typeof payload.incomingVoiceRecognition === 'boolean'
+              ? payload.incomingVoiceRecognition
+              : nativeStateRef.current.incomingVoiceRecognition,
+          autoVoiceResponse:
+            typeof payload.autoVoiceResponse === 'boolean'
+              ? payload.autoVoiceResponse
+              : nativeStateRef.current.autoVoiceResponse,
           dndManual: typeof payload.dndManual === 'boolean' ? payload.dndManual : nativeStateRef.current.dndManual,
           fallbackAllowed:
             typeof payload.fallbackAllowed === 'boolean'
@@ -1304,6 +1375,10 @@ export default function MobileApp() {
       }
       setVoiceInputActive(false);
       setNoticeText('');
+      return;
+    }
+    if (nativeStateRef.current.incomingVoiceRecognition === false) {
+      setNoticeText('Incoming voice recognition is OFF. Enable it in VIP Settings → Voice Reply.');
       return;
     }
 
@@ -1661,8 +1736,9 @@ export default function MobileApp() {
           : 'Type a message or start voice.';
 
   const hasAutoReplyChannel = Boolean(
-    autoReplyState.notificationAccessGranted ||
-      (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted),
+    autoReplyState.autoDetectEnabled !== false &&
+      ((autoReplyState.notificationReplyEnabled !== false && autoReplyState.notificationAccessGranted) ||
+        (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)),
   );
   const autoReplyPaused = Boolean(autoReplyState.enabled && autoReplyState.paused);
   const autoReplyReady =
@@ -1670,16 +1746,7 @@ export default function MobileApp() {
   const autoReplyNeedsSetup = autoReplyState.enabled && !autoReplyPaused && Boolean(bridge) && !autoReplyReady;
 
   const handleConfigureAutoReply = useCallback(
-    (patch: {
-      enabled?: boolean;
-      autoSend?: boolean;
-      includeGroups?: boolean;
-      directReplyEnabled?: boolean;
-      pausedUntil?: number;
-      pauseMinutes?: number;
-      ruleMode?: 'all' | 'only_selected' | 'except_selected';
-      selectedConversations?: string[];
-    }) => {
+    (patch: AutoReplyPatch) => {
       const prev = autoReplyStateRef.current;
       let nextPausedUntil = prev.pausedUntil ?? 0;
       let nextPaused = Boolean(prev.paused);
@@ -1713,6 +1780,10 @@ export default function MobileApp() {
           autoSend: next.autoSend,
           includeGroups: next.includeGroups,
           directReplyEnabled: next.directReplyEnabled !== false,
+          notificationReplyEnabled: next.notificationReplyEnabled !== false,
+          backgroundServiceEnabled: next.backgroundServiceEnabled !== false,
+          autoDetectEnabled: next.autoDetectEnabled !== false,
+          duplicateProtectionEnabled: next.duplicateProtectionEnabled !== false,
         };
         if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
@@ -1730,8 +1801,11 @@ export default function MobileApp() {
         } else if (next.enabled) {
           if (!nativeStateRef.current.keyConfigured) {
             setNoticeText('Auto-Reply ON — add a Gemini API key in Settings so replies can generate.');
-          } else if (!next.notificationAccessGranted && !(next.directReplyEnabled !== false && next.directReplyAccessGranted)) {
-            setNoticeText('Auto-Reply ON — grant Notification Access in Settings to reply automatically.');
+          } else if (
+            !(next.notificationReplyEnabled !== false && next.notificationAccessGranted) &&
+            !(next.directReplyEnabled !== false && next.directReplyAccessGranted)
+          ) {
+            setNoticeText('Auto-Reply ON — open VIP Settings → Permissions to enable Notification or Accessibility access.');
           }
         }
       } else {
@@ -1898,9 +1972,13 @@ export default function MobileApp() {
               type="button"
               onClick={() => {
                 if (autoReplyNeedsSetup) {
-                  refreshBackgroundStatus();
-                  setSettingsSection(nativeState.keyConfigured ? 'agent' : 'ai');
-                  setShowSettings(true);
+                  if (nativeState.keyConfigured) {
+                    openVipSettings('permissions');
+                  } else {
+                    refreshBackgroundStatus();
+                    setSettingsSection('ai');
+                    setShowSettings(true);
+                  }
                   return;
                 }
                 if (autoReplyPaused) {
@@ -2122,11 +2200,19 @@ export default function MobileApp() {
                 transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
                 className="flex flex-col items-center justify-center w-full"
               >
-                {activeTextType === 'model' && (
-                  <h2 className="rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/80 dark:bg-slate-950/75 px-3.5 py-2 text-sm sm:text-lg font-normal text-slate-900 dark:text-white leading-snug font-display shadow-lg backdrop-blur-md">
-                    {activeSubtitle}
-                  </h2>
-                )}
+                {activeTextType === 'model' &&
+                  (nativeState.textReplyEnabled === false || nativeState.replyOutputMode === 'voice_only' ? (
+                    <span className="inline-flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-white/85 dark:bg-slate-950/80 px-3.5 py-2 text-xs font-mono text-cyan-700 dark:text-cyan-200 shadow-lg backdrop-blur-md">
+                      <Volume2 size={14} className="shrink-0" />
+                      <span>
+                        {localSpeaking ? 'Speaking AI voice reply…' : 'Voice reply ready (Text display OFF)'}
+                      </span>
+                    </span>
+                  ) : (
+                    <h2 className="rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/80 dark:bg-slate-950/75 px-3.5 py-2 text-sm sm:text-lg font-normal text-slate-900 dark:text-white leading-snug font-display shadow-lg backdrop-blur-md">
+                      {activeSubtitle}
+                    </h2>
+                  ))}
                 {activeTextType === 'user' && (
                   <p className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-800 dark:text-cyan-200 font-mono text-xs sm:text-sm font-medium backdrop-blur">
                     &ldquo;{activeSubtitle}&rdquo;
@@ -2545,13 +2631,11 @@ export default function MobileApp() {
                     type="button"
                     onClick={() => {
                       setShowDeviceDeck(false);
-                      refreshBackgroundStatus();
-                      setSettingsSection('agent');
-                      setShowSettings(true);
+                      openVipSettings('autochat');
                     }}
-                    className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-left font-medium text-amber-800 dark:text-amber-200 cursor-pointer"
                   >
-                    Auto-Reply Logs
+                    VIP Auto-Chat
                   </button>
                 </div>
               </div>
@@ -2870,7 +2954,7 @@ export default function MobileApp() {
           </div>
         )}
 
-        {/* Settings Panel (exact 9-tab drawer) */}
+        {/* Settings Panel (VIP-consolidated drawer) */}
         <MobileSettingsPanel
           isOpen={showSettings}
           onClose={() => setShowSettings(false)}
@@ -2889,6 +2973,7 @@ export default function MobileApp() {
           modelTestResult={modelTestResult}
           availabilityMessage={availabilityMessage}
           initialSection={settingsSection}
+          initialVipSubTab={vipSubTab}
           onOpenStudio={() => {
             setShowSettings(false);
             setShowStudio(true);
@@ -2908,6 +2993,7 @@ export default function MobileApp() {
           onHideInterface={handleHideInterface}
           onRefreshBackgroundStatus={refreshBackgroundStatus}
           onGrantFullPermissions={handleGrantFullPermissions}
+          onTestAiVoice={handleTestAiVoice}
         />
 
         {/* First-run API Key Gate (allows offline bypass too) */}

@@ -22,8 +22,8 @@ import {
   RefreshCw,
   Cloud,
   Trash2,
-  PauseCircle,
   ExternalLink,
+  Crown,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -47,7 +47,6 @@ import {
 import {
   MOBILE_MODELS,
   PERMISSION_METADATA,
-  VOICES,
   getMobileBridge,
   getModelAvailability,
   openExternalUrl,
@@ -57,13 +56,13 @@ import {
   type PermissionStatus,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
+import { MobileVipSettings, type AutoReplyPatch, type VipSubTab } from './MobileVipSettings';
 
 export type MobileSettingsSection =
+  | 'vip'
   | 'general'
   | 'ai'
-  | 'voice'
   | 'agent'
-  | 'permissions'
   | 'privacy'
   | 'presence'
   | 'character'
@@ -88,6 +87,7 @@ interface MobileSettingsPanelProps {
   modelTestResult: { ok: boolean; text: string } | null;
   availabilityMessage: { ok: boolean; text: string } | null;
   initialSection?: MobileSettingsSection;
+  initialVipSubTab?: VipSubTab;
   onOpenStudio: () => void;
   onRestartOnboarding: () => void;
   diagnosticsJson: string;
@@ -95,29 +95,20 @@ interface MobileSettingsPanelProps {
   autoReplyState: WhatsAppAutoReplyState;
   backgroundStatus: BackgroundStatus | null;
   permissionStatus: PermissionStatus | null;
-  onConfigureAutoReply: (patch: {
-    enabled?: boolean;
-    autoSend?: boolean;
-    includeGroups?: boolean;
-    directReplyEnabled?: boolean;
-    pausedUntil?: number;
-    pauseMinutes?: number;
-    ruleMode?: 'all' | 'only_selected' | 'except_selected';
-    selectedConversations?: string[];
-  }) => void;
+  onConfigureAutoReply: (patch: AutoReplyPatch) => void;
   onClearAutoReplyLog: () => void;
   onMinimizeToBackground: () => void;
   onHideInterface: () => void;
   onRefreshBackgroundStatus: () => void;
   onGrantFullPermissions: () => void;
+  onTestAiVoice: (sampleText: string) => void;
 }
 
-const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
+const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power; vip?: boolean }[] = [
+  { id: 'vip', label: 'VIP Settings', icon: Crown, vip: true },
   { id: 'general', label: 'General', icon: Power },
   { id: 'ai', label: 'AI models & keys', icon: Brain },
-  { id: 'voice', label: 'Voice', icon: Mic },
-  { id: 'agent', label: 'PC control & safety', icon: ShieldCheck },
-  { id: 'permissions', label: 'Permissions', icon: KeyRound },
+  { id: 'agent', label: 'Safety & actions', icon: ShieldCheck },
   { id: 'privacy', label: 'Privacy', icon: Lock },
   { id: 'presence', label: 'Presence', icon: Bell },
   { id: 'character', label: 'Character & companion', icon: Sparkles },
@@ -338,6 +329,7 @@ export function MobileSettingsPanel({
   modelTestResult,
   availabilityMessage,
   initialSection = 'general',
+  initialVipSubTab = 'dashboard',
   onOpenStudio,
   onRestartOnboarding,
   diagnosticsJson,
@@ -351,9 +343,11 @@ export function MobileSettingsPanel({
   onHideInterface,
   onRefreshBackgroundStatus,
   onGrantFullPermissions,
+  onTestAiVoice,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
+  const [vipSubTab, setVipSubTab] = useState<VipSubTab>(initialVipSubTab);
   const [role, setRole] = useState<'brain' | 'live' | 'background'>('brain');
   const [keyDraft, setKeyDraft] = useState('');
   const [modelDraft, setModelDraft] = useState(nativeState.model);
@@ -361,9 +355,7 @@ export function MobileSettingsPanel({
   const [qualityDraft, setQualityDraft] = useState<NativeState['quality']>(nativeState.quality);
   const [languageDraft, setLanguageDraft] = useState<NativeState['language']>(nativeState.language);
   const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
-  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [actionHint, setActionHint] = useState<string | null>(null);
-  const [contactsDraft, setContactsDraft] = useState((autoReplyState.selectedConversations || []).join(', '));
   const [channelUrlDraft, setChannelUrlDraft] = useState(ext.whatsappChannelUrl || '');
   const [channelUrlError, setChannelUrlError] = useState<string | null>(null);
 
@@ -375,12 +367,11 @@ export function MobileSettingsPanel({
   const spokenCheckRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) setSection(initialSection);
-  }, [isOpen, initialSection]);
-
-  useEffect(() => {
-    setContactsDraft((autoReplyState.selectedConversations || []).join(', '));
-  }, [autoReplyState.selectedConversations]);
+    if (isOpen) {
+      setSection(initialSection);
+      setVipSubTab(initialVipSubTab);
+    }
+  }, [isOpen, initialSection, initialVipSubTab]);
 
   useEffect(() => {
     setChannelUrlDraft(ext.whatsappChannelUrl || '');
@@ -409,14 +400,6 @@ export function MobileSettingsPanel({
     el.open = isOpen;
   }, [isOpen]);
 
-  useEffect(() => {
-    if (!isOpen || section !== 'voice' || !navigator.mediaDevices?.enumerateDevices) return;
-    void navigator.mediaDevices
-      .enumerateDevices()
-      .then((d) => setMics(d.filter((x) => x.kind === 'audioinput')))
-      .catch(() => undefined);
-  }, [isOpen, section]);
-
   const readCurrentForm = () => {
     const keyVal = (keyInputRef.current?.value ?? keyDraft).trim();
     const modelVal = (modelInputRef.current?.value ?? modelDraft).trim() || nativeState.model;
@@ -431,6 +414,11 @@ export function MobileSettingsPanel({
       quality: qualityVal,
       language: languageVal,
       spokenReplies: spokenVal,
+      textReplyEnabled: nativeState.textReplyEnabled !== false,
+      replyOutputMode: nativeState.replyOutputMode || (spokenVal ? 'text_and_voice' : 'text_only'),
+      voiceSpeed: nativeState.voiceSpeed ?? 1.0,
+      incomingVoiceRecognition: nativeState.incomingVoiceRecognition !== false,
+      autoVoiceResponse: nativeState.autoVoiceResponse !== false,
       voiceName: nativeState.voiceName || 'Aoede',
       speakingStyle: nativeState.speakingStyle || 'anime',
       voicePitch: nativeState.voicePitch ?? 0,
@@ -522,22 +510,39 @@ export function MobileSettingsPanel({
         }`}
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-3 min-w-0">
             <Settings size={18} className={accent} />
-            <div>
+            <div className="min-w-0">
               <h3 className="font-display text-lg font-medium tracking-tight text-slate-900 dark:text-white">Settings</h3>
               <p className="text-[11px] text-slate-500">Changes save automatically</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close settings"
-            className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onRefreshBackgroundStatus();
+                setSection('vip');
+              }}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-mono font-bold tracking-wider uppercase transition cursor-pointer ${
+                section === 'vip'
+                  ? 'border-amber-400 bg-gradient-to-r from-amber-500/25 to-cyan-500/25 text-amber-700 dark:text-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.28)]'
+                  : 'border-amber-400/50 bg-gradient-to-r from-amber-500/15 to-cyan-500/15 text-amber-700 dark:text-amber-300 hover:brightness-110'
+              }`}
+            >
+              <Crown size={13} className="text-amber-500 dark:text-amber-300" />
+              <span>VIP</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         {/* Hidden DOM compatibility hooks when active tab does not render those controls visibly */}
@@ -584,7 +589,7 @@ export function MobileSettingsPanel({
               <option value="high">High</option>
             </select>
           )}
-          {section !== 'voice' && (
+          {!(section === 'vip' && vipSubTab === 'voice') && (
             <>
               <select
                 id="language"
@@ -615,27 +620,90 @@ export function MobileSettingsPanel({
             aria-label="Settings sections"
             className="flex w-[134px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 sm:w-52 sm:p-3"
           >
-            {SECTIONS.map(({ id, label, icon: Icon }) => (
+            {SECTIONS.map(({ id, label, icon: Icon, vip }) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setSection(id)}
+                onClick={() => {
+                  if (id === 'vip') onRefreshBackgroundStatus();
+                  setSection(id);
+                }}
                 aria-current={section === id ? 'page' : undefined}
-                className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
-                  section === id
-                    ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
+                className={`flex min-h-[42px] items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
+                  vip
+                    ? section === 'vip'
+                      ? 'border border-amber-400/60 bg-gradient-to-r from-amber-500/20 to-cyan-500/20 text-amber-800 dark:text-amber-100 font-semibold shadow'
+                      : 'border border-amber-400/35 bg-gradient-to-r from-amber-500/10 to-cyan-500/10 text-amber-700 dark:text-amber-200 font-medium hover:brightness-110'
+                    : section === id
+                      ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
                 }`}
               >
-                <Icon size={13} className={`shrink-0 ${section === id ? accent : ''}`} />
-                <span className="leading-tight">{label}</span>
+                <span className="flex items-center gap-2 min-w-0">
+                  <Icon size={13} className={`shrink-0 ${vip ? 'text-amber-500 dark:text-amber-300' : section === id ? accent : ''}`} />
+                  <span className="leading-tight truncate">{label}</span>
+                </span>
+                {vip && (
+                  <span className="rounded border border-amber-400/50 bg-amber-400/20 px-1 py-0.5 text-[8px] font-mono font-bold uppercase text-amber-700 dark:text-amber-200">
+                    PRO
+                  </span>
+                )}
               </button>
             ))}
           </nav>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5 sm:p-6">
+            {section === 'vip' && (
+              <MobileVipSettings
+                nativeState={nativeState}
+                ext={ext}
+                onExtChange={onExtChange}
+                onPatchNative={patchNative}
+                autoReplyState={autoReplyState}
+                backgroundStatus={backgroundStatus}
+                permissionStatus={permissionStatus}
+                onConfigureAutoReply={onConfigureAutoReply}
+                onClearAutoReplyLog={onClearAutoReplyLog}
+                onMinimizeToBackground={onMinimizeToBackground}
+                onRefreshBackgroundStatus={onRefreshBackgroundStatus}
+                onGrantFullPermissions={onGrantFullPermissions}
+                onTestAiVoice={onTestAiVoice}
+                languageDraft={languageDraft}
+                setLanguageDraft={setLanguageDraft}
+                spokenDraft={spokenDraft}
+                setSpokenDraft={setSpokenDraft}
+                languageSelectRef={languageSelectRef}
+                spokenCheckRef={spokenCheckRef}
+                activeSubTab={vipSubTab}
+                onSubTabChange={setVipSubTab}
+              />
+            )}
+
             {section === 'general' && (
               <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-500/12 via-cyan-500/10 to-slate-900/5 dark:from-amber-500/15 dark:to-cyan-500/15 p-3.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Crown size={18} className="shrink-0 text-amber-500 dark:text-amber-300" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                        VIP Settings &amp; Auto Chat Control
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Manage WhatsApp Auto-Reply, AI Voice System, Live Status Dashboard &amp; Permissions in one place.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRefreshBackgroundStatus();
+                      setSection('vip');
+                    }}
+                    className="min-h-[40px] shrink-0 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-mono font-bold uppercase text-amber-800 dark:text-amber-200 hover:brightness-110 cursor-pointer"
+                  >
+                    Open VIP Settings
+                  </button>
+                </div>
                 <Group title="Startup & appearance">
                   <Row
                     label="Theme mode"
@@ -1020,162 +1088,6 @@ export function MobileSettingsPanel({
               </div>
             )}
 
-            {section === 'voice' && (
-              <div className="space-y-5">
-                <Group title={`${BRAND_NAME} voice`}>
-                  <Row label="Voice" description="Used from the next time you connect.">
-                    <select
-                      aria-label="Voice"
-                      value={nativeState.voiceName || 'Aoede'}
-                      onChange={(e) => patchNative({ voiceName: e.target.value })}
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
-                    >
-                      {VOICES.map(([v, note]) => (
-                        <option key={v} value={v}>
-                          {note ? `${v} — ${note}` : v}
-                        </option>
-                      ))}
-                    </select>
-                  </Row>
-                  <Row
-                    label="Speaking style"
-                    description="Anime: bright, cute and lively delivery. Used from the next time you connect."
-                  >
-                    <Choice
-                      label="Speaking style"
-                      value={(nativeState.speakingStyle || 'anime') as 'natural' | 'anime'}
-                      options={[
-                        ['natural', 'Natural'],
-                        ['anime', 'Anime girl'],
-                      ]}
-                      onChange={(v) => patchNative({ speakingStyle: v })}
-                    />
-                  </Row>
-                  <Row label="Voice pitch" description="Lifts her voice higher and younger-sounding.">
-                    <select
-                      aria-label="Voice pitch"
-                      value={String(nativeState.voicePitch ?? 0)}
-                      onChange={(e) => patchNative({ voicePitch: Number(e.target.value) })}
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
-                    >
-                      {[
-                        [0, 'Normal'],
-                        [1, '+1 (slightly higher)'],
-                        [2, '+2 (cute)'],
-                        [3, '+3 (very cute)'],
-                        [4, '+4'],
-                        [5, '+5 (max)'],
-                      ].map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </Row>
-                  <Row label="Language" description="Default Hindi/Hinglish, Bengali, English, or automatic matching.">
-                    <select
-                      id="language"
-                      ref={languageSelectRef}
-                      aria-label="Language"
-                      value={languageDraft}
-                      onChange={(e) => {
-                        const val = e.target.value as NativeState['language'];
-                        setLanguageDraft(val);
-                        patchNative({ language: val });
-                      }}
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
-                    >
-                      <option value="hi-IN">Hindi / Hinglish (Default)</option>
-                      <option value="bn-IN">Bengali (Romanized / বাংলা)</option>
-                      <option value="en-IN">English (India)</option>
-                      <option value="en-US">English (US)</option>
-                      <option value="auto">Auto-detect (Hindi default)</option>
-                    </select>
-                  </Row>
-                  <Row
-                    label="Read text replies with Android voice"
-                    description="Automatically speak typed text replies using clear Hindi/multilingual TTS."
-                  >
-                    <input
-                      id="spoken"
-                      ref={spokenCheckRef}
-                      type="checkbox"
-                      checked={spokenDraft}
-                      onChange={(e) => {
-                        const v = e.target.checked;
-                        setSpokenDraft(v);
-                        patchNative({ spokenReplies: v });
-                      }}
-                      className="h-4 w-4 accent-cyan-500 cursor-pointer"
-                    />
-                  </Row>
-                  <Row
-                    label="Spoken task updates"
-                    description={`What ${BRAND_NAME} says out loud while running Android actions.`}
-                  >
-                    <Choice
-                      label="Spoken task updates"
-                      value={ext.speakTaskUpdates}
-                      options={[
-                        ['all', 'Everything'],
-                        ['important', 'Important'],
-                        ['none', 'Nothing'],
-                      ]}
-                      onChange={(v) => onExtChange({ speakTaskUpdates: v })}
-                    />
-                  </Row>
-                </Group>
-
-                <Group title="Wake word & microphone">
-                  <ToggleRow
-                    label="Wake word"
-                    description={`Listen for the phrase below while ${BRAND_NAME} is open (Android SpeechRecognizer or browser speech).`}
-                    checked={ext.wakeWordEnabled}
-                    onChange={(v) => onExtChange({ wakeWordEnabled: v })}
-                  />
-                  <Row label="Wake phrase">
-                    <input
-                      type="text"
-                      aria-label="Wake phrase"
-                      value={ext.wakePhrase}
-                      onChange={(e) => onExtChange({ wakePhrase: e.target.value })}
-                      placeholder="hey dark mask"
-                      className="w-36 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
-                    />
-                  </Row>
-                  <Row
-                    label="Microphone"
-                    description={mics.length ? `${mics.length} found` : 'Allow microphone access to list devices'}
-                  >
-                    <select
-                      aria-label="Microphone"
-                      value={ext.micDeviceId}
-                      onChange={(e) => onExtChange({ micDeviceId: e.target.value })}
-                      className="max-w-[11rem] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
-                    >
-                      <option value="">System default</option>
-                      {mics.map((m, i) => (
-                        <option key={m.deviceId || i} value={m.deviceId}>
-                          {m.label || `Microphone ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </Row>
-                  <SliderRow
-                    label="Wake-word sensitivity"
-                    description="Higher reacts faster but may trigger by mistake."
-                    value={ext.sensitivity}
-                    min={0}
-                    max={100}
-                    onChange={(v) => onExtChange({ sensitivity: v })}
-                  />
-                </Group>
-                <Note>
-                  Wake word (&ldquo;Hey Dark Mask&rdquo;) uses native Android speech recognition inside the APK while {BRAND_NAME} is foregrounded. When the Android screen is locked or {BRAND_NAME} is minimized, Live Voice continues via foreground service if started.
-                </Note>
-              </div>
-            )}
-
             {section === 'agent' && (
               <div className="space-y-5">
                 <Group title={`While ${BRAND_NAME} works`}>
@@ -1300,497 +1212,20 @@ export function MobileSettingsPanel({
                     </Row>
                   )}
                 </Group>
-
-                <Group
-                  title="WhatsApp Auto-Reply"
-                  hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
-                >
-                  <div className="px-3.5 py-2.5 sm:px-4 border-b border-slate-200 dark:border-white/5 bg-slate-100/80 dark:bg-black/20 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-slate-700 dark:text-slate-300">
-                      {!autoReplyState.enabled
-                        ? 'Auto-Reply is switched OFF.'
-                        : autoReplyState.paused
-                          ? 'Auto-Reply is paused — incoming WhatsApp messages will not trigger replies until resumed.'
-                          : !nativeState.keyConfigured
-                            ? 'Needs Gemini API key in AI models & keys.'
-                            : !autoReplyState.notificationAccessGranted &&
-                                !(autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
-                              ? 'Grant Notification Access or Accessibility Access below to start replying.'
-                              : autoReplyState.listenerConnected || autoReplyState.accessibilityConnected
-                                ? 'Connected & listening for incoming WhatsApp messages.'
-                                : 'Permissions granted — waiting for Android service bind (toggle Access if paused).'}
-                    </span>
-                    <span
-                      className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
-                        !autoReplyState.enabled
-                          ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                          : autoReplyState.paused
-                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : nativeState.keyConfigured &&
-                                (autoReplyState.notificationAccessGranted ||
-                                  (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                              : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {!autoReplyState.enabled
-                        ? 'Off'
-                        : autoReplyState.paused
-                          ? 'Paused'
-                          : nativeState.keyConfigured &&
-                              (autoReplyState.notificationAccessGranted ||
-                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                            ? 'Ready'
-                            : 'Setup needed'}
-                    </span>
-                  </div>
-                  <ToggleRow
-                    label="Enable WhatsApp Auto-Reply"
-                    description="Never reads incoming messages while turned off."
-                    checked={autoReplyState.enabled}
-                    onChange={(enabled) => onConfigureAutoReply({ enabled })}
-                  />
-                  {autoReplyState.enabled && (
-                    <Row
-                      label="Pause automatic replies"
-                      description={
-                        autoReplyState.paused
-                          ? autoReplyState.pausedUntil && autoReplyState.pausedUntil > 0
-                            ? `Paused until ${new Date(autoReplyState.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
-                            : 'Paused until you resume.'
-                          : 'Temporarily pause incoming WhatsApp auto-replies without losing settings.'
-                      }
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onConfigureAutoReply({ pauseMinutes: 0 })}
-                          className={`rounded-lg border px-2 py-1 text-[10px] font-mono uppercase cursor-pointer ${
-                            !autoReplyState.paused
-                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          Active
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onConfigureAutoReply({ pauseMinutes: 15 })}
-                          className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:border-amber-400/50 cursor-pointer"
-                        >
-                          15m
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onConfigureAutoReply({ pauseMinutes: 60 })}
-                          className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:border-amber-400/50 cursor-pointer"
-                        >
-                          1h
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onConfigureAutoReply({ pauseMinutes: -1 })}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono uppercase cursor-pointer ${
-                            autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0)
-                              ? 'border-amber-500/45 bg-amber-500/20 text-amber-800 dark:text-amber-200'
-                              : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          <PauseCircle size={11} />
-                          Pause
-                        </button>
-                      </div>
-                    </Row>
-                  )}
-                  <Row
-                    label="Notification access (Background replies)"
-                    description={
-                      autoReplyState.notificationAccessGranted
-                        ? autoReplyState.listenerConnected
-                          ? 'Granted & bound — auto-replies when WhatsApp is in the background.'
-                          : 'Granted — rebinding Android Notification Listener...'
-                        : `Required so ${BRAND_NAME} can detect incoming WhatsApp notifications.`
-                    }
+                <Note>
+                  WhatsApp Auto-Reply &amp; Android Permission Center live exclusively inside{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRefreshBackgroundStatus();
+                      setSection('vip');
+                    }}
+                    className="font-semibold text-amber-700 dark:text-amber-300 underline cursor-pointer"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openNotificationAccessSettings) {
-                          setActionHint('Notification Listener permission is configured in Android System Settings inside the APK.');
-                          return;
-                        }
-                        bridge.openNotificationAccessSettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        autoReplyState.notificationAccessGranted
-                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200'
-                          : 'border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
-                      }`}
-                    >
-                      {autoReplyState.notificationAccessGranted ? 'Granted' : 'Grant access'}
-                    </button>
-                  </Row>
-                  <ToggleRow
-                    label="Direct In-Chat Auto-Reply (Open WhatsApp)"
-                    description="Also reply automatically when you have a WhatsApp chat open on screen."
-                    checked={autoReplyState.directReplyEnabled !== false}
-                    onChange={(directReplyEnabled) => onConfigureAutoReply({ directReplyEnabled })}
-                  />
-                  <Row
-                    label="Accessibility access (Open-chat reply)"
-                    description={
-                      autoReplyState.directReplyAccessGranted
-                        ? autoReplyState.accessibilityConnected
-                          ? 'Granted & connected — detects new incoming messages inside open WhatsApp chats.'
-                          : 'Granted — waiting for Accessibility service connection.'
-                        : 'Required to read incoming messages and auto-send inside open WhatsApp chats.'
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openAccessibilitySettings) {
-                          setActionHint('Accessibility Service permission opens in Android Settings → Accessibility inside the APK.');
-                          return;
-                        }
-                        bridge.openAccessibilitySettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        autoReplyState.directReplyAccessGranted
-                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200'
-                          : 'border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
-                      }`}
-                    >
-                      {autoReplyState.directReplyAccessGranted ? 'Granted' : 'Grant access'}
-                    </button>
-                  </Row>
-                  <ToggleRow
-                    label="Auto-send via WhatsApp notification & chat"
-                    description="Sends directly when enabled; otherwise saves draft in notification or chat box."
-                    checked={autoReplyState.autoSend}
-                    onChange={(autoSend) => onConfigureAutoReply({ autoSend })}
-                  />
-                  <ToggleRow
-                    label="Reply in group chats"
-                    description="Leave off to auto-reply only to direct 1-on-1 messages."
-                    checked={autoReplyState.includeGroups}
-                    onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
-                  />
-                  <Row
-                    label="Conversation filter"
-                    description="Choose whether DARK MASK AI replies to all chats, only selected contacts, or ignores muted chats."
-                  >
-                    <Choice
-                      label="Conversation filter"
-                      value={autoReplyState.conversationRuleMode || 'all'}
-                      options={[
-                        ['all', 'All chats'],
-                        ['only_selected', 'Only selected'],
-                        ['except_selected', 'Except'],
-                      ]}
-                      onChange={(ruleMode) => onConfigureAutoReply({ ruleMode })}
-                    />
-                  </Row>
-                  {(autoReplyState.conversationRuleMode === 'only_selected' ||
-                    autoReplyState.conversationRuleMode === 'except_selected') && (
-                    <div className="px-3.5 py-3 sm:px-4 space-y-2">
-                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        {autoReplyState.conversationRuleMode === 'only_selected'
-                          ? 'Only reply to these WhatsApp contact or group names (comma-separated):'
-                          : 'Never auto-reply to these WhatsApp contact or group names (comma-separated):'}
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          aria-label="Conversation filter contacts"
-                          value={contactsDraft}
-                          onChange={(e) => setContactsDraft(e.target.value)}
-                          placeholder="Rahul, Office Group, Maa"
-                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const list = contactsDraft
-                              .split(/[,\n]+/)
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            onConfigureAutoReply({ selectedConversations: list });
-                            setActionHint(
-                              list.length
-                                ? `Saved ${list.length} conversation filter rule(s).`
-                                : 'Conversation filter list cleared.',
-                            );
-                          }}
-                          className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
-                        >
-                          Apply
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
-                        Recent auto-replies ({autoReplyState.logs.length})
-                      </span>
-                      {autoReplyState.logs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={onClearAutoReplyLog}
-                          className="text-[10px] font-mono uppercase text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          Clear log
-                        </button>
-                      )}
-                    </div>
-                    {autoReplyState.logs.length === 0 ? (
-                      <p className="text-[11px] text-slate-500">
-                        No auto-replies yet. Enable Auto-Reply, grant Notification Access, and save a valid Gemini API key.
-                      </p>
-                    ) : (
-                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
-                        {autoReplyState.logs.slice(0, 6).map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-lg border border-white/5 bg-black/30 px-2.5 py-2 text-[11px]"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-medium text-slate-100">{item.sender}</span>
-                              <span
-                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-mono uppercase ${
-                                  item.status === 'sent'
-                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                    : item.status === 'prepared'
-                                      ? 'bg-cyan-500/15 text-cyan-300'
-                                      : 'bg-rose-500/15 text-rose-300'
-                                }`}
-                              >
-                                {item.status}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 truncate text-slate-400">In: {item.incoming}</p>
-                            {item.reply && <p className="mt-0.5 truncate text-cyan-200">Reply: {item.reply}</p>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </Group>
-                {actionHint && <Note>{actionHint}</Note>}
-              </div>
-            )}
-
-            {section === 'permissions' && (
-              <div className="space-y-5">
-                <Group
-                  title="Full Assistant Permissions"
-                  hint={`Give ${BRAND_NAME} full access across apps, contacts, voice, messaging, and background Auto-Reply.`}
-                >
-                  <Row
-                    label="Enable Full Permission Mode"
-                    description="Sets all assistant capabilities to Allow and requests Android Microphone, Contacts & Notification permissions."
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onGrantFullPermissions();
-                        setActionHint(
-                          bridge
-                            ? 'Full assistant permissions enabled. Approve any Android system prompt shown.'
-                            : 'Full assistant permissions enabled in web preview.',
-                        );
-                      }}
-                      className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium cursor-pointer ${
-                        permissionStatus?.allSystemGranted
-                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
-                          : 'border-cyan-400/35 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'
-                      }`}
-                    >
-                      {permissionStatus?.allSystemGranted ? 'Full Permissions Active' : 'Grant Full Permissions'}
-                    </button>
-                  </Row>
-                </Group>
-
-                <Group
-                  title="Android System Permissions"
-                  hint="Tap Grant/Open for any Android permission that is not active yet."
-                >
-                  <Row
-                    label="Microphone (Voice & Commands)"
-                    description={permissionStatus?.microphone ? 'Granted — voice input & Live voice active.' : 'Required for voice input and commands.'}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.requestFullPermissions) {
-                          setActionHint('Android runtime permissions run inside the installed APK.');
-                          return;
-                        }
-                        bridge.requestFullPermissions();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.microphone
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.microphone ? 'Granted' : 'Grant'}
-                    </button>
-                  </Row>
-                  <Row
-                    label="Contacts (WhatsApp Matching)"
-                    description={permissionStatus?.contacts ? 'Granted — resolves saved contact names.' : 'Required to match saved WhatsApp contacts.'}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.requestFullPermissions) {
-                          setActionHint('Contacts permission runs inside the installed APK.');
-                          return;
-                        }
-                        bridge.requestFullPermissions();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.contacts
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.contacts ? 'Granted' : 'Grant'}
-                    </button>
-                  </Row>
-                  <Row
-                    label="WhatsApp Notification Access"
-                    description={
-                      permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted
-                        ? 'Granted — required for automatic WhatsApp replies.'
-                        : 'Enable Notification Listener access so Auto-Reply can read incoming alerts.'
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openNotificationAccessSettings) {
-                          setActionHint('Notification Access opens in Android System Settings inside the APK.');
-                          return;
-                        }
-                        bridge.openNotificationAccessSettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted ? 'Granted' : 'Open'}
-                    </button>
-                  </Row>
-                  <Row
-                    label="Accessibility Access (WhatsApp Direct Reply)"
-                    description={
-                      permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted
-                        ? 'Granted — detects and replies inside open WhatsApp chats.'
-                        : `Enable ${BRAND_NAME} Direct Chat Reply in Android Accessibility settings for open-chat replies.`
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openAccessibilitySettings) {
-                          setActionHint('Accessibility settings open inside the Android APK.');
-                          return;
-                        }
-                        bridge.openAccessibilitySettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted ? 'Granted' : 'Open'}
-                    </button>
-                  </Row>
-                  <Row
-                    label="Floating Overlay (Background Control)"
-                    description={
-                      permissionStatus?.overlay ?? nativeState.floatingControlsAllowed
-                        ? 'Allowed — works over other apps.'
-                        : `Allows ${BRAND_NAME} to run app switching while minimized.`
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openFloatingSettings) {
-                          setActionHint('Overlay settings run inside the Android APK.');
-                          return;
-                        }
-                        bridge.openFloatingSettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.overlay ?? nativeState.floatingControlsAllowed
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.overlay ?? nativeState.floatingControlsAllowed ? 'Allowed' : 'Open'}
-                    </button>
-                  </Row>
-                  <Row
-                    label="Unrestricted Battery (24/7 Auto-Reply)"
-                    description={
-                      permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored
-                        ? 'Unrestricted — stays active in background.'
-                        : 'Allow unrestricted battery so Android does not pause Auto-Reply.'
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openBatteryOptimizationSettings) {
-                          onRefreshBackgroundStatus();
-                          setActionHint('Battery settings open inside the Android APK.');
-                          return;
-                        }
-                        bridge.openBatteryOptimizationSettings();
-                      }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                        permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-                      }`}
-                    >
-                      {permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored ? 'Allowed' : 'Allow'}
-                    </button>
-                  </Row>
-                </Group>
-
-                <Group
-                  title="Assistant Capability Permissions"
-                  hint="Control individual action and sensing permissions."
-                >
-                  {[...ACTION_CAPABILITIES, ...PRIVACY_CAPABILITIES].map((cap) => {
-                    const info = PERMISSION_METADATA[cap];
-                    const decision = ext.permissions[cap] ?? 'ask';
-                    const locked = Boolean(info.locked || LOCKED_CAPABILITIES.has(cap));
-                    return (
-                      <Row
-                        key={cap}
-                        label={info.label}
-                        description={`${info.description}${locked ? ' Always asks first.' : ''}`}
-                      >
-                        <Choice
-                          label={`${info.label} permission`}
-                          value={decision}
-                          options={locked ? DECISION_OPTIONS.filter(([d]) => d !== 'allow') : DECISION_OPTIONS}
-                          onChange={(d) => setPermission(cap, d)}
-                        />
-                      </Row>
-                    );
-                  })}
-                </Group>
+                    VIP Settings
+                  </button>
+                  .
+                </Note>
                 {actionHint && <Note>{actionHint}</Note>}
               </div>
             )}
@@ -2133,65 +1568,9 @@ export function MobileSettingsPanel({
                   </Row>
                 </Group>
                 <Group
-                  title="Background services & Android limits"
-                  hint="Honest Android capability status. Auto-Reply Foreground Service keeps background replies responsive when minimized."
+                  title="Runtime services & telemetry"
+                  hint="Live Android service state. Auto-Reply, AI Voice & System Permissions are managed centrally in VIP Settings."
                 >
-                  <Row
-                    label="WhatsApp Auto-Reply"
-                    description={
-                      !autoReplyState.enabled
-                        ? 'Off'
-                        : autoReplyState.paused
-                          ? 'Paused until resumed'
-                          : !nativeState.keyConfigured
-                            ? 'Enabled, waiting for Gemini API key.'
-                            : autoReplyState.notificationAccessGranted ||
-                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
-                              ? 'Ready via Android Notification & Accessibility listeners.'
-                              : 'Turned on, waiting for Android Notification or Accessibility Access.'
-                    }
-                  >
-                    <span
-                      className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
-                        autoReplyState.enabled && autoReplyState.paused
-                          ? 'border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                          : autoReplyState.enabled &&
-                              nativeState.keyConfigured &&
-                              (autoReplyState.notificationAccessGranted ||
-                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                            : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      {!autoReplyState.enabled
-                        ? 'Off'
-                        : autoReplyState.paused
-                          ? 'Paused'
-                          : nativeState.keyConfigured &&
-                              (autoReplyState.notificationAccessGranted ||
-                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                            ? 'Active'
-                            : 'Setup'}
-                    </span>
-                  </Row>
-                  <Row
-                    label="Auto-Reply foreground service"
-                    description={
-                      backgroundStatus?.foregroundServiceRunning
-                        ? 'Persistent Android service active even when minimized.'
-                        : 'Stopped automatically whenever Auto-Reply is turned OFF.'
-                    }
-                  >
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
-                        backgroundStatus?.foregroundServiceRunning
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-600 dark:text-emerald-300'
-                          : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      {backgroundStatus?.foregroundServiceRunning ? 'Active' : 'Off'}
-                    </span>
-                  </Row>
                   <Row
                     label="Live voice foreground service"
                     description={
@@ -2205,37 +1584,19 @@ export function MobileSettingsPanel({
                     </span>
                   </Row>
                   <Row
-                    label="Battery optimization"
-                    description={
-                      backgroundStatus?.batteryOptimizationIgnored
-                        ? 'Unrestricted — Android will keep background auto-reply responsive.'
-                        : 'Optimized — Android may pause background services when screen is off.'
-                    }
+                    label="VIP Automation Dashboard"
+                    description="Open VIP Settings for Auto Chat, Notification/Accessibility status, AI Voice, and 9 Android Permissions."
                   >
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!bridge?.openBatteryOptimizationSettings) {
-                            onRefreshBackgroundStatus();
-                            setActionHint('Battery optimization exemptions are configured in Android Settings inside the APK.');
-                            return;
-                          }
-                          bridge.openBatteryOptimizationSettings();
-                        }}
-                        className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
-                      >
-                        {backgroundStatus?.batteryOptimizationIgnored ? 'Allowed' : 'Unrestrict'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onRefreshBackgroundStatus}
-                        aria-label="Refresh background status"
-                        className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
-                      >
-                        <RefreshCw size={12} />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRefreshBackgroundStatus();
+                        setSection('vip');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:brightness-110 cursor-pointer"
+                    >
+                      <Crown size={12} /> Open VIP
+                    </button>
                   </Row>
                 </Group>
                 <Group title="Developer">
