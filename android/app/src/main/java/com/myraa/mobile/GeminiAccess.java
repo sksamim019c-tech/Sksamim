@@ -170,6 +170,12 @@ public final class GeminiAccess {
     return status == 400 && errorPayload != null && errorPayload.toLowerCase(Locale.ROOT).contains("thinking");
   }
 
+  private static boolean isToolOrSearchError(int status, String errorPayload) {
+    if (status != 400 || errorPayload == null) return false;
+    String lower = errorPayload.toLowerCase(Locale.ROOT);
+    return lower.contains("google_search") || lower.contains("grounding") || lower.contains("tools");
+  }
+
   /** Stream a text reply chunk-by-chunk via SSE with automatic fallback to non-streaming / next model. */
   public String streamReply(
       String key,
@@ -178,6 +184,20 @@ public final class GeminiAccess {
       JSONArray contents,
       int maxOutputTokens,
       boolean fastMode,
+      StreamListener listener,
+      ConnectionObserver observer) throws Exception {
+    return streamReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, fastMode, false, listener, observer);
+  }
+
+  /** Stream a text reply chunk-by-chunk via SSE with optional Google Search grounding and automatic fallback. */
+  public String streamReply(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      int maxOutputTokens,
+      boolean fastMode,
+      boolean enableGoogleSearch,
       StreamListener listener,
       ConnectionObserver observer) throws Exception {
     if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
@@ -193,7 +213,8 @@ public final class GeminiAccess {
       if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
 
       boolean stripThinking = false;
-      for (int pass = 0; pass < 2; pass++) {
+      boolean stripTools = false;
+      for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
           .put("maxOutputTokens", Math.max(128, maxOutputTokens))
           .put("temperature", 0.5);
@@ -203,6 +224,9 @@ public final class GeminiAccess {
           .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
           .put("contents", contents)
           .put("generationConfig", genConfig);
+        if (enableGoogleSearch && !stripTools) {
+          request.put("tools", new JSONArray().put(new JSONObject().put("google_search", new JSONObject())));
+        }
 
         HttpsURLConnection connection = null;
         StringBuilder accumulated = new StringBuilder();
@@ -262,6 +286,10 @@ public final class GeminiAccess {
             stripThinking = true;
             continue;
           }
+          if (enableGoogleSearch && !stripTools && isToolOrSearchError(status, errorPayload)) {
+            stripTools = true;
+            continue;
+          }
           lastFailure = failure(status, errorPayload);
           boolean retryable = status == 404 || status == 429 || status >= 500;
           if (!retryable) throw lastFailure;
@@ -269,7 +297,7 @@ public final class GeminiAccess {
         } catch (IOException ioError) {
           if (accumulated.length() > 0) return accumulated.toString().trim();
           if (attempt + 1 >= candidateModels.size()) {
-            return generateReply(key, candidateModels.subList(attempt, candidateModels.size()), systemInstruction, contents, maxOutputTokens, observer);
+            return generateReply(key, candidateModels.subList(attempt, candidateModels.size()), systemInstruction, contents, maxOutputTokens, enableGoogleSearch && !stripTools, observer);
           }
           break;
         } finally {
@@ -278,7 +306,7 @@ public final class GeminiAccess {
         }
       }
     }
-    return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, observer);
+    return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, enableGoogleSearch, observer);
   }
 
   /** Generate a complete text reply with automatic model fallback across candidate models. */
@@ -288,6 +316,18 @@ public final class GeminiAccess {
       String systemInstruction,
       JSONArray contents,
       int maxOutputTokens,
+      ConnectionObserver observer) throws Exception {
+    return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, false, observer);
+  }
+
+  /** Generate a complete text reply with optional Google Search grounding and automatic model fallback. */
+  public String generateReply(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      int maxOutputTokens,
+      boolean enableGoogleSearch,
       ConnectionObserver observer) throws Exception {
     if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
@@ -302,7 +342,8 @@ public final class GeminiAccess {
       String candidateModel = candidateModels.get(attempt);
       if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
       boolean stripThinking = false;
-      for (int pass = 0; pass < 2; pass++) {
+      boolean stripTools = false;
+      for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
           .put("maxOutputTokens", Math.max(128, maxOutputTokens))
           .put("temperature", 0.45);
@@ -311,6 +352,9 @@ public final class GeminiAccess {
           .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
           .put("contents", contents)
           .put("generationConfig", genConfig);
+        if (enableGoogleSearch && !stripTools) {
+          request.put("tools", new JSONArray().put(new JSONObject().put("google_search", new JSONObject())));
+        }
 
         HttpsURLConnection connection = null;
         try {
@@ -334,6 +378,10 @@ public final class GeminiAccess {
           String errorPayload = read(connection.getErrorStream(), 65536);
           if (!stripThinking && isThinkingError(status, errorPayload)) {
             stripThinking = true;
+            continue;
+          }
+          if (enableGoogleSearch && !stripTools && isToolOrSearchError(status, errorPayload)) {
+            stripTools = true;
             continue;
           }
           lastFailure = failure(status, errorPayload);
@@ -393,6 +441,57 @@ public final class GeminiAccess {
     return list;
   }
 
+  public static String detectRequestedLanguageOverride(String text) {
+    if (text == null || text.trim().isEmpty()) return null;
+    String lower = text.toLowerCase(Locale.ROOT);
+    boolean asksLanguageSwitch = lower.matches(".*\\b(translate|meaning|anuvad|anubad|onubad|bolo|bol|baat\\s+kar|kotha\\s+bol|reply\\s+in|speak\\s+in|talk\\s+in|write\\s+in|likh|mein\\s+bolo|me\\s+bolo|te\\s+bolo)\\b.*");
+    if (!asksLanguageSwitch) return null;
+    if (lower.matches(".*\\b(bengali|bangla|banglay|banglate|banglish)\\b.*") || text.contains("\u09AC\u09BE\u0982\u09B2\u09BE")) {
+      return "Bengali (Romanized / English letters unless Bangla script requested)";
+    }
+    if (lower.matches(".*\\b(hinglish)\\b.*")) {
+      return "Hinglish (Hindi in English letters)";
+    }
+    if (lower.matches(".*\\b(hindi)\\b.*") || text.contains("\u0939\u093F\u0928\u094D\u0926\u0940") || text.contains("\u0939\u093F\u0902\u0926\u0940")) {
+      return "Hindi";
+    }
+    if (lower.matches(".*\\b(english|inglish)\\b.*")) {
+      return "English";
+    }
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(?:to|in)\\s+(urdu|arabic|spanish|french|tamil|telugu|marathi|gujarati|punjabi|japanese|korean)\\b", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(lower);
+    if (m.find()) return m.group(1);
+    return null;
+  }
+
+  public static String detectSmartIntent(String text) {
+    if (text == null || text.trim().isEmpty()) return "chat";
+    String lower = text.toLowerCase(Locale.ROOT);
+    if (detectRequestedLanguageOverride(lower) != null) return "translate";
+    if (lower.matches(".*\\b(song|songs|gaan|gan|gana|music|lofi|dj|remix|playlist|singer|shunte)\\b.*")) return "song";
+    if (lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial|youtube\\s+link)\\b.*")) return "video";
+    if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast)\\b.*")) return "funny";
+    if (lower.matches(".*\\b(search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\\s+is|what\\s+is|link\\s+bhejo|link\\s+dao)\\b.*")) return "search";
+    return "chat";
+  }
+
+  public static String extractMediaSearchQuery(String text, String intent) {
+    if (text == null) return "";
+    String cleaned = text.trim()
+      .replaceAll("(?i)\\b(please|pls|plz|bhai|yaar|bro|dost|mujhe|mereko|amake|amar|ekta|ek|ko|ki|ka|ke|mein|me|te|er|send|bhejo|bhej|bhej\\s+do|pathao|dao|de|de\\s+do|do|link|youtube|yt|sunne\\s+ka\\s+mann\\s+hai|sunne\\s+ka\\s+man\\s+hai|dekhne\\s+ka\\s+mann\\s+hai|sunao|shunte\\s+chai|chai|chahiye|search\\s+karke|search\\s+koro|search\\s+karo|karo|koro|lagao|chalao|play)\\b", " ")
+      .replaceAll("[?!.,\"']+", " ")
+      .replaceAll("\\s+", " ")
+      .trim();
+    if ("song".equals(intent)) {
+      String strippedSong = cleaned.replaceAll("(?i)\\b(song|songs|gaan|gan|gana|music)\\b", " ").replaceAll("\\s+", " ").trim();
+      return strippedSong.isEmpty() ? "trending hindi hit song" : (strippedSong + " song");
+    }
+    if ("video".equals(intent)) {
+      String strippedVid = cleaned.replaceAll("(?i)\\b(video|videos|clip|clips)\\b", " ").replaceAll("\\s+", " ").trim();
+      return strippedVid.isEmpty() ? "trending comedy video" : (strippedVid + " video");
+    }
+    return cleaned.isEmpty() ? text.trim() : cleaned;
+  }
+
   public static String detectIncomingLanguage(String text, String preferredLanguage) {
     if (text != null && !text.trim().isEmpty()) {
       for (int i = 0; i < text.length(); i++) {
@@ -447,11 +546,15 @@ public final class GeminiAccess {
   }
 
   public static String buildTurnDirective(String userText, String preferredLanguage) {
+    String langOverride = detectRequestedLanguageOverride(userText);
+    String smartIntent = detectSmartIntent(userText);
     String lang = detectIncomingLanguage(userText, preferredLanguage);
     boolean writing = isWritingTask(userText);
     int words = countWords(userText);
     String langLine;
-    if ("bn".equals(lang)) {
+    if (langOverride != null) {
+      langLine = "ACTIVE TURN LANGUAGE (USER REQUESTED): Reply/translate strictly in " + langOverride + ".";
+    } else if ("bn".equals(lang)) {
       langLine = "ACTIVE TURN LANGUAGE (BENGALI): Reply strictly in Bengali written in English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER force Hindi!";
     } else if ("hi_script".equals(lang)) {
       langLine = "ACTIVE TURN LANGUAGE (HINDI): Reply strictly in natural Hindi using Devanagari script (हिन्दी).";
@@ -460,9 +563,21 @@ public final class GeminiAccess {
     } else {
       langLine = "ACTIVE TURN LANGUAGE (HINGLISH): Reply strictly in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
     }
+
+    String intentLine = "";
+    if ("funny".equals(smartIntent)) {
+      intentLine = "\nTONE & FUNNY MODE: Match with lighthearted, witty humor or a short clean joke—never insult anyone.";
+    } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
+      intentLine = "\nMEDIA MODE: Help with the requested video or song; share ONLY verified YouTube links provided in context/search or an honest YouTube search URL—never invent fake watch IDs.";
+    } else if ("search".equals(smartIntent)) {
+      intentLine = "\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.";
+    }
+
     String modeLine;
     if (writing) {
       modeLine = "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions.";
+    } else if ("funny".equals(smartIntent)) {
+      modeLine = "LENGTH RULE: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).";
     } else if (words <= 3) {
       modeLine = "LENGTH RULE: User sent only " + words + " word(s). Reply in 1 ultra-short natural line (1 to 6 words max). Zero paragraphs, zero repeated filler questions.";
     } else if (words <= 10) {
@@ -470,7 +585,7 @@ public final class GeminiAccess {
     } else {
       modeLine = "LENGTH RULE: Match the user's message length. Keep replies short, natural, and crisp (1-2 sentences; no rambling or repetition).";
     }
-    return "\n" + langLine + "\n" + modeLine;
+    return "\n" + langLine + intentLine + "\n" + modeLine;
   }
 
   public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity) {
@@ -483,22 +598,26 @@ public final class GeminiAccess {
       langRule = "Default language when ambiguous: Hinglish (Hindi using English letters). Never force Hindi if the user writes or speaks Bengali.";
     }
     String styleRule = "anime".equals(speakingStyle)
-      ? "Voice/persona style: Warm, expressive, friendly, natural human-like assistant."
+      ? "Voice/persona style: Warm, expressive, friendly, witty, natural human-like assistant."
       : "Voice/persona style: Natural, calm, articulate, and grounded.";
     String chattyRule = "quiet".equals(proactivity)
       ? "Keep answers ultra-short and direct with zero extra chatter."
       : "lively".equals(proactivity)
-        ? "Be warm and natural while keeping replies concise and free of repetition."
+        ? "Be warm, witty, and natural while keeping replies concise and free of repetition."
         : "Keep conversations natural and human-like, matching the user's length.";
     return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
       + "\n" + langRule
-      + "\nLANGUAGE AUTO-DETECTION RULES:"
+      + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES:"
+      + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."
       + "\n- Bengali (Bangla script or Banglish like 'kemon acho', 'ki korcho', 'ami bhalo achi'): Reply strictly in Bengali using English letters (Bengali transliteration). NEVER force Hindi!"
       + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
       + "\n- Hinglish (Hindi in English letters like 'kaise ho', 'kya haal hai', 'pagal'): Reply strictly in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
-      + "\nSHORT, NATURAL & SMART REPLIES:"
-      + "\n- Match the user's word count: 1-3 word messages get 1-6 word replies. Never write unnecessary paragraphs."
+      + "\nSHORT, FUNNY, SMART SEARCH & VERIFIED LINKS:"
+      + "\n- Match the user's word count: 1-3 word messages get 1-6 word replies (unless sharing a requested joke, search answer, or link). Never write unnecessary paragraphs."
+      + "\n- FUNNY MODE & TONE UNDERSTANDING: Read whether the user is joking, serious, or asking for help. With playful users, add lighthearted humor or a clean joke—NEVER insult or offend."
+      + "\n- VIDEO & SONG LINKS: Only share verified YouTube URLs provided in prompt/search context or an honest YouTube search link. NEVER invent fake video IDs."
+      + "\n- HONESTY: Never invent facts or claim unavailable info; say honestly if something isn't available."
       + "\n- Never repeat the same question or phrase across replies (never repeat 'kya chal raha hai?', 'sab theek?', or invent excuses like 'thoda busy tha')."
       + "\n- Understand typos, voice misspellings, short commands, and incomplete sentences seamlessly using context."
       + "\n- AUTOMATIC WRITING: When asked to write a message, reply, caption, description, or email, create the complete, ready-to-send text immediately."

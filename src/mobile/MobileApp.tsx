@@ -70,7 +70,9 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   enabled: false,
   autoSend: true,
   includeGroups: false,
+  directReplyEnabled: true,
   notificationAccessGranted: false,
+  directReplyAccessGranted: false,
   batteryOptimizationIgnored: false,
   logs: [],
 };
@@ -102,10 +104,12 @@ function loadBackgroundStatus(bridge?: MobileBridge): BackgroundStatus | null {
   }
   return {
     notificationAccessGranted: false,
+    accessibilityAccessGranted: false,
     batteryOptimizationIgnored: false,
     floatingControlsAllowed: false,
     liveServiceRunning: false,
     autoReplyActive: false,
+    directReplyActive: false,
     speechRecognizerAvailable:
       typeof window !== 'undefined' &&
       Boolean((window as unknown as Record<string, unknown>).SpeechRecognition || (window as unknown as Record<string, unknown>).webkitSpeechRecognition),
@@ -1572,7 +1576,7 @@ export default function MobileApp() {
           : 'Type a message or start voice.';
 
   const handleConfigureAutoReply = useCallback(
-    (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean }) => {
+    (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean; directReplyEnabled?: boolean }) => {
       setAutoReplyState((prev) => {
         const next: WhatsAppAutoReplyState = {
           ...prev,
@@ -1584,6 +1588,7 @@ export default function MobileApp() {
               enabled: next.enabled,
               autoSend: next.autoSend,
               includeGroups: next.includeGroups,
+              directReplyEnabled: next.directReplyEnabled !== false,
             }),
           );
         } else {

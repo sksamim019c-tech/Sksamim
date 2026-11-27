@@ -80,7 +80,7 @@ interface MobileSettingsPanelProps {
   autoReplyState: WhatsAppAutoReplyState;
   backgroundStatus: BackgroundStatus | null;
   permissionStatus: PermissionStatus | null;
-  onConfigureAutoReply: (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean }) => void;
+  onConfigureAutoReply: (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean; directReplyEnabled?: boolean }) => void;
   onClearAutoReplyLog: () => void;
   onMinimizeToBackground: () => void;
   onHideInterface: () => void;
@@ -1250,20 +1250,20 @@ export function MobileSettingsPanel({
 
                 <Group
                   title="WhatsApp Auto-Reply"
-                  hint="Detects incoming WhatsApp notifications (only when enabled + authorized) and replies intelligently via WhatsApp's notification action."
+                  hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
                 >
                   <ToggleRow
                     label="Enable WhatsApp Auto-Reply"
-                    description="Never reads incoming notifications while turned off."
+                    description="Never reads incoming messages while turned off."
                     checked={autoReplyState.enabled}
                     onChange={(enabled) => onConfigureAutoReply({ enabled })}
                   />
                   <Row
-                    label="Notification access"
+                    label="Notification access (Background replies)"
                     description={
                       autoReplyState.notificationAccessGranted
-                        ? 'Granted — Android sends new WhatsApp alerts to MYRAA when auto-reply is ON.'
-                        : 'Required so MYRAA can detect incoming WhatsApp messages.'
+                        ? 'Granted — auto-replies when WhatsApp is in the background.'
+                        : 'Required so MYRAA can detect incoming WhatsApp notifications.'
                     }
                   >
                     <button
@@ -1285,8 +1285,40 @@ export function MobileSettingsPanel({
                     </button>
                   </Row>
                   <ToggleRow
-                    label="Auto-send via WhatsApp notification"
-                    description="Sends directly when WhatsApp provides a quick-reply action; otherwise saves draft notification."
+                    label="Direct In-Chat Auto-Reply (Open WhatsApp)"
+                    description="Also reply automatically when you have a WhatsApp chat open on screen."
+                    checked={autoReplyState.directReplyEnabled !== false}
+                    onChange={(directReplyEnabled) => onConfigureAutoReply({ directReplyEnabled })}
+                  />
+                  <Row
+                    label="Accessibility access (Open-chat reply)"
+                    description={
+                      autoReplyState.directReplyAccessGranted
+                        ? 'Granted — detects new incoming messages inside open WhatsApp chats.'
+                        : 'Required to read incoming messages and auto-send inside open WhatsApp chats.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openAccessibilitySettings) {
+                          setActionHint('Accessibility Service permission opens in Android Settings → Accessibility inside the APK.');
+                          return;
+                        }
+                        bridge.openAccessibilitySettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        autoReplyState.directReplyAccessGranted
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                      }`}
+                    >
+                      {autoReplyState.directReplyAccessGranted ? 'Granted' : 'Grant access'}
+                    </button>
+                  </Row>
+                  <ToggleRow
+                    label="Auto-send via WhatsApp notification & chat"
+                    description="Sends directly when enabled; otherwise saves draft in notification or chat box."
                     checked={autoReplyState.autoSend}
                     onChange={(autoSend) => onConfigureAutoReply({ autoSend })}
                   />
@@ -1451,6 +1483,32 @@ export function MobileSettingsPanel({
                       }`}
                     >
                       {permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted ? 'Granted' : 'Open'}
+                    </button>
+                  </Row>
+                  <Row
+                    label="Accessibility Access (WhatsApp Direct Reply)"
+                    description={
+                      permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted
+                        ? 'Granted — detects and replies inside open WhatsApp chats.'
+                        : 'Enable DARK MYRAA Direct Chat Reply in Android Accessibility settings for open-chat replies.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openAccessibilitySettings) {
+                          setActionHint('Accessibility settings open inside the Android APK.');
+                          return;
+                        }
+                        bridge.openAccessibilitySettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                        permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted
+                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+                      }`}
+                    >
+                      {permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted ? 'Granted' : 'Open'}
                     </button>
                   </Row>
                   <Row

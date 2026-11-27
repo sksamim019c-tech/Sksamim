@@ -20,17 +20,21 @@ export interface WhatsAppAutoReplyState {
   enabled: boolean;
   autoSend: boolean;
   includeGroups: boolean;
+  directReplyEnabled?: boolean;
   notificationAccessGranted: boolean;
+  directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored: boolean;
   logs: WhatsAppAutoReplyLogItem[];
 }
 
 export interface BackgroundStatus {
   notificationAccessGranted: boolean;
+  accessibilityAccessGranted?: boolean;
   batteryOptimizationIgnored: boolean;
   floatingControlsAllowed: boolean;
   liveServiceRunning: boolean;
   autoReplyActive: boolean;
+  directReplyActive?: boolean;
   speechRecognizerAvailable: boolean;
   micPermissionGranted: boolean;
 }
@@ -40,6 +44,7 @@ export interface PermissionStatus {
   contacts: boolean;
   notifications: boolean;
   notificationAccess: boolean;
+  accessibilityAccess?: boolean;
   overlay: boolean;
   batteryUnrestricted: boolean;
   runtimeAllGranted: boolean;
@@ -68,7 +73,9 @@ export interface NativeState {
   whatsappAutoReplyEnabled?: boolean;
   whatsappAutoSend?: boolean;
   whatsappAutoReplyGroups?: boolean;
+  whatsappDirectReplyEnabled?: boolean;
   notificationAccessGranted?: boolean;
+  directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
   speechRecognizerAvailable?: boolean;
   history: HistoryTurn[];
@@ -104,6 +111,7 @@ export interface MobileBridge {
   getWhatsAppAutoReplyState?(): string;
   clearWhatsAppAutoReplyLog?(): void;
   openNotificationAccessSettings?(): void;
+  openAccessibilitySettings?(): void;
   openBatteryOptimizationSettings?(): void;
   minimizeToBackground?(): void;
   getBackgroundStatus?(): string;

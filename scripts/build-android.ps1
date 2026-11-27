@@ -47,6 +47,10 @@ if ($LASTEXITCODE -ne 0) { throw 'DEX compilation failed.' }
 $unsigned = Join-Path $buildRoot 'unsigned.apk'
 $resRoot = Join-Path $buildRoot 'res'
 New-Item -ItemType Directory -Path (Join-Path $resRoot 'drawable') -Force | Out-Null
+$srcRes = Join-Path $projectRoot 'android\app\src\main\res'
+if (Test-Path -LiteralPath $srcRes) {
+  Copy-Item -Path (Join-Path $srcRes '*') -Destination $resRoot -Recurse -Force
+}
 Copy-Item -LiteralPath 'build\icon.png' -Destination (Join-Path $resRoot 'drawable\myraa_icon.png')
 $compiledResources = Join-Path $buildRoot 'resources.zip'
 & (Join-Path $toolsRoot 'aapt2.exe') compile --dir $resRoot -o $compiledResources

@@ -4,6 +4,8 @@ import { parseMobileAction } from '../src/mobile/actions';
 import {
   buildConversationDirective,
   detectConversationLanguage,
+  detectRequestedLanguageOverride,
+  detectSmartIntent,
   isWritingRequest,
   MYRAA_PERSONALITY,
 } from '../shared/conversation';
@@ -70,4 +72,28 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(isWritingRequest('kemon acho'), false);
   assert.match(MYRAA_PERSONALITY, /Main Sefa AI hoon\. Aapki personal AI assistant\./);
 });
+
+test('detects smart intents (video, song, funny, search, translate) and language override requests',()=>{
+  assert.equal(detectSmartIntent('mujhe ek funny video bhejo'), 'video');
+  assert.equal(detectSmartIntent('song sunne ka mann hai arijit singh'), 'song');
+  assert.equal(detectSmartIntent('ekta bhalo bangla gaan dao'), 'song');
+  assert.equal(detectSmartIntent('koi funny joke sunao yaar'), 'funny');
+  assert.equal(detectSmartIntent('aaj ka weather mausam kya hai search karke batao'), 'search');
+  assert.equal(detectSmartIntent('English mein bolo'), 'translate');
+  assert.equal(detectRequestedLanguageOverride('English mein bolo'), 'English');
+  assert.match(detectRequestedLanguageOverride('Banglay kotha bolo') || '', /Bengali/i);
+  assert.equal(detectRequestedLanguageOverride('translate to Hindi: how are you'), 'Hindi');
+
+  const mediaDir = buildConversationDirective('mujhe ek video bhejo', 'hi-IN');
+  assert.match(mediaDir, /MEDIA MODE/i);
+  assert.match(mediaDir, /verified YouTube links/i);
+
+  const funnyDir = buildConversationDirective('koi mast joke sunao', 'hi-IN');
+  assert.match(funnyDir, /FUNNY MODE/i);
+  assert.match(funnyDir, /never insult anyone/i);
+
+  const overrideDir = buildConversationDirective('Banglay kotha bolo', 'hi-IN');
+  assert.match(overrideDir, /USER REQUESTED.*Bengali/i);
+});
+
 

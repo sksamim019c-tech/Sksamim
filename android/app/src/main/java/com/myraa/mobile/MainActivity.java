@@ -285,13 +285,17 @@ public class MainActivity extends Activity {
 
   private JSONObject backgroundStatusJson() {
     boolean notifGranted = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
+    boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", false);
+    boolean directReplyEnabled = prefs.getBoolean("whatsappDirectReplyEnabled", true);
     return json(
       "notificationAccessGranted", notifGranted,
+      "accessibilityAccessGranted", directGranted,
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this),
       "liveServiceRunning", LiveVoiceService.running,
-      "autoReplyActive", notifGranted && autoReplyEnabled,
+      "autoReplyActive", (notifGranted || (directGranted && directReplyEnabled)) && autoReplyEnabled,
+      "directReplyActive", directGranted && autoReplyEnabled && directReplyEnabled,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
       "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     );
@@ -302,6 +306,7 @@ public class MainActivity extends Activity {
     boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
     boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
+    boolean accessibilityAccess = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean overlay = Settings.canDrawOverlays(this);
     boolean batteryUnrestricted = isIgnoringBatteryOptimizations();
     return json(
@@ -309,15 +314,17 @@ public class MainActivity extends Activity {
       "contacts", contacts,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
+      "accessibilityAccess", accessibilityAccess,
       "overlay", overlay,
       "batteryUnrestricted", batteryUnrestricted,
       "runtimeAllGranted", mic && contacts && notifications,
-      "allSystemGranted", mic && contacts && notifications && notificationAccess && overlay && batteryUnrestricted
+      "allSystemGranted", mic && contacts && notifications && notificationAccess && accessibilityAccess && overlay && batteryUnrestricted
     );
   }
 
   private JSONObject state() {
     boolean notifGranted = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
+    boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     JSONObject value = json(
       "model", prefs.getString("model", "gemini-3.5-flash"),
       "quality", prefs.getString("quality", "low"),
@@ -340,7 +347,9 @@ public class MainActivity extends Activity {
       "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", false),
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
       "whatsappAutoReplyGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
+      "whatsappDirectReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
       "notificationAccessGranted", notifGranted,
+      "directReplyAccessGranted", directGranted,
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this)
     );
@@ -354,7 +363,9 @@ public class MainActivity extends Activity {
       "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", false),
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
       "includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
+      "directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
+      "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations()
     );
     try { obj.put("logs", new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]"))); }
@@ -601,10 +612,12 @@ public class MainActivity extends Activity {
         boolean enabled = input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", false));
         boolean autoSend = input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
+        boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
         prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
+          .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
           .apply();
         if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
           runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 80));
@@ -623,6 +636,15 @@ public class MainActivity extends Activity {
       runOnUiThread(() -> {
         try {
           startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {
+          startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        }
+      });
+    }
+    @JavascriptInterface public void openAccessibilitySettings() {
+      runOnUiThread(() -> {
+        try {
+          startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (Exception ignored) {
           startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
         }
@@ -844,9 +866,24 @@ public class MainActivity extends Activity {
         String preferredLang = prefs.getString("language", "hi-IN");
         String speakingStyle = prefs.getString("speakingStyle", "anime");
         String proactivity = prefs.getString("proactivity", "balanced");
+        String smartIntent = GeminiAccess.detectSmartIntent(text);
+        String smartContextNote = "";
+        boolean useGoogleSearch = "search".equals(smartIntent);
+        if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
+          String ytQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
+          String ytUrl = AutoReplyBrain.searchYouTubeLink(ytQuery);
+          smartContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + ytQuery + "\": " + ytUrl
+            + "\nShare this exact verified link naturally in your reply. Never invent another video ID.";
+        } else if (useGoogleSearch) {
+          String snippet = AutoReplyBrain.searchWebSnippet(GeminiAccess.extractMediaSearchQuery(text, smartIntent));
+          if (!snippet.isEmpty()) {
+            smartContextNote = "\nWEB SEARCH REFERENCE: " + snippet;
+          }
+        }
         String systemInstruction = personality
           + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity)
           + GeminiAccess.buildTurnDirective(text, preferredLang)
+          + smartContextNote
           + buildMemoryContextSnippet()
           + "\nYou are on Android. You can open installed apps, search YouTube/web, and prepare WhatsApp drafts through mobile actions when requested. Do not claim an action occurred unless it ran.";
 
@@ -856,8 +893,8 @@ public class MainActivity extends Activity {
           throw new Exception("Invalid saved model identifier.");
         }
         final boolean writingTask = GeminiAccess.isWritingTask(text);
-        final int maxTokens = writingTask ? 2048 : 640;
-        final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !writingTask);
+        final int maxTokens = writingTask ? 2048 : (useGoogleSearch ? 768 : 640);
+        final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !writingTask && !useGoogleSearch);
         final String reply = provider.streamReply(
           key,
           candidatesToTry,
@@ -865,6 +902,7 @@ public class MainActivity extends Activity {
           contents,
           maxTokens,
           !writingTask,
+          useGoogleSearch,
           partial -> {
             if (generation.get() == token && partial != null && !partial.isEmpty()) {
               emit(json("type", "reply-chunk", "id", id, "text", partial));

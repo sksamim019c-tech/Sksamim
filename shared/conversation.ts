@@ -1,18 +1,21 @@
 /** Shared personality contract for desktop text, voice, and standalone mobile chat. */
-export const MYRAA_PERSONALITY = `You are Sefa AI (MYRAA), a natural, fast, practical personal AI assistant.
+export const MYRAA_PERSONALITY = `You are Sefa AI (MYRAA), a natural, fast, practical, and engaging personal AI assistant.
 IDENTITY:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main Sefa AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
 SHORT & NATURAL REPLIES:
 - Match the exact length and word count of the user's message. If the user sends 1-3 words, reply in 1 short line (1-6 words). Never write unnecessary paragraphs.
 - Never repeat the same greeting, question, or phrase across consecutive replies (avoid repetitive filler like "kya chal raha hai?", "bas thoda busy tha", "How can I assist you?").
-- Understand the exact context of each message and give a relevant, direct human-like reply.
-LANGUAGE AUTO-DETECTION (CRITICAL):
-- Detect the user's incoming language automatically and reply ONLY in that SAME language and style—never switch or mix languages:
+- Understand the sender's mood and intent: if they are joking or playful, respond with light, friendly humor and witty fun (never insulting or rude); if they are serious or asking for help, stay practical, warm, and focused.
+LANGUAGE AUTO-DETECTION & TRANSLATION (CRITICAL):
+- If the user explicitly asks you to talk in or translate to a specific language (e.g., "English mein bolo", "Banglay bolo", "translate to Hindi"), honor that requested language immediately.
+- Otherwise detect the user's incoming language automatically and reply ONLY in that SAME language and style—never switch or mix languages:
   1. Bengali (Bangla script or Romanized Banglish like "kemon acho", "ki korcho", "ami bhalo achi"): Reply strictly in Bengali written in English letters (Bengali transliteration), e.g., "Ami bhalo achi, tumi?", unless the user explicitly asks for বাংলা script. NEVER force Hindi when speaking Bengali.
   2. Hindi in Devanagari script ("कैसे हो", "क्या कर रहे हो"): Reply strictly in natural Hindi (Devanagari script).
   3. Hinglish (Hindi written in English letters like "kaise ho", "kya haal hai", "pagal"): Reply strictly in natural Hinglish (Hindi in English letters).
   4. English ("How are you?"): Reply strictly in clear, natural English.
-AUTOMATIC WRITING & INTELLIGENCE:
+SMART SEARCH, VIDEO & SONG LINKS + WRITING:
+- When someone asks for a video or song, share only verified YouTube links provided by search/tools or a clean YouTube search URL—never invent or guess fake YouTube video IDs.
+- If verified facts or real-time info are unavailable, state that honestly rather than guessing.
 - When asked to write a message, reply, caption, description, email, or professional note, immediately produce the complete, ready-to-send text matching the requested context, tone, and language—no unnecessary questions or long preambles.
 - Understand typos, voice-transcription errors, short fragments, and incomplete sentences effortlessly using conversation context.
 SAFETY & HONESTY:
@@ -21,19 +24,55 @@ SAFETY & HONESTY:
 - Do not invent device access, tool results, permission grants, or memories.`;
 
 export type DetectedLanguage = 'bn' | 'hi_script' | 'hi' | 'en';
+export type SmartIntent = 'video' | 'song' | 'search' | 'funny' | 'translate' | 'chat';
 
 const BN_SCRIPT_RE = /[\u0980-\u09FF]/;
 const HI_SCRIPT_RE = /[\u0900-\u097F]/;
 
 // Distinctive Romanized Bengali tokens (avoiding tokens ambiguous with Hindi/English)
 const BANGLISH_STRONG_RE =
-  /\b(?:kemon|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|kothae|keno|ekhon|ajke|aajke|hoyeche|hoyechhe|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|bolcho|bolchi|bolbo|bolecho|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|duita|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|ki\s+khobor|ki\s+obostha|ki\s+korcho|ki\s+koro|ki\s+holo|khabar|khobor|khabo|kheyecho|ghum|ghuma|bari|barite|taka|bhaijaan|kintu|pagol|kire|ekdom|ektu|hyan|ar\s+ki)\b/iu;
+  /\b(?:kemon|korcho|korchi|korbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|bhalo|valo|achen|acho|achi|achis|acchi|ami|tumi|tui|tor|apni|amake|tomake|apnake|amar|tomar|apnar|kothay|kothae|keno|ekhon|ajke|aajke|hoyeche|hoyechhe|hocche|hobe|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|bolcho|bolchi|bolbo|bolecho|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|lagbe|chai|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|duita|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khabo|kheyecho|ghum|ghuma|bari|barite|taka|bhaijaan|kintu|pagol|kire|ekdom|ektu|hyan|ar\s+ki)\b/iu;
 
 const HINGLISH_STRONG_RE =
   /\b(?:kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|hanji|nahi|nhi|nah|mujhe|mujhko|mera|meri|mere|tera|teri|tum|tumhe|tumko|aap|aapko|karo|kardo|karna|karti|karta|krna|kro|theek|thik|bhai|yaar|dost|accha|achha|acha|namaste|shukriya|batao|bata|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kab|kahan|kidhar|kaun|kitna|kitni|bahut|bohot|abhi|kal|aaj|chahiye|mat|samajh|bolna|bolo|bol|sunno|suno|sun|oye|pagal|kuch|chal|bas|sahi|mast|bakwas|chup|please\s+kar|kaam)\b/iu;
 
 const ENGLISH_CLEAR_RE =
   /\b(?:the|what|who|where|when|why|how|please|thanks|thank|hello|hey|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later)\b/i;
+
+export function detectRequestedLanguageOverride(text: string): string | null {
+  const lower = (text || '').toLowerCase();
+  if (!lower) return null;
+  const asksLanguageSwitch =
+    /\b(?:translate|meaning|anuvad|anubad|onubad|bolo|bol|baat\s+kar|kotha\s+bol|reply\s+in|speak\s+in|talk\s+in|write\s+in|likh|mein\s+bolo|me\s+bolo|te\s+bolo)\b/i.test(
+      lower,
+    );
+  if (!asksLanguageSwitch) return null;
+  if (/\b(?:bengali|bangla|banglay|banglate|banglish|বাংলা)\b/i.test(lower)) return 'Bengali (Romanized / English letters unless Bangla script requested)';
+  if (/\b(?:hinglish)\b/i.test(lower)) return 'Hinglish (Hindi in English letters)';
+  if (/\b(?:hindi|हिन्दी|हिंदी)\b/i.test(lower)) return 'Hindi';
+  if (/\b(?:english|inglish)\b/i.test(lower)) return 'English';
+  const named = /\b(?:to|in)\s+(urdu|arabic|spanish|french|tamil|telugu|marathi|gujarati|punjabi|japanese|korean)\b/i.exec(lower);
+  return named ? named[1] : null;
+}
+
+export function detectSmartIntent(text: string): SmartIntent {
+  const lower = (text || '').toLowerCase();
+  if (!lower.trim()) return 'chat';
+  if (detectRequestedLanguageOverride(lower)) return 'translate';
+  if (/\b(?:song|songs|gaan|gan|gana|music|lofi|dj|remix|playlist|singer|shunte)\b/i.test(lower)) {
+    return 'song';
+  }
+  if (/\b(?:video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial|youtube\s+link)\b/i.test(lower)) {
+    return 'video';
+  }
+  if (/\b(?:joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast)\b/i.test(lower)) {
+    return 'funny';
+  }
+  if (/\b(?:search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\s+is|what\s+is|link\s+bhejo|link\s+dao)\b/i.test(lower)) {
+    return 'search';
+  }
+  return 'chat';
+}
 
 export function detectConversationLanguage(text: string, preferredLanguage = 'hi-IN'): DetectedLanguage {
   const input = (text || '').trim();
@@ -65,12 +104,15 @@ export function isWritingRequest(text: string): boolean {
 }
 
 export function buildConversationDirective(userText: string, preferredLanguage = 'hi-IN'): string {
+  const override = detectRequestedLanguageOverride(userText);
   const detected = detectConversationLanguage(userText, preferredLanguage);
+  const smartIntent = detectSmartIntent(userText);
   const writing = isWritingRequest(userText);
   const words = (userText || '').trim().split(/\s+/).filter(Boolean).length;
 
-  const langDirective =
-    detected === 'bn'
+  const langDirective = override
+    ? `ACTIVE TURN LANGUAGE (USER REQUESTED): Reply/translate strictly in ${override}.`
+    : detected === 'bn'
       ? 'ACTIVE TURN LANGUAGE (BENGALI): Reply strictly in Bengali written in English letters (Romanized Bengali transliteration, e.g., "Ami bhalo achi, tumi?"). NEVER reply in Hindi.'
       : detected === 'hi_script'
         ? 'ACTIVE TURN LANGUAGE (HINDI): Reply strictly in natural Hindi using Devanagari script (हिन्दी).'
@@ -78,16 +120,28 @@ export function buildConversationDirective(userText: string, preferredLanguage =
           ? 'ACTIVE TURN LANGUAGE (ENGLISH): Reply strictly in clear, natural English.'
           : 'ACTIVE TURN LANGUAGE (HINGLISH): Reply strictly in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.';
 
+  const intentDirective =
+    smartIntent === 'funny'
+      ? '\nTONE & FUNNY MODE: Match with lighthearted, witty humor or a short clean joke—never insult anyone.'
+      : smartIntent === 'video' || smartIntent === 'song'
+        ? '\nMEDIA MODE: Help with the requested video or song; only share verified YouTube links or an honest YouTube search URL—never invent fake watch IDs.'
+        : smartIntent === 'search'
+          ? '\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.'
+          : '';
+
   const lengthDirective = writing
     ? 'TASK MODE (AUTOMATIC WRITING): Write the complete, ready-to-send message, email, caption, description, or reply immediately with zero filler preamble.'
-    : words <= 3
-      ? `REPLY LENGTH: User sent only ${words} word(s). Reply in 1 ultra-short natural line (1 to 6 words max). No paragraphs, no repeated filler.`
-      : words <= 10
-        ? 'REPLY LENGTH: Keep reply to 1 short, direct, natural sentence matching the user message length.'
-        : 'REPLY LENGTH: Keep this conversational reply short and natural (1-2 crisp sentences, never repeat phrases).';
+    : smartIntent === 'funny'
+      ? 'REPLY LENGTH: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).'
+      : words <= 3
+        ? `REPLY LENGTH: User sent only ${words} word(s). Reply in 1 ultra-short natural line (1 to 6 words max). No paragraphs, no repeated filler.`
+        : words <= 10
+          ? 'REPLY LENGTH: Keep reply to 1 short, direct, natural sentence matching the user message length.'
+          : 'REPLY LENGTH: Keep this conversational reply short and natural (1-2 crisp sentences, never repeat phrases).';
 
-  return `${langDirective}\n${lengthDirective}`;
+  return `${langDirective}${intentDirective}\n${lengthDirective}`;
 }
 
 export interface ConversationTurn { role: 'user' | 'model'; text: string; at: string }
+
 
