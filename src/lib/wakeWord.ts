@@ -62,7 +62,7 @@ export interface WakeWordOptions {
 export class MyraaWakeWordDetector {
   private recognition: SpeechRecognitionLike | null = null;
   private ctor: SpeechRecognitionCtor | null;
-  private phrase = "hey myraa";
+  private phrase = "hey dark mask";
   private sensitivity = 60;
   private onTriggered: (() => void) | null = null;
   private onState: ((s: WakeWordState) => void) | null = null;
@@ -94,7 +94,7 @@ export class MyraaWakeWordDetector {
       this.setState("error");
       return false;
     }
-    this.phrase = (opts.phrase || "hey myraa").toLowerCase().trim();
+    this.phrase = (opts.phrase || "hey dark mask").toLowerCase().trim();
     this.sensitivity = opts.sensitivity ?? this.sensitivity;
     this.onTriggered = opts.onTriggered ?? null;
     this.onState = opts.onState ?? null;
@@ -119,7 +119,7 @@ export class MyraaWakeWordDetector {
 
   /** Change the wake phrase live without a full restart. */
   setPhrase(phrase: string): void {
-    this.phrase = (phrase || "hey myraa").toLowerCase().trim();
+    this.phrase = (phrase || "hey dark mask").toLowerCase().trim();
   }
 
   /** Change sensitivity live. */
@@ -153,7 +153,10 @@ export class MyraaWakeWordDetector {
           if (!res) continue;
           for (let j = 0; j < res.length; j++) {
             const transcript = (res[j]?.transcript || "").toString().toLowerCase();
-            if (transcript.includes(this.phrase)) {
+            if (
+              transcript.includes(this.phrase) ||
+              (this.phrase === "hey dark mask" && transcript.includes("dark mask"))
+            ) {
               this.fire();
               return;
             }

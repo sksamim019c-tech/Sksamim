@@ -301,8 +301,8 @@ public final class MobileActions {
 
   private void setAlarmOrTimer(String id, JSONObject args) {
     String type = normalize(args.optString("type", "alarm"));
-    String label = args.optString("label", "MYRAA").trim();
-    if (label.isEmpty()) label = "MYRAA";
+    String label = args.optString("label", "DARK MASK").trim();
+    if (label.isEmpty()) label = "DARK MASK";
     if ("timer".equals(type)) {
       int seconds = args.optInt("seconds", 0);
       if (seconds < 1 || seconds > 86400) {
@@ -428,7 +428,7 @@ public final class MobileActions {
   private void openDraft(String id, Recipient person, String text) {
     boolean opened = launcher.open(draft(person.phone, text, whatsapp()));
     finish(id, opened ? "draft_opened" : "unavailable",
-      opened ? "WhatsApp draft opened for " + person.name + ". Review it and tap Send in WhatsApp; MYRAA has not sent it."
+      opened ? "WhatsApp draft opened for " + person.name + ". Review it and tap Send in WhatsApp; DARK MASK AI has not sent it."
         : "WhatsApp could not open this recipient. Nothing was sent.");
   }
 

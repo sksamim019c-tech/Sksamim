@@ -10,8 +10,14 @@ import {
   MYRAA_PERSONALITY,
 } from '../shared/conversation';
 
+import {
+  isAllowedExternalUrl,
+  isValidWhatsAppChannelUrl,
+  YOUTUBE_CHANNEL_URL,
+} from '../src/components/ChannelIcons';
+
 test('opens named apps and WP aliases without a cloud call',()=>{
-  for(const [text,app] of [['Open Chrome!','Chrome'],['myraa, open WhatsApp','WhatsApp'],['wp kholo','wp'],['please launch Google Maps','Google Maps']]) assert.deepEqual(parseMobileAction(text),{action:'open_app',app});
+  for(const [text,app] of [['Open Chrome!','Chrome'],['dark mask, open WhatsApp','WhatsApp'],['dark mask ai, open Chrome','Chrome'],['myraa, open WhatsApp','WhatsApp'],['wp kholo','wp'],['please launch Google Maps','Google Maps']]) assert.deepEqual(parseMobileAction(text),{action:'open_app',app});
 });
 test('handles typos, short commands, Hinglish and Banglish app/search actions',()=>{
   assert.deepEqual(parseMobileAction('opn watsapp'),{action:'open_app',app:'WhatsApp'});
@@ -74,7 +80,7 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
 
   assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
   assert.equal(isWritingRequest('kemon acho'), false);
-  assert.match(MYRAA_PERSONALITY, /Main Sefa AI hoon\. Aapki personal AI assistant\./);
+  assert.match(MYRAA_PERSONALITY, /Main DARK MASK AI hoon\. Aapki personal AI assistant\./);
   assert.match(MYRAA_PERSONALITY, /I was developed by SK SEFA OFFICIAL\./);
 });
 
@@ -107,9 +113,9 @@ test('parses expanded Android device controls (status, alarms, timers, settings)
   assert.deepEqual(parseMobileAction('sim status check koro'),{action:'device_status',target:'sim'});
   assert.deepEqual(parseMobileAction('phone device info check'),{action:'device_status',target:'device'});
 
-  assert.deepEqual(parseMobileAction('set alarm for 7:30 am'),{action:'set_alarm',type:'alarm',hour:7,minute:30,label:'MYRAA Alarm'});
-  assert.deepEqual(parseMobileAction('6:15 pm ka alarm lagao'),{action:'set_alarm',type:'alarm',hour:18,minute:15,label:'MYRAA Alarm'});
-  assert.deepEqual(parseMobileAction('set a 5 minute timer'),{action:'set_alarm',type:'timer',seconds:300,label:'MYRAA Timer'});
+  assert.deepEqual(parseMobileAction('set alarm for 7:30 am'),{action:'set_alarm',type:'alarm',hour:7,minute:30,label:'DARK MASK Alarm'});
+  assert.deepEqual(parseMobileAction('6:15 pm ka alarm lagao'),{action:'set_alarm',type:'alarm',hour:18,minute:15,label:'DARK MASK Alarm'});
+  assert.deepEqual(parseMobileAction('set a 5 minute timer'),{action:'set_alarm',type:'timer',seconds:300,label:'DARK MASK Timer'});
 
   assert.deepEqual(parseMobileAction('open wifi settings'),{action:'open_settings',panel:'wifi'});
   assert.deepEqual(parseMobileAction('bluetooth settings kholo'),{action:'open_settings',panel:'bluetooth'});
@@ -153,15 +159,42 @@ test('handles Roman Bengali shorthand/typos and keeps Android Auto-Reply sources
   assert.match(geminiJava, /gemini-2\.5-flash/);
   assert.match(geminiJava, /gemini-2\.0-flash/);
   assert.match(geminiJava, /extractReplyText/);
+  assert.match(geminiJava, /Main DARK MASK AI hoon/);
   assert.match(brainJava, /rollbackAndReleaseInFlight/);
   assert.match(brainJava, /confirmedNewTurn/);
+  assert.match(brainJava, /isAutoReplyPaused/);
+  assert.match(brainJava, /isConversationAllowed/);
+  assert.match(brainJava, /KEY_PAUSED_UNTIL/);
+  assert.match(brainJava, /KEY_RULE_MODE/);
+  assert.match(brainJava, /KEY_SELECTED_CONTACTS/);
+  assert.match(brainJava, /Main DARK MASK AI hoon/);
   assert.match(listenerJava, /onListenerConnected/);
   assert.match(listenerJava, /setResultsSource/);
+  assert.match(listenerJava, /isAutoReplyPaused/);
+  assert.match(listenerJava, /isConversationAllowed/);
   assert.match(directJava, /onServiceConnected/);
   assert.match(directJava, /attemptClickSendWithRetry/);
+  assert.match(directJava, /isAutoReplyPaused/);
+  assert.match(directJava, /isConversationAllowed/);
   assert.match(fgJava, /\.commit\(\)/);
+  assert.match(fgJava, /DARK MASK AI Auto-Reply/);
   assert.match(mainJava, /requestRebind/);
   assert.match(mainJava, /listenerConnected/);
   assert.match(mainJava, /accessibilityConnected/);
+  assert.match(mainJava, /hey dark mask/);
+  assert.match(mainJava, /whatsapp\.com/);
+});
+
+test('enforces strict HTTPS channel and external URL allowlists', () => {
+  assert.equal(isValidWhatsAppChannelUrl(''), true);
+  assert.equal(isValidWhatsAppChannelUrl('https://whatsapp.com/channel/0029VaExample'), true);
+  assert.equal(isValidWhatsAppChannelUrl('https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm'), true);
+  assert.equal(isValidWhatsAppChannelUrl('https://wa.me/919999000001'), true);
+  assert.equal(isValidWhatsAppChannelUrl('http://whatsapp.com/channel/insecure'), false);
+  assert.equal(isValidWhatsAppChannelUrl('javascript:alert(1)'), false);
+  assert.equal(isValidWhatsAppChannelUrl('https://evil.example.com/channel'), false);
+
+  assert.equal(isAllowedExternalUrl(YOUTUBE_CHANNEL_URL), true);
+  assert.equal(isAllowedExternalUrl('https://evil.example.com'), false);
 });
 

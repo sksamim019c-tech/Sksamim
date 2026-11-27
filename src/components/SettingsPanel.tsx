@@ -12,11 +12,23 @@ import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Settings, X, Power, Mic, Cpu, Info, Check, AlertTriangle, Sparkles, KeyRound, Loader2, Brain, ShieldCheck,
-  Bell, Eye, MonitorSmartphone, Lock, Wrench,
+  Bell, Eye, MonitorSmartphone, Lock, Wrench, ExternalLink,
 } from "lucide-react";
 import type { MyraaSettings } from "../lib/settingsStore";
 import { api, LOCKED_CAPABILITIES, type AppSettings, type AppSettingsPatch, type Decision, type ModelCatalogue, type PermissionsView, type MessageConfirmationMode } from "../lib/appApi";
 import { ModelSelectorPanel } from "./ModelSelector";
+import {
+  BRAND_NAME,
+  DEVELOPER_CREDIT,
+  FOUNDER_YOUTUBE_URL,
+  WHATSAPP_GROUP_1_URL,
+  WHATSAPP_GROUP_2_URL,
+  YOUTUBE_CHANNEL_URL,
+  WhatsAppBrandIcon,
+  YouTubeBrandIcon,
+  isValidWhatsAppChannelUrl,
+} from "./ChannelIcons";
+import darkMaskLogo from "../assets/images/dark_mask_logo_1795772669254.jpg";
 
 export type SettingsSection = "general" | "ai" | "voice" | "agent" | "privacy" | "presence" | "character" | "system" | "about";
 
@@ -183,7 +195,7 @@ function GeminiKeyBox() {
           <KeyRound size={14} className="text-indigo-300" />
           <div>
             <div className="text-xs text-slate-100">Google Gemini API key</div>
-            <div className="text-[11px] text-slate-500">Stored encrypted by the local MYRAA backend. It is never shown again.</div>
+            <div className="text-[11px] text-slate-500">Stored encrypted by the local DARK MASK AI backend. It is never shown again.</div>
           </div>
         </div>
         <span className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${configured ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-300" : "border-amber-400/25 bg-amber-400/10 text-amber-300"}`}>
@@ -222,7 +234,7 @@ function OtherProviderKeys({ catalogue }: { catalogue: ModelCatalogue }) {
     }
   };
   return (
-    <Group title="Other providers" hint="Optional. Add a key only for providers you want MYRAA to use.">
+    <Group title="Other providers" hint="Optional. Add a key only for providers you want DARK MASK AI to use.">
       {providers.map((p) => (
         <div key={p.id} className="flex items-center gap-2 px-4 py-3">
           <div className="w-32 shrink-0">
@@ -316,17 +328,17 @@ function AgentSection({ app, patch }: { app: AppSettings; patch: (p: AppSettings
   const { view, error, set, load } = usePermissions();
   return (
     <div className="space-y-5">
-      <Group title="While MYRAA works">
-        <ToggleRow label="Show the task panel" description="See the plan, each step and pause / stop buttons while MYRAA uses your PC. Approval requests always appear."
+      <Group title="While DARK MASK AI works">
+        <ToggleRow label="Show the task panel" description="See the plan, each step and pause / stop buttons while DARK MASK AI uses your PC. Approval requests always appear."
           checked={app.autonomy.showTaskHud} onChange={(v) => patch({ autonomy: { showTaskHud: v } })} />
         <SliderRow label="Step limit per task" description="A task that needs more actions than this is stopped. Applies to new tasks." value={app.autonomy.maxSteps} min={5} max={80} onChange={(v) => patch({ autonomy: { maxSteps: v } })} />
-        <SliderRow label="Wait when you use the mouse" description="How long MYRAA pauses when you move the mouse or type during a task." value={app.autonomy.conflictWaitSec} min={1} max={30} unit=" s" onChange={(v) => patch({ autonomy: { conflictWaitSec: v } })} />
-        <Row label="Emergency stop shortcut" description="Stops every task immediately, even when MYRAA is hidden.">
+        <SliderRow label="Wait when you use the mouse" description="How long DARK MASK AI pauses when you move the mouse or type during a task." value={app.autonomy.conflictWaitSec} min={1} max={30} unit=" s" onChange={(v) => patch({ autonomy: { conflictWaitSec: v } })} />
+        <Row label="Emergency stop shortcut" description="Stops every task immediately, even when DARK MASK AI is hidden.">
           <kbd className="rounded-md border border-white/15 bg-black/40 px-2 py-1 font-mono text-[11px] text-slate-200">{app.autonomy.emergencyShortcut.replace(/\+/g, " + ")}</kbd>
         </Row>
       </Group>
 
-      <Group title="What MYRAA may do" hint="Allow: does it without asking. Ask: shows an approval window first. Block: never. Risky actions such as installs, purchases and power always ask.">
+      <Group title="What DARK MASK AI may do" hint="Allow: does it without asking. Ask: shows an approval window first. Block: never. Risky actions such as installs, purchases and power always ask.">
         {view ? <PermissionRows view={view} capabilities={ACTION_CAPABILITIES} onSet={set} /> : <div className="px-4 py-3">{error ? <span className="text-[11px] text-rose-300">{error}</span> : <Loader2 size={14} className="animate-spin text-slate-400" />}</div>}
       </Group>
 
@@ -349,11 +361,11 @@ function PrivacySection() {
   const { view, error, set } = usePermissions();
   return (
     <div className="space-y-5">
-      <Group title="What MYRAA can sense" hint="Blocking a capability stops the agent from using it at all. Voice still needs the microphone while you talk to MYRAA.">
+      <Group title="What DARK MASK AI can sense" hint="Blocking a capability stops the agent from using it at all. Voice still needs the microphone while you talk to DARK MASK AI.">
         {view ? <PermissionRows view={view} capabilities={PRIVACY_CAPABILITIES} onSet={set} /> : <div className="px-4 py-3">{error ? <span className="text-[11px] text-rose-300">{error}</span> : <Loader2 size={14} className="animate-spin text-slate-400" />}</div>}
       </Group>
       <Note>
-        When MYRAA looks at your screen for a task, the screenshot stays in memory for that step and is sent only to the AI model you chose; it is not saved to disk.
+        When DARK MASK AI looks at your screen for a task, the screenshot stays in memory for that step and is sent only to the AI model you chose; it is not saved to disk.
         Logs are scrubbed of API keys, tokens and passwords. The continuous <b>Share screen</b> mode in the header is separate and only runs while you have it switched on.
       </Note>
     </div>
@@ -380,8 +392,10 @@ function SystemSection({ app, patch, onRestartOnboarding }: { app: AppSettings; 
   return (
     <div className="space-y-5">
       <Group title="Desktop control agent">
-        <Row label={agent.online ? "Running" : "Not running"} description={agent.online ? `${agent.toolCount ?? 0} PC tools available` : "MYRAA starts it automatically. If it stays offline, restart MYRAA."}>
-          <span className={`block h-2.5 w-2.5 rounded-full ${agent.online ? "bg-emerald-400 animate-pulse" : "bg-rose-400"}`} />
+        <Row label={agent.online ? "Running" : "Not running"} description={agent.online ? `${agent.toolCount ?? 0} PC tools available` : "DARK MASK AI starts it automatically. If it stays offline, restart DARK MASK AI."}>
+          <span className={`font-mono text-[10px] uppercase tracking-wider ${agent.online ? "text-emerald-300" : "text-rose-300"}`}>
+            {agent.online ? "Online" : "Offline"}
+          </span>
         </Row>
       </Group>
       <Group title="Developer">
@@ -430,6 +444,27 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
   closeRef.current = onClose;
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [channelUrlDraft, setChannelUrlDraft] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem("darkmask.whatsapp.channel.url") ?? "";
+      return isValidWhatsAppChannelUrl(saved) ? saved : "";
+    } catch {
+      return "";
+    }
+  });
+  const [channelError, setChannelError] = useState<string | null>(null);
+  const saveChannelUrl = (nextUrl: string) => {
+    const trimmed = nextUrl.trim();
+    if (!isValidWhatsAppChannelUrl(trimmed)) {
+      setChannelError("Use an HTTPS WhatsApp link (whatsapp.com, chat.whatsapp.com, or wa.me).");
+      return;
+    }
+    setChannelError(null);
+    setChannelUrlDraft(trimmed);
+    try {
+      window.localStorage.setItem("darkmask.whatsapp.channel.url", trimmed);
+    } catch {}
+  };
 
   useEffect(() => {
     if (isOpen) setSection(initialSection);
@@ -505,7 +540,7 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                 {section === "general" && (
                   <div className="space-y-5">
                     <Group title="Startup & appearance">
-                      <ToggleRow label="Launch at Windows startup" description="Start MYRAA quietly when you log in." checked={settings.autoStart}
+                      <ToggleRow label="Launch at Windows startup" description="Start DARK MASK AI quietly when you log in." checked={settings.autoStart}
                         onChange={(v) => {
                           onChange({ autoStart: v });
                           void fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoStart: v }) }).catch(() => {});
@@ -513,8 +548,8 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                       <ToggleRow label="Animations" description="Motion and transitions in the interface." checked={settings.animations} onChange={(v) => onChange({ animations: v })} />
                     </Group>
                     {app && (
-                      <Group title="How chatty MYRAA is">
-                        <Row label="Talks on her own" description="Quiet: only answers. Lively: comments and checks in more often.">
+                      <Group title="How chatty DARK MASK AI is">
+                        <Row label="Talks on its own" description="Quiet: only answers. Lively: comments and checks in more often.">
                           <Choice label="Proactivity" value={app.behavior.proactivity} options={[["quiet", "Quiet"], ["balanced", "Balanced"], ["lively", "Lively"]]} onChange={(v) => patch({ behavior: { proactivity: v } })} />
                         </Row>
                         <ToggleRow label="Do not disturb" description="No spoken interruptions until you turn this off. Alarms still ring." checked={app.behavior.dndManual} onChange={(v) => patch({ behavior: { dndManual: v } })} />
@@ -528,7 +563,7 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                 {section === "voice" && (
                   <div className="space-y-5">
                     {app && (
-                      <Group title="MYRAA's voice">
+                      <Group title="DARK MASK AI's voice">
                         <Row label="Voice" description="Used from the next time you connect.">
                           <select aria-label="Voice" value={app.voice.voiceName} onChange={(e) => patch({ voice: { voiceName: e.target.value } })}
                             className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer">
@@ -538,21 +573,21 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                         <Row label="Speaking style" description="Anime: bright, cute and lively delivery with little giggles. Used from the next time you connect.">
                           <Choice label="Speaking style" value={app.voice.style} options={[["natural", "Natural"], ["anime", "Anime girl"]]} onChange={(v) => patch({ voice: { style: v } })} />
                         </Row>
-                        <Row label="Voice pitch" description="Lifts her voice higher and younger-sounding. Used from the next time you connect.">
+                        <Row label="Voice pitch" description="Lifts voice pitch higher. Used from the next time you connect.">
                           <select aria-label="Voice pitch" value={String(app.voice.pitch ?? 0)} onChange={(e) => patch({ voice: { pitch: Number(e.target.value) } })}
                             className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer">
                             {[[0, "Normal"], [1, "+1 (slightly higher)"], [2, "+2 (cute)"], [3, "+3 (very cute)"], [4, "+4"], [5, "+5 (max)"]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                           </select>
                         </Row>
-                        <Row label="Spoken task updates" description="What MYRAA says out loud while she works on your PC.">
+                        <Row label="Spoken task updates" description="What DARK MASK AI says out loud while working on your PC.">
                           <Choice label="Spoken task updates" value={app.voice.speakTaskUpdates} options={[["all", "Everything"], ["important", "Important"], ["none", "Nothing"]]} onChange={(v) => patch({ voice: { speakTaskUpdates: v } })} />
                         </Row>
                       </Group>
                     )}
                     <Group title="Wake word & microphone">
-                      <ToggleRow label="Wake word" description="Listen for the phrase below while MYRAA is asleep." checked={settings.wakeWordEnabled} onChange={(v) => onChange({ wakeWordEnabled: v })} />
+                      <ToggleRow label="Wake word" description="Listen for the phrase below while DARK MASK AI is asleep." checked={settings.wakeWordEnabled} onChange={(v) => onChange({ wakeWordEnabled: v })} />
                       <Row label="Wake phrase">
-                        <input type="text" aria-label="Wake phrase" value={settings.wakePhrase} onChange={(e) => onChange({ wakePhrase: e.target.value })} placeholder="hey myraa"
+                        <input type="text" aria-label="Wake phrase" value={settings.wakePhrase} onChange={(e) => onChange({ wakePhrase: e.target.value })} placeholder="hey dark mask"
                           className="w-40 rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-white outline-none focus:border-cyan-400/50" />
                       </Row>
                       <Row label="Microphone" description={mics.length ? `${mics.length} found` : "Allow microphone access to list devices"}>
@@ -631,7 +666,7 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                       <SliderRow label="Shine" description="Reflection highlights on the character (not scene brightness)." value={settings.characterShine} min={0} max={100} unit="%" onChange={(v) => onChange({ characterShine: v })} />
                     </Group>
                     {app && (
-                      <Group title="Desktop companion" hint="MYRAA standing on your desktop or taskbar outside this window. Drag her around; right-click for options.">
+                      <Group title="Desktop companion" hint="DARK MASK AI standing on your desktop or taskbar outside this window. Drag it around; right-click for options.">
                         <ToggleRow label="Enable desktop companion" description="Show or hide with Ctrl+Alt+M or the tray menu. Hidden mode pauses the avatar while keeping background services available." checked={app.companion.enabled} onChange={(v) => patch({ companion: { enabled: v } })} />
                         <Row label="Interaction mode" description="Passive passes clicks through. Interactive allows dragging. Focus pauses autonomous activities. Hidden and Gaming suspend the overlay; background services stay available.">
                           <select aria-label="Companion interaction mode" value={app.companion.mode ?? 'interactive'}
@@ -674,14 +709,109 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
 
                 {section === "about" && (
                   <div className="space-y-5">
-                    <Group title="MYRAA">
-                      <Row label="Version"><span className="font-mono text-[11px] text-slate-300">{__APP_VERSION__}</span></Row>
+                    <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3.5">
+                      <img
+                        src={darkMaskLogo}
+                        alt="DARK MASK AI logo"
+                        referrerPolicy="no-referrer"
+                        className="h-12 w-12 shrink-0 rounded-xl object-cover ring-1 ring-white/15"
+                      />
+                      <div>
+                        <div className="text-sm font-semibold tracking-wide text-white">{BRAND_NAME}</div>
+                        <div className="text-[11px] text-slate-400">Developed by {DEVELOPER_CREDIT}</div>
+                      </div>
+                    </div>
+                    <Group title={BRAND_NAME}>
+                      <Row label="Version"><span className="font-mono text-[11px] text-slate-300 tabular-nums">{__APP_VERSION__}</span></Row>
                       <Row label="AI"><span className="text-[11px] text-slate-300">Google Gemini, with your own key</span></Row>
                       <Row label="PC control"><span className="text-[11px] text-slate-300">Local desktop agent, permission-checked</span></Row>
                     </Group>
+                    <Group title="Official channels & community" hint="Verified links for updates, support and community groups.">
+                      <Row label="Official YouTube Channel" description="HACKING CYBER — tutorials, updates & releases">
+                        <a
+                          href={YOUTUBE_CHANNEL_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-white hover:bg-white/10 whitespace-nowrap"
+                        >
+                          <YouTubeBrandIcon size={15} />
+                          <span>Open</span>
+                          <ExternalLink size={12} className="text-slate-400" />
+                        </a>
+                      </Row>
+                      <Row label="Developer YouTube" description={DEVELOPER_CREDIT}>
+                        <a
+                          href={FOUNDER_YOUTUBE_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-white hover:bg-white/10 whitespace-nowrap"
+                        >
+                          <YouTubeBrandIcon size={15} />
+                          <span>Open</span>
+                          <ExternalLink size={12} className="text-slate-400" />
+                        </a>
+                      </Row>
+                      <div className="space-y-2 px-4 py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <WhatsAppBrandIcon size={16} />
+                            <div>
+                              <div className="text-xs text-slate-100">Official WhatsApp Channel</div>
+                              <div className="text-[11px] text-slate-500">
+                                {channelUrlDraft ? "Channel link configured" : "Paste your official WhatsApp Channel URL when ready"}
+                              </div>
+                            </div>
+                          </div>
+                          {channelUrlDraft && isValidWhatsAppChannelUrl(channelUrlDraft) && (
+                            <a
+                              href={channelUrlDraft}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-200 hover:bg-emerald-500/20 whitespace-nowrap"
+                            >
+                              <span>Follow</span>
+                              <ExternalLink size={12} />
+                            </a>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="url"
+                            aria-label="Official WhatsApp Channel URL"
+                            value={channelUrlDraft}
+                            onChange={(e) => saveChannelUrl(e.target.value)}
+                            placeholder="https://whatsapp.com/channel/..."
+                            className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400/50"
+                          />
+                        </div>
+                        {channelError && <p className="text-[11px] text-rose-300">{channelError}</p>}
+                      </div>
+                      <Row label="WhatsApp Community Groups" description="Connect with users & creators">
+                        <div className="flex items-center gap-2">
+                          <a
+                            href={WHATSAPP_GROUP_1_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap"
+                          >
+                            <WhatsAppBrandIcon size={14} />
+                            <span>Group 01</span>
+                          </a>
+                          <a
+                            href={WHATSAPP_GROUP_2_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap"
+                          >
+                            <WhatsAppBrandIcon size={14} />
+                            <span>Group 02</span>
+                          </a>
+                        </div>
+                      </Row>
+                    </Group>
                     <Note tone="warn">
                       <AlertTriangle size={12} className="mr-1 inline" />
-                      Characters you import stay on this PC. Many fan-made models forbid redistribution, so MYRAA never uploads or shares them.
+                      Characters you import stay on this PC. Many fan-made models forbid redistribution, so DARK MASK AI never uploads or shares them.
                     </Note>
                     <Note tone="ok"><Check size={12} className="mr-1 inline" /><Eye size={12} className="mr-1 inline" /> Everything runs locally except requests to the AI provider you chose.</Note>
                     <Note><MonitorSmartphone size={12} className="mr-1 inline" /> Tip: in the main view, WASD rotates the camera and Q/E zooms.</Note>

@@ -37,6 +37,17 @@ import { MyraaWakeWordDetector } from "./lib/wakeWord";
 import { ConversationHistory } from './components/ConversationHistory';
 import { speakLocally } from './lib/localSpeech';
 import { parseDesktopCharacterCommand } from '../shared/character/desktopCommands';
+import {
+  BRAND_NAME,
+  DEVELOPER_CREDIT,
+  FOUNDER_YOUTUBE_URL,
+  WHATSAPP_GROUP_1_URL,
+  WHATSAPP_GROUP_2_URL,
+  YOUTUBE_CHANNEL_URL,
+  WhatsAppBrandIcon,
+  YouTubeBrandIcon,
+} from './components/ChannelIcons';
+import darkMaskLogo from './assets/images/dark_mask_logo_1795772669254.jpg';
 
 type LocalCharacterAction = 'enable_drag' | 'sit' | 'stand' | 'wave' | 'dance' | 'come_here' | 'move_left' | 'move_right' | 'sit_left' | 'sit_right' | 'stop';
 
@@ -256,7 +267,7 @@ export default function App() {
         return; // user cancelled
       }
       if (/not supported/i.test(message)) {
-        setErrorText("Continuous screen sharing isn't supported in this build, but you can still ask MYRAA to look at your screen by saying 'what is on my screen?' or clicking SHARE SCREEN again.");
+        setErrorText("Continuous screen sharing isn't supported in this build, but you can still ask DARK MASK AI to look at your screen by saying 'what is on my screen?' or clicking SHARE SCREEN again.");
       } else {
         setErrorText(`Could not capture screen: ${message}`);
       }
@@ -559,7 +570,7 @@ export default function App() {
       onScreenVisionState: (visionState, info) => {
         setScreenVisionLiveState(visionState);
         if (info?.error) {
-          setErrorText(`MYRAA couldn't see your screen: ${info.error}`);
+          setErrorText(`DARK MASK AI couldn't see your screen: ${info.error}`);
         } else if (visionState === "ready" && info?.activeWindow) {
           console.log(`[ScreenVision] Looking at: ${info.activeWindow}`);
         }
@@ -780,23 +791,24 @@ export default function App() {
       </div>
 
       {/* HEADER SECTION - Minimalist typography */}
-      <header className="relative z-30 flex flex-wrap items-center justify-between gap-3 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-3 shadow-lg backdrop-blur-xl select-none">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold tracking-[0.3em] text-slate-100 uppercase font-sans">
-            DARK MYRAA
+      <header className="relative z-30 flex flex-wrap items-center justify-between gap-4 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 shadow-lg backdrop-blur-xl select-none">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <img
+            src={darkMaskLogo}
+            alt="DARK MASK AI logo"
+            referrerPolicy="no-referrer"
+            className="h-7 w-7 rounded-lg object-cover ring-1 ring-white/15"
+          />
+          <span className="text-sm font-semibold tracking-[0.26em] text-slate-100 uppercase font-sans whitespace-nowrap">
+            {BRAND_NAME}
           </span>
-          <div className={`w-1.5 h-1.5 rounded-full ${
-            state === "listening" || state === "speaking"
-              ? "bg-cyan-400"
-              : "bg-white/10"
-          }`} />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {/* Faint utilities hidden in margin */}
           <button
             onClick={() => setShowGuide(!showGuide)}
-            className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             title="Conversation suggestions" aria-label="Conversation suggestions" aria-expanded={showGuide}
           >
             <Compass size={14} />
@@ -805,7 +817,7 @@ export default function App() {
 
           <button
             onClick={() => setShowMemoryDashboard(!showMemoryDashboard)}
-            className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             title="Memories" aria-label="Memories" aria-expanded={showMemoryDashboard}
           >
             <Brain size={14} />
@@ -814,7 +826,7 @@ export default function App() {
 
           <button
             onClick={() => setShowStudio(true)}
-            className="flex items-center gap-1 text-slate-300 hover:text-white transition text-xs font-mono tracking-widest cursor-pointer"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             aria-label="Character Studio"
             title="Character Studio: change character, pose, physics"
           >
@@ -822,51 +834,33 @@ export default function App() {
             <span className="hidden sm:inline">CHARACTER</span>
           </button>
 
-          {/* Real-time screen sharing toggler button inside Myraa glass style header */}
+          {/* Real-time screen sharing toggler button */}
           <button
             onClick={isScreenSharing ? stopScreenSharing : startScreenSharing}
-            className={`flex items-center gap-1.5 transition text-xs font-mono tracking-widest cursor-pointer ${
+            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
               isScreenSharing
-                ? "text-cyan-400 opacity-100 font-semibold"
-                : "text-slate-300 hover:text-white"
+                ? "bg-cyan-500/10 text-cyan-300 opacity-100 font-semibold"
+                : "text-slate-300 hover:bg-white/5 hover:text-white"
             }`}
-            title="Share Screen with Myraa" aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
+            title="Share Screen with DARK MASK AI" aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
           >
-            <Monitor size={14} className={isScreenSharing && !isScreenSharingPaused ? "animate-pulse text-cyan-400" : ""} />
+            <Monitor size={14} className={isScreenSharing && !isScreenSharingPaused ? "text-cyan-400" : ""} />
             <span>{isScreenSharing ? "SHARING" : "SHARE SCREEN"}</span>
-            {screenVisionLiveState === "capturing" && (
-              <span
-                className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"
-                title="MYRAA is looking at your screen"
-              />
-            )}
-            {screenVisionLiveState === "ready" && (
-              <span
-                className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-cyan-400"
-                title="MYRAA just saw your screen"
-              />
-            )}
-            {screenVisionLiveState === "error" && (
-              <span
-                className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-rose-400"
-                title="Could not see your screen"
-              />
-            )}
           </button>
 
           <ModelChip selection={events.selection} onOpenKeys={() => openSettings("ai")} />
 
-          {/* V2: Settings toggler button — matches existing faint-to-hover header style */}
+          {/* Settings toggler button */}
           <button
             onClick={() => (showSettings ? setShowSettings(false) : openSettings("general"))}
-            className={`flex items-center gap-1.5 transition text-xs font-mono tracking-widest cursor-pointer ${
+            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
               showSettings
-                ? "text-cyan-400 opacity-100 font-semibold"
-                : "text-slate-300 hover:text-white"
+                ? "bg-cyan-500/10 text-cyan-300 opacity-100 font-semibold"
+                : "text-slate-300 hover:bg-white/5 hover:text-white"
             }`}
-            title="Myraa Configuration" aria-label="Settings" aria-expanded={showSettings} aria-haspopup="dialog"
+            title="DARK MASK AI Configuration" aria-label="Settings" aria-expanded={showSettings} aria-haspopup="dialog"
           >
-            <SettingsIcon size={14} className={showSettings ? "animate-spin [animation-duration:6s]" : ""} />
+            <SettingsIcon size={14} />
             <span>SETTINGS</span>
           </button>
         </div>
@@ -915,7 +909,6 @@ export default function App() {
 
                   {textType === "user" && (
                     <p className="text-cyan-300 font-mono text-sm sm:text-base tracking-wider flex items-center justify-center gap-2 drop-shadow-[0_1px_10px_rgba(0,0,0,0.85)] font-medium">
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
                       <span>&ldquo;{activeText}&rdquo;</span>
                     </p>
                   )}
@@ -953,11 +946,11 @@ export default function App() {
                 </button>
               </div>
               <p className="text-xs text-slate-400 mb-4 font-mono leading-relaxed">
-                Myraa controls your real Windows apps and default PC browser. Here are useful triggers to try speaking aloud:
+                DARK MASK AI controls your real Windows apps and default PC browser. Here are useful triggers to try speaking aloud:
               </p>
               <div className="space-y-2 text-xs font-serif italic text-indigo-300">
                 <div className="p-2.5 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 transition cursor-pointer font-sans normal-case text-slate-200">
-                  ⚡ &quot;Myraa, change atmosphere of your core to crimson&quot; <span className="text-[10px] font-mono text-indigo-400 block mt-0.5 font-medium">Shifts theme color background</span>
+                  &quot;Dark Mask, change atmosphere of your core to crimson&quot; <span className="text-[10px] font-mono text-indigo-400 block mt-0.5 font-medium">Shifts theme color background</span>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 transition cursor-pointer font-sans normal-case text-slate-200">
                   ⚡ &quot;Search YouTube for MrBeast and play the first video&quot; <span className="text-[10px] font-mono text-indigo-400 block mt-0.5 font-medium">Uses your real PC browser and mouse</span>
@@ -981,7 +974,7 @@ export default function App() {
             >
               <CircleAlert className="text-rose-400 shrink-0 mt-0.5" size={18} />
               <div>
-                <h4 className="text-xs font-semibold text-rose-300">MYRAA needs attention</h4>
+                <h4 className="text-xs font-semibold text-rose-300">DARK MASK AI needs attention</h4>
                 <p className="text-xs text-rose-200 mt-1 leading-relaxed">{errorText}</p>
                 <button
                   onClick={() => setErrorText(null)}
@@ -996,28 +989,48 @@ export default function App() {
 
       </main>
 
-      {/* DARK MYRAA community + developer panel */}
-      <section className="dark-myraa-community relative z-30 w-full max-w-4xl mx-auto mb-2" aria-label="Developers and community">
-        <div className="dark-myraa-section-heading">
-          <span>BUILT BY</span><b>THE DEVELOPERS</b><i />
+      {/* DARK MASK AI developer & official channels bar */}
+      <section className="relative z-30 w-full max-w-3xl mx-auto mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 backdrop-blur-xl" aria-label="Developers and official channels">
+        <div className="text-[11px] text-slate-400">
+          Developed by <span className="font-semibold text-slate-100">{DEVELOPER_CREDIT}</span>
         </div>
-        <div className="dark-myraa-developers">
-          <article className="dark-myraa-profile dark-myraa-profile--purple">
-            <div className="dark-myraa-avatar">S<span>●</span></div>
-            <div className="dark-myraa-profile-copy"><small>FOUNDER / DEVELOPER</small><strong>SKSEFA OFFICIAL</strong>
-              <a href="https://youtube.com/@sksefa.official" target="_blank" rel="noopener noreferrer">▶ &nbsp; SUBSCRIBE ON YOUTUBE</a>
-            </div>
-          </article>
-          <article className="dark-myraa-profile dark-myraa-profile--blue">
-            <div className="dark-myraa-avatar">H<span>●</span></div>
-            <div className="dark-myraa-profile-copy"><small>DEVELOPER / CYBER TECH</small><strong>HACKING CYBER</strong>
-              <a href="https://youtube.com/@hackingcyber-q4s" target="_blank" rel="noopener noreferrer">▶ &nbsp; SUBSCRIBE ON YOUTUBE</a>
-            </div>
-          </article>
-        </div>
-        <div className="dark-myraa-groups">
-          <a href="https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&amp;p=a&amp;iam=2" target="_blank" rel="noopener noreferrer">◉ &nbsp; WHATSAPP GROUP 01</a>
-          <a href="https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&amp;p=a&amp;iam=2" target="_blank" rel="noopener noreferrer">◉ &nbsp; WHATSAPP GROUP 02</a>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={YOUTUBE_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
+          >
+            <YouTubeBrandIcon size={14} />
+            <span>Official YouTube</span>
+          </a>
+          <a
+            href={FOUNDER_YOUTUBE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
+          >
+            <YouTubeBrandIcon size={14} />
+            <span>{DEVELOPER_CREDIT}</span>
+          </a>
+          <a
+            href={WHATSAPP_GROUP_1_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
+          >
+            <WhatsAppBrandIcon size={14} />
+            <span>WhatsApp Group 01</span>
+          </a>
+          <a
+            href={WHATSAPP_GROUP_2_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
+          >
+            <WhatsAppBrandIcon size={14} />
+            <span>WhatsApp Group 02</span>
+          </a>
         </div>
       </section>
 
@@ -1047,8 +1060,8 @@ export default function App() {
           <input
             value={textMessage}
             onChange={(event) => setTextMessage(event.target.value)}
-            aria-label="Message MYRAA"
-            placeholder="Type a message to MYRAA..."
+            aria-label="Message DARK MASK AI"
+            placeholder="Type a message to DARK MASK AI..."
             className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-white outline-none placeholder:text-slate-400"
           />
           <button

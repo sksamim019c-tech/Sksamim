@@ -22,7 +22,21 @@ import {
   RefreshCw,
   Cloud,
   Trash2,
+  PauseCircle,
+  ExternalLink,
 } from 'lucide-react';
+import {
+  BRAND_NAME,
+  DEVELOPER_CREDIT,
+  FOUNDER_YOUTUBE_URL,
+  WHATSAPP_GROUP_1_URL,
+  WHATSAPP_GROUP_2_URL,
+  WhatsAppBrandIcon,
+  YOUTUBE_CHANNEL_URL,
+  YouTubeBrandIcon,
+  isValidWhatsAppChannelUrl,
+} from '../components/ChannelIcons';
+import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import {
   AVAILABILITY_LABEL,
   LOCKED_CAPABILITIES,
@@ -36,6 +50,7 @@ import {
   VOICES,
   getMobileBridge,
   getModelAvailability,
+  openExternalUrl,
   type BackgroundStatus,
   type MobileExtendedSettings,
   type NativeState,
@@ -80,7 +95,16 @@ interface MobileSettingsPanelProps {
   autoReplyState: WhatsAppAutoReplyState;
   backgroundStatus: BackgroundStatus | null;
   permissionStatus: PermissionStatus | null;
-  onConfigureAutoReply: (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean; directReplyEnabled?: boolean }) => void;
+  onConfigureAutoReply: (patch: {
+    enabled?: boolean;
+    autoSend?: boolean;
+    includeGroups?: boolean;
+    directReplyEnabled?: boolean;
+    pausedUntil?: number;
+    pauseMinutes?: number;
+    ruleMode?: 'all' | 'only_selected' | 'except_selected';
+    selectedConversations?: string[];
+  }) => void;
   onClearAutoReplyLog: () => void;
   onMinimizeToBackground: () => void;
   onHideInterface: () => void;
@@ -339,6 +363,9 @@ export function MobileSettingsPanel({
   const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [actionHint, setActionHint] = useState<string | null>(null);
+  const [contactsDraft, setContactsDraft] = useState((autoReplyState.selectedConversations || []).join(', '));
+  const [channelUrlDraft, setChannelUrlDraft] = useState(ext.whatsappChannelUrl || '');
+  const [channelUrlError, setChannelUrlError] = useState<string | null>(null);
 
   const keyInputRef = useRef<HTMLInputElement>(null);
   const modelInputRef = useRef<HTMLInputElement>(null);
@@ -350,6 +377,14 @@ export function MobileSettingsPanel({
   useEffect(() => {
     if (isOpen) setSection(initialSection);
   }, [isOpen, initialSection]);
+
+  useEffect(() => {
+    setContactsDraft((autoReplyState.selectedConversations || []).join(', '));
+  }, [autoReplyState.selectedConversations]);
+
+  useEffect(() => {
+    setChannelUrlDraft(ext.whatsappChannelUrl || '');
+  }, [ext.whatsappChannelUrl]);
 
   useEffect(() => {
     setModelDraft(nativeState.model);
@@ -617,8 +652,8 @@ export function MobileSettingsPanel({
                     />
                   </Row>
                   <ToggleRow
-                    label="Keep MYRAA ready on launch"
-                    description="Start MYRAA quietly with saved character and preferences."
+                    label={`Keep ${BRAND_NAME} ready on launch`}
+                    description={`Start ${BRAND_NAME} quietly with saved character and preferences.`}
                     checked={ext.autoStart}
                     onChange={(v) => onExtChange({ autoStart: v })}
                   />
@@ -629,9 +664,9 @@ export function MobileSettingsPanel({
                     onChange={(v) => onExtChange({ animations: v })}
                   />
                 </Group>
-                <Group title="How chatty MYRAA is">
+                <Group title={`How chatty ${BRAND_NAME} is`}>
                   <Row
-                    label="Talks on her own"
+                    label="Proactive speech"
                     description="Quiet: only answers. Lively: comments and checks in more often."
                   >
                     <Choice
@@ -657,11 +692,11 @@ export function MobileSettingsPanel({
                 </Group>
                 <Group
                   title="Hide & background mode"
-                  hint="Hide the overlay or send MYRAA to the background while supported services stay active."
+                  hint={`Hide the overlay or send ${BRAND_NAME} to the background while supported services stay active.`}
                 >
                   <Row
                     label="Hide assistant interface"
-                    description="Collapse MYRAA into a tiny floating restore pill on screen."
+                    description={`Collapse ${BRAND_NAME} into a compact floating restore bar on screen.`}
                   >
                     <button
                       type="button"
@@ -669,7 +704,7 @@ export function MobileSettingsPanel({
                         onHideInterface();
                         onClose();
                       }}
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Hide UI
                     </button>
@@ -687,7 +722,7 @@ export function MobileSettingsPanel({
                         }
                         onMinimizeToBackground();
                       }}
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Minimize
                     </button>
@@ -987,7 +1022,7 @@ export function MobileSettingsPanel({
 
             {section === 'voice' && (
               <div className="space-y-5">
-                <Group title="MYRAA's voice">
+                <Group title={`${BRAND_NAME} voice`}>
                   <Row label="Voice" description="Used from the next time you connect.">
                     <select
                       aria-label="Voice"
@@ -1076,7 +1111,7 @@ export function MobileSettingsPanel({
                   </Row>
                   <Row
                     label="Spoken task updates"
-                    description="What MYRAA says out loud while running Android actions."
+                    description={`What ${BRAND_NAME} says out loud while running Android actions.`}
                   >
                     <Choice
                       label="Spoken task updates"
@@ -1094,7 +1129,7 @@ export function MobileSettingsPanel({
                 <Group title="Wake word & microphone">
                   <ToggleRow
                     label="Wake word"
-                    description="Listen for the phrase below while MYRAA is open (Android SpeechRecognizer or browser speech)."
+                    description={`Listen for the phrase below while ${BRAND_NAME} is open (Android SpeechRecognizer or browser speech).`}
                     checked={ext.wakeWordEnabled}
                     onChange={(v) => onExtChange({ wakeWordEnabled: v })}
                   />
@@ -1104,8 +1139,8 @@ export function MobileSettingsPanel({
                       aria-label="Wake phrase"
                       value={ext.wakePhrase}
                       onChange={(e) => onExtChange({ wakePhrase: e.target.value })}
-                      placeholder="hey myraa"
-                      className="w-36 rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-white outline-none focus:border-cyan-400/50"
+                      placeholder="hey dark mask"
+                      className="w-36 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
                     />
                   </Row>
                   <Row
@@ -1116,7 +1151,7 @@ export function MobileSettingsPanel({
                       aria-label="Microphone"
                       value={ext.micDeviceId}
                       onChange={(e) => onExtChange({ micDeviceId: e.target.value })}
-                      className="max-w-[11rem] rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                      className="max-w-[11rem] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
                       <option value="">System default</option>
                       {mics.map((m, i) => (
@@ -1136,17 +1171,17 @@ export function MobileSettingsPanel({
                   />
                 </Group>
                 <Note>
-                  Wake word uses native Android speech recognition inside the APK while MYRAA is foregrounded. When the Android screen is locked or MYRAA is minimized, Live Voice continues via foreground service if started.
+                  Wake word (&ldquo;Hey Dark Mask&rdquo;) uses native Android speech recognition inside the APK while {BRAND_NAME} is foregrounded. When the Android screen is locked or {BRAND_NAME} is minimized, Live Voice continues via foreground service if started.
                 </Note>
               </div>
             )}
 
             {section === 'agent' && (
               <div className="space-y-5">
-                <Group title="While MYRAA works">
+                <Group title={`While ${BRAND_NAME} works`}>
                   <ToggleRow
                     label="Show the task panel"
-                    description="See active actions, approvals and stop controls while MYRAA works on Android."
+                    description={`See active actions, approvals and stop controls while ${BRAND_NAME} works on Android.`}
                     checked={ext.showTaskHud}
                     onChange={(v) => onExtChange({ showTaskHud: v })}
                   />
@@ -1160,7 +1195,7 @@ export function MobileSettingsPanel({
                   />
                   <SliderRow
                     label="Wait when you tap the screen"
-                    description="How long MYRAA pauses when you interact during an action."
+                    description={`How long ${BRAND_NAME} pauses when you interact during an action.`}
                     value={ext.conflictWaitSec}
                     min={1}
                     max={30}
@@ -1171,8 +1206,8 @@ export function MobileSettingsPanel({
                     label="Floating voice controls"
                     description={
                       nativeState.floatingControlsAllowed
-                        ? 'Enabled — MYRAA can switch apps during background voice calls.'
-                        : 'Grant overlay permission to control apps while MYRAA is in the background.'
+                        ? `Enabled — ${BRAND_NAME} can switch apps during background voice calls.`
+                        : `Grant overlay permission to control apps while ${BRAND_NAME} is in the background.`
                     }
                   >
                     <button
@@ -1184,7 +1219,7 @@ export function MobileSettingsPanel({
                         }
                         bridge.openFloatingSettings();
                       }}
-                      className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
                       {nativeState.floatingControlsAllowed ? 'Allowed' : 'Enable'}
                     </button>
@@ -1192,7 +1227,7 @@ export function MobileSettingsPanel({
                 </Group>
 
                 <Group
-                  title="What MYRAA may do"
+                  title={`What ${BRAND_NAME} may do`}
                   hint="Allow: runs immediately. Ask: shows an approval prompt first. Block: never runs. High-risk system actions stay guarded."
                 >
                   {ACTION_CAPABILITIES.map((cap) => {
@@ -1270,37 +1305,43 @@ export function MobileSettingsPanel({
                   title="WhatsApp Auto-Reply"
                   hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
                 >
-                  <div className="px-3.5 py-2.5 sm:px-4 border-b border-white/5 bg-black/20 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-slate-300">
+                  <div className="px-3.5 py-2.5 sm:px-4 border-b border-slate-200 dark:border-white/5 bg-slate-100/80 dark:bg-black/20 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-700 dark:text-slate-300">
                       {!autoReplyState.enabled
                         ? 'Auto-Reply is switched OFF.'
-                        : !nativeState.keyConfigured
-                          ? 'Needs Gemini API key in AI models & keys.'
-                          : !autoReplyState.notificationAccessGranted &&
-                              !(autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
-                            ? 'Grant Notification Access or Accessibility Access below to start replying.'
-                            : autoReplyState.listenerConnected || autoReplyState.accessibilityConnected
-                              ? 'Connected & listening for incoming WhatsApp messages.'
-                              : 'Permissions granted — waiting for Android service bind (open or toggle Access if paused).'}
+                        : autoReplyState.paused
+                          ? 'Auto-Reply is paused — incoming WhatsApp messages will not trigger replies until resumed.'
+                          : !nativeState.keyConfigured
+                            ? 'Needs Gemini API key in AI models & keys.'
+                            : !autoReplyState.notificationAccessGranted &&
+                                !(autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
+                              ? 'Grant Notification Access or Accessibility Access below to start replying.'
+                              : autoReplyState.listenerConnected || autoReplyState.accessibilityConnected
+                                ? 'Connected & listening for incoming WhatsApp messages.'
+                                : 'Permissions granted — waiting for Android service bind (toggle Access if paused).'}
                     </span>
                     <span
                       className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
                         !autoReplyState.enabled
-                          ? 'border-rose-400/35 bg-rose-500/10 text-rose-300'
-                          : nativeState.keyConfigured &&
-                              (autoReplyState.notificationAccessGranted ||
-                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
-                            : 'border-amber-400/35 bg-amber-500/10 text-amber-300'
+                          ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          : autoReplyState.paused
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : nativeState.keyConfigured &&
+                                (autoReplyState.notificationAccessGranted ||
+                                  (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                       }`}
                     >
                       {!autoReplyState.enabled
                         ? 'Off'
-                        : nativeState.keyConfigured &&
-                            (autoReplyState.notificationAccessGranted ||
-                              (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                          ? 'Ready'
-                          : 'Setup needed'}
+                        : autoReplyState.paused
+                          ? 'Paused'
+                          : nativeState.keyConfigured &&
+                              (autoReplyState.notificationAccessGranted ||
+                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                            ? 'Ready'
+                            : 'Setup needed'}
                     </span>
                   </div>
                   <ToggleRow
@@ -1309,6 +1350,58 @@ export function MobileSettingsPanel({
                     checked={autoReplyState.enabled}
                     onChange={(enabled) => onConfigureAutoReply({ enabled })}
                   />
+                  {autoReplyState.enabled && (
+                    <Row
+                      label="Pause automatic replies"
+                      description={
+                        autoReplyState.paused
+                          ? autoReplyState.pausedUntil && autoReplyState.pausedUntil > 0
+                            ? `Paused until ${new Date(autoReplyState.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+                            : 'Paused until you resume.'
+                          : 'Temporarily pause incoming WhatsApp auto-replies without losing settings.'
+                      }
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onConfigureAutoReply({ pauseMinutes: 0 })}
+                          className={`rounded-lg border px-2 py-1 text-[10px] font-mono uppercase cursor-pointer ${
+                            !autoReplyState.paused
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          Active
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onConfigureAutoReply({ pauseMinutes: 15 })}
+                          className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:border-amber-400/50 cursor-pointer"
+                        >
+                          15m
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onConfigureAutoReply({ pauseMinutes: 60 })}
+                          className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:border-amber-400/50 cursor-pointer"
+                        >
+                          1h
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onConfigureAutoReply({ pauseMinutes: -1 })}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono uppercase cursor-pointer ${
+                            autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0)
+                              ? 'border-amber-500/45 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                              : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <PauseCircle size={11} />
+                          Pause
+                        </button>
+                      </div>
+                    </Row>
+                  )}
                   <Row
                     label="Notification access (Background replies)"
                     description={
@@ -1316,7 +1409,7 @@ export function MobileSettingsPanel({
                         ? autoReplyState.listenerConnected
                           ? 'Granted & bound — auto-replies when WhatsApp is in the background.'
                           : 'Granted — rebinding Android Notification Listener...'
-                        : 'Required so MYRAA can detect incoming WhatsApp notifications.'
+                        : `Required so ${BRAND_NAME} can detect incoming WhatsApp notifications.`
                     }
                   >
                     <button
@@ -1330,8 +1423,8 @@ export function MobileSettingsPanel({
                       }}
                       className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
                         autoReplyState.notificationAccessGranted
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200'
+                          : 'border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
                       }`}
                     >
                       {autoReplyState.notificationAccessGranted ? 'Granted' : 'Grant access'}
@@ -1364,8 +1457,8 @@ export function MobileSettingsPanel({
                       }}
                       className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
                         autoReplyState.directReplyAccessGranted
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-                          : 'border-amber-400/30 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200'
+                          : 'border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
                       }`}
                     >
                       {autoReplyState.directReplyAccessGranted ? 'Granted' : 'Grant access'}
@@ -1383,9 +1476,62 @@ export function MobileSettingsPanel({
                     checked={autoReplyState.includeGroups}
                     onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
                   />
+                  <Row
+                    label="Conversation filter"
+                    description="Choose whether DARK MASK AI replies to all chats, only selected contacts, or ignores muted chats."
+                  >
+                    <Choice
+                      label="Conversation filter"
+                      value={autoReplyState.conversationRuleMode || 'all'}
+                      options={[
+                        ['all', 'All chats'],
+                        ['only_selected', 'Only selected'],
+                        ['except_selected', 'Except'],
+                      ]}
+                      onChange={(ruleMode) => onConfigureAutoReply({ ruleMode })}
+                    />
+                  </Row>
+                  {(autoReplyState.conversationRuleMode === 'only_selected' ||
+                    autoReplyState.conversationRuleMode === 'except_selected') && (
+                    <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        {autoReplyState.conversationRuleMode === 'only_selected'
+                          ? 'Only reply to these WhatsApp contact or group names (comma-separated):'
+                          : 'Never auto-reply to these WhatsApp contact or group names (comma-separated):'}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          aria-label="Conversation filter contacts"
+                          value={contactsDraft}
+                          onChange={(e) => setContactsDraft(e.target.value)}
+                          placeholder="Rahul, Office Group, Maa"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list = contactsDraft
+                              .split(/[,\n]+/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            onConfigureAutoReply({ selectedConversations: list });
+                            setActionHint(
+                              list.length
+                                ? `Saved ${list.length} conversation filter rule(s).`
+                                : 'Conversation filter list cleared.',
+                            );
+                          }}
+                          className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="px-3.5 py-3 sm:px-4 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-slate-200">
+                      <span className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
                         Recent auto-replies ({autoReplyState.logs.length})
                       </span>
                       {autoReplyState.logs.length > 0 && (
@@ -1439,7 +1585,7 @@ export function MobileSettingsPanel({
               <div className="space-y-5">
                 <Group
                   title="Full Assistant Permissions"
-                  hint="Give Sefa AI (MYRAA) full access across apps, contacts, voice, messaging, and background Auto-Reply."
+                  hint={`Give ${BRAND_NAME} full access across apps, contacts, voice, messaging, and background Auto-Reply.`}
                 >
                   <Row
                     label="Enable Full Permission Mode"
@@ -1545,7 +1691,7 @@ export function MobileSettingsPanel({
                     description={
                       permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted
                         ? 'Granted — detects and replies inside open WhatsApp chats.'
-                        : 'Enable DARK MYRAA Direct Chat Reply in Android Accessibility settings for open-chat replies.'
+                        : `Enable ${BRAND_NAME} Direct Chat Reply in Android Accessibility settings for open-chat replies.`
                     }
                   >
                     <button
@@ -1571,7 +1717,7 @@ export function MobileSettingsPanel({
                     description={
                       permissionStatus?.overlay ?? nativeState.floatingControlsAllowed
                         ? 'Allowed — works over other apps.'
-                        : 'Allows MYRAA to run app switching while minimized.'
+                        : `Allows ${BRAND_NAME} to run app switching while minimized.`
                     }
                   >
                     <button
@@ -1652,8 +1798,8 @@ export function MobileSettingsPanel({
             {section === 'privacy' && (
               <div className="space-y-5">
                 <Group
-                  title="What MYRAA can sense"
-                  hint="Blocking a capability stops MYRAA from using it. Voice still needs microphone access while you talk."
+                  title={`What ${BRAND_NAME} can sense`}
+                  hint={`Blocking a capability stops ${BRAND_NAME} from using it. Voice still needs microphone access while you talk.`}
                 >
                   {PRIVACY_CAPABILITIES.map((cap) => {
                     const info = PERMISSION_METADATA[cap];
@@ -1882,7 +2028,7 @@ export function MobileSettingsPanel({
                 >
                   <ToggleRow
                     label="Enable floating voice controls"
-                    description="Allows MYRAA to run app switching while behind another app."
+                    description={`Allows ${BRAND_NAME} to run app switching while behind another app.`}
                     checked={Boolean(nativeState.floatingControlsAllowed)}
                     onChange={() => {
                       if (!bridge?.openFloatingSettings) {
@@ -1976,10 +2122,14 @@ export function MobileSettingsPanel({
                     }
                   >
                     <span
-                      className={`block h-2.5 w-2.5 rounded-full ${
-                        bridge ? 'bg-emerald-400' : 'bg-amber-400'
+                      className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        bridge
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                       }`}
-                    />
+                    >
+                      {bridge ? 'Native APK' : 'Preview'}
+                    </span>
                   </Row>
                 </Group>
                 <Group
@@ -1991,32 +2141,37 @@ export function MobileSettingsPanel({
                     description={
                       !autoReplyState.enabled
                         ? 'Off'
-                        : !nativeState.keyConfigured
-                          ? 'Enabled, waiting for Gemini API key.'
-                          : autoReplyState.notificationAccessGranted ||
-                              (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
-                            ? 'Ready via Android Notification & Accessibility listeners.'
-                            : 'Turned on, waiting for Android Notification or Accessibility Access.'
+                        : autoReplyState.paused
+                          ? 'Paused until resumed'
+                          : !nativeState.keyConfigured
+                            ? 'Enabled, waiting for Gemini API key.'
+                            : autoReplyState.notificationAccessGranted ||
+                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted)
+                              ? 'Ready via Android Notification & Accessibility listeners.'
+                              : 'Turned on, waiting for Android Notification or Accessibility Access.'
                     }
                   >
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
-                        autoReplyState.enabled &&
-                        nativeState.keyConfigured &&
-                        (autoReplyState.notificationAccessGranted ||
-                          (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                          ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-                          : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
+                      className={`rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        autoReplyState.enabled && autoReplyState.paused
+                          ? 'border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : autoReplyState.enabled &&
+                              nativeState.keyConfigured &&
+                              (autoReplyState.notificationAccessGranted ||
+                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      {autoReplyState.enabled &&
-                      nativeState.keyConfigured &&
-                      (autoReplyState.notificationAccessGranted ||
-                        (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
-                        ? 'Active'
-                        : autoReplyState.enabled
-                          ? 'Setup'
-                          : 'Off'}
+                      {!autoReplyState.enabled
+                        ? 'Off'
+                        : autoReplyState.paused
+                          ? 'Paused'
+                          : nativeState.keyConfigured &&
+                              (autoReplyState.notificationAccessGranted ||
+                                (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted))
+                            ? 'Active'
+                            : 'Setup'}
                     </span>
                   </Row>
                   <Row
@@ -2127,22 +2282,137 @@ export function MobileSettingsPanel({
 
             {section === 'about' && (
               <div className="space-y-5">
-                <Group title="MYRAA">
+                <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] p-4">
+                  <img
+                    src={darkMaskLogo}
+                    alt={`${BRAND_NAME} logo`}
+                    className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-cyan-500/40"
+                  />
+                  <div className="min-w-0">
+                    <h3 className="font-display text-base font-bold tracking-wider text-slate-900 dark:text-white">
+                      {BRAND_NAME}
+                    </h3>
+                    <p className="text-[11px] font-mono uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+                      Developed by {DEVELOPER_CREDIT}
+                    </p>
+                  </div>
+                </div>
+
+                <Group title={BRAND_NAME}>
                   <Row label="Version">
-                    <span className="font-mono text-[11px] text-slate-300">
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
                       {nativeState.version || (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0-rc.5')}
                     </span>
                   </Row>
                   <Row label="AI">
-                    <span className="text-[11px] text-slate-300">Google Gemini, with your own key</span>
+                    <span className="text-[11px] text-slate-700 dark:text-slate-300">Google Gemini, with your own key</span>
                   </Row>
                   <Row label="Device control">
-                    <span className="text-[11px] text-slate-300">Android intents &amp; drafts, permission-checked</span>
+                    <span className="text-[11px] text-slate-700 dark:text-slate-300">Android intents &amp; drafts, permission-checked</span>
                   </Row>
                 </Group>
+
+                <Group title="Official Channels & Community" hint="Direct links to official YouTube and WhatsApp channels.">
+                  <Row label="Official YouTube Channel" description="Subscribe for updates, tutorials, and cybersecurity tools.">
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(YOUTUBE_CHANNEL_URL)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-[11px] font-medium text-red-700 dark:text-red-300 hover:bg-red-500/20 cursor-pointer"
+                    >
+                      <YouTubeBrandIcon size={15} />
+                      <span>Open Channel</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </Row>
+                  <Row label="Creator YouTube" description={DEVELOPER_CREDIT}>
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <YouTubeBrandIcon size={14} />
+                      <span>YouTube</span>
+                    </button>
+                  </Row>
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <WhatsAppBrandIcon size={16} />
+                        <div>
+                          <div className="text-xs text-slate-900 dark:text-slate-100">Official WhatsApp Channel</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-500">
+                            {ext.whatsappChannelUrl
+                              ? 'Configured — tap Open to visit your WhatsApp Channel.'
+                              : 'Paste an HTTPS whatsapp.com channel link below to enable one-tap opening.'}
+                          </div>
+                        </div>
+                      </div>
+                      {ext.whatsappChannelUrl && isValidWhatsAppChannelUrl(ext.whatsappChannelUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalUrl(ext.whatsappChannelUrl!)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                        >
+                          <WhatsAppBrandIcon size={13} />
+                          <span>Open</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        aria-label="WhatsApp Channel URL"
+                        value={channelUrlDraft}
+                        onChange={(e) => {
+                          setChannelUrlDraft(e.target.value);
+                          setChannelUrlError(null);
+                        }}
+                        placeholder="https://whatsapp.com/channel/..."
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 dark:text-white outline-none focus:border-emerald-400/50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const trimmed = channelUrlDraft.trim();
+                          if (!isValidWhatsAppChannelUrl(trimmed)) {
+                            setChannelUrlError('Use a valid https://whatsapp.com/ or https://wa.me/ URL.');
+                            return;
+                          }
+                          setChannelUrlError(null);
+                          onExtChange({ whatsappChannelUrl: trimmed });
+                          setActionHint(trimmed ? 'WhatsApp Channel URL saved.' : 'WhatsApp Channel URL cleared.');
+                        }}
+                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    {channelUrlError && <p className="text-[11px] text-rose-600 dark:text-rose-300">{channelUrlError}</p>}
+                  </div>
+                  <Row label="Community WhatsApp Groups" description="Join the official community groups.">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(WHATSAPP_GROUP_1_URL)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      >
+                        <WhatsAppBrandIcon size={12} /> Group 1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(WHATSAPP_GROUP_2_URL)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      >
+                        <WhatsAppBrandIcon size={12} /> Group 2
+                      </button>
+                    </div>
+                  </Row>
+                </Group>
+
+                {actionHint && <Note>{actionHint}</Note>}
                 <Note tone="warn">
                   <AlertTriangle size={12} className="mr-1 inline" />
-                  Characters you import stay on this device. Many fan-made models forbid redistribution, so MYRAA never
+                  Characters you import stay on this device. Many fan-made models forbid redistribution, so {BRAND_NAME} never
                   uploads or shares them.
                 </Note>
                 <Note tone="ok">

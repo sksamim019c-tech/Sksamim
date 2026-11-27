@@ -27,6 +27,9 @@ import javax.net.ssl.HttpsURLConnection;
 public final class AutoReplyBrain {
   public static final String PREFS_NAME = "myraa.mobile.v1";
   public static final String ACTION_AUTO_REPLY_EVENT = "com.myraa.mobile.WHATSAPP_AUTO_REPLY";
+  public static final String KEY_PAUSED_UNTIL = "whatsappAutoReplyPausedUntil";
+  public static final String KEY_RULE_MODE = "whatsappAutoReplyRuleMode";
+  public static final String KEY_SELECTED_CONTACTS = "whatsappAutoReplyContacts";
 
   private static final long SENDER_COOLDOWN_MS = 3200L;
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
@@ -54,6 +57,76 @@ public final class AutoReplyBrain {
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
 
   private AutoReplyBrain() {}
+
+  public static long getPausedUntil(SharedPreferences prefs) {
+    if (prefs == null) return 0L;
+    long pausedUntil = prefs.getLong(KEY_PAUSED_UNTIL, 0L);
+    if (pausedUntil > 0L && System.currentTimeMillis() >= pausedUntil) {
+      prefs.edit().putLong(KEY_PAUSED_UNTIL, 0L).apply();
+      return 0L;
+    }
+    return pausedUntil;
+  }
+
+  public static boolean isAutoReplyPaused(SharedPreferences prefs) {
+    return getPausedUntil(prefs) != 0L;
+  }
+
+  public static String getConversationRuleMode(SharedPreferences prefs) {
+    if (prefs == null) return "all";
+    String mode = prefs.getString(KEY_RULE_MODE, "all");
+    if ("only_selected".equals(mode) || "except_selected".equals(mode)) {
+      return mode;
+    }
+    return "all";
+  }
+
+  public static List<String> parseSelectedContacts(SharedPreferences prefs) {
+    List<String> list = new ArrayList<>();
+    if (prefs == null) return list;
+    String raw = prefs.getString(KEY_SELECTED_CONTACTS, "[]");
+    if (raw == null || raw.trim().isEmpty()) return list;
+    try {
+      JSONArray arr = new JSONArray(raw);
+      for (int i = 0; i < arr.length(); i++) {
+        String item = normalizeForDedup(arr.optString(i, ""));
+        if (!item.isEmpty() && !list.contains(item)) list.add(item);
+      }
+      return list;
+    } catch (Exception ignored) {
+      String[] parts = raw.split("[,\\n]+");
+      for (String part : parts) {
+        String item = normalizeForDedup(part);
+        if (!item.isEmpty() && !list.contains(item)) list.add(item);
+      }
+      return list;
+    }
+  }
+
+  public static boolean isConversationAllowed(SharedPreferences prefs, String primaryName, String secondaryName) {
+    String mode = getConversationRuleMode(prefs);
+    if ("all".equals(mode)) return true;
+    List<String> selected = parseSelectedContacts(prefs);
+    if ("only_selected".equals(mode) && selected.isEmpty()) return false;
+    if ("except_selected".equals(mode) && selected.isEmpty()) return true;
+
+    String pNorm = normalizeForDedup(primaryName);
+    String sNorm = normalizeForDedup(secondaryName);
+    boolean matched = false;
+    for (int i = 0; i < selected.size(); i++) {
+      String rule = selected.get(i);
+      if (rule.isEmpty()) continue;
+      if (!pNorm.isEmpty() && (pNorm.equals(rule) || (rule.length() >= 2 && (pNorm.contains(rule) || rule.contains(pNorm))))) {
+        matched = true;
+        break;
+      }
+      if (!sNorm.isEmpty() && (sNorm.equals(rule) || (rule.length() >= 2 && (sNorm.contains(rule) || rule.contains(sNorm))))) {
+        matched = true;
+        break;
+      }
+    }
+    return "only_selected".equals(mode) ? matched : !matched;
+  }
 
   public static ChatState acquireIncomingSlot(
       String primaryKey,
@@ -243,7 +316,7 @@ public final class AutoReplyBrain {
       boolean isGroup) throws Exception {
     String key = KeyVault.readKey(prefs);
     if (key.isEmpty()) {
-      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in MYRAA Settings for WhatsApp auto-reply.");
+      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in DARK MASK AI Settings for WhatsApp auto-reply.");
     }
 
     String preferredLanguage = prefs.getString("language", "hi-IN");
@@ -325,7 +398,7 @@ public final class AutoReplyBrain {
       }
     }
 
-    String systemInstruction = "You are Sefa AI replying naturally on WhatsApp."
+    String systemInstruction = "You are DARK MASK AI replying naturally on WhatsApp."
       + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
       + "\n" + strictTurnLanguageRule
       + "\n" + lengthRule
@@ -335,8 +408,8 @@ public final class AutoReplyBrain {
       + "\n- Read the sender's mood & intent (serious help vs playful joke vs media/info request vs casual ping) and reply naturally to THAT exact message."
       + "\n- Funny Mode: Add gentle wit or clean jokes when appropriate, NEVER insult, demean, or offend anyone."
       + "\n- NEVER invent excuses like 'thoda busy tha', and NEVER repeat filler like 'Batao kya chal raha hai?' or 'Sob thikthak?'."
-      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main Sefa AI hoon.\" (matching the active language)."
-      + "\n- Output ONLY the final reply text: no quotes, no 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
+      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language)."
+      + "\n- Output ONLY the final reply text: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
       + "\n- Do not invent meetings, promises, payments, fake links, or facts you do not know.";
 
     String senderKey = sender.toLowerCase(Locale.ROOT).trim();
@@ -417,7 +490,7 @@ public final class AutoReplyBrain {
   public static String cleanOutgoingReply(String raw) {
     if (raw == null) return "";
     String out = raw.trim();
-    out = out.replaceFirst("^(?:MYRAA|Sefa AI|Reply)\\s*:\\s*", "");
+    out = out.replaceFirst("^(?i)(?:DARK\\s*MASK\\s*AI|DARK\\s*MASK|MYRAA|Sefa\\s*AI|Reply)\\s*:\\s*", "");
     if (out.length() >= 2 && ((out.startsWith("\"") && out.endsWith("\"")) || (out.startsWith("'") && out.endsWith("'")))) {
       out = out.substring(1, out.length() - 1).trim();
     }

@@ -1,4 +1,5 @@
 import type { Decision, MessageConfirmationMode, ModelAvailability } from '../lib/appApi';
+import { isAllowedExternalUrl } from '../components/ChannelIcons';
 
 export interface HistoryTurn {
   role: 'user' | 'model';
@@ -18,9 +19,13 @@ export interface WhatsAppAutoReplyLogItem {
 
 export interface WhatsAppAutoReplyState {
   enabled: boolean;
+  paused?: boolean;
+  pausedUntil?: number;
   autoSend: boolean;
   includeGroups: boolean;
   directReplyEnabled?: boolean;
+  conversationRuleMode?: 'all' | 'only_selected' | 'except_selected';
+  selectedConversations?: string[];
   notificationAccessGranted: boolean;
   listenerConnected?: boolean;
   directReplyAccessGranted?: boolean;
@@ -41,6 +46,8 @@ export interface BackgroundStatus {
   liveServiceRunning: boolean;
   foregroundServiceRunning?: boolean;
   keyConfigured?: boolean;
+  autoReplyPaused?: boolean;
+  autoReplyPausedUntil?: number;
   autoReplyActive: boolean;
   directReplyActive?: boolean;
   speechRecognizerAvailable: boolean;
@@ -92,6 +99,8 @@ export interface NativeState {
   proactivity?: 'quiet' | 'balanced' | 'lively';
   backgroundModel?: string;
   whatsappAutoReplyEnabled?: boolean;
+  whatsappAutoReplyPaused?: boolean;
+  whatsappAutoReplyPausedUntil?: number;
   whatsappAutoSend?: boolean;
   whatsappAutoReplyGroups?: boolean;
   whatsappDirectReplyEnabled?: boolean;
@@ -184,6 +193,7 @@ export interface MobileExtendedSettings {
   uiHidden?: boolean;
   trustedRecipients?: string[];
   themeMode: 'dark' | 'light';
+  whatsappChannelUrl?: string;
 }
 
 export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
@@ -210,7 +220,7 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   proactivity: 'balanced',
   backgroundModel: 'auto',
   wakeWordEnabled: false,
-  wakePhrase: 'hey myraa',
+  wakePhrase: 'hey dark mask',
   micDeviceId: '',
   sensitivity: 60,
   speakTaskUpdates: 'important',
@@ -247,6 +257,7 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   uiHidden: false,
   trustedRecipients: [],
   themeMode: 'dark',
+  whatsappChannelUrl: '',
 };
 
 export interface MobileModelEntry {
@@ -331,12 +342,12 @@ export const PERMISSION_METADATA: Record<string, { label: string; description: s
   READ_CONTACTS: { label: 'Read contacts', description: 'Look up saved contacts locally to prepare WhatsApp drafts.', risk: 'medium' },
   SEND_MESSAGE: { label: 'Send messages', description: 'Open pre-filled WhatsApp message drafts for a recipient (you tap Send).', risk: 'high' },
   NETWORK_API: { label: 'Public APIs & Gemini', description: 'Contact Google Gemini for replies, model checks and voice calls.', risk: 'low' },
-  CONTROL_INPUT: { label: 'Device automation', description: 'Always limited on Android: MYRAA never touches arbitrary screen UI.', risk: 'high', locked: true },
+  CONTROL_INPUT: { label: 'Device automation', description: 'Always limited on Android: DARK MASK AI never touches arbitrary screen UI.', risk: 'high', locked: true },
   PURCHASE: { label: 'Purchases & billing', description: 'Never allowed automatically without explicit user action.', risk: 'high', locked: true },
   ACCOUNT_CHANGE: { label: 'Account settings', description: 'System settings open for you to change manually.', risk: 'high', locked: true },
-  POWER_CONTROL: { label: 'Device power', description: 'MYRAA cannot restart or shut down your phone.', risk: 'high', locked: true },
+  POWER_CONTROL: { label: 'Device power', description: 'DARK MASK AI cannot restart or shut down your phone.', risk: 'high', locked: true },
   SCREEN_CAPTURE: { label: 'See the screen', description: 'Reserved for desktop mode; Android build has no background screen capture.', risk: 'medium' },
-  CLIPBOARD: { label: 'Clipboard', description: 'Read or paste text you explicitly share with MYRAA.', risk: 'medium' },
+  CLIPBOARD: { label: 'Clipboard', description: 'Read or paste text you explicitly share with DARK MASK AI.', risk: 'medium' },
   ACCESS_MICROPHONE: { label: 'Microphone', description: 'Listen through your microphone during Live voice sessions.', risk: 'medium' },
   ACCESS_CAMERA: { label: 'Camera', description: 'Camera-based presence (off unless enabled).', risk: 'high' },
   DEVICE_INFO: { label: 'Device telemetry', description: 'Read battery %, network type, storage, and SIM count.', risk: 'low' },
@@ -466,11 +477,13 @@ export function getModelAvailability(
   return availableIds.has(modelId) ? 'available' : 'unavailable';
 }
 
-export function openExternalUrl(url: string) {
+export function openExternalUrl(url: string): boolean {
+  if (!isAllowedExternalUrl(url)) return false;
   const bridge = getMobileBridge();
   if (bridge?.openUrl) {
     bridge.openUrl(url);
-    return;
+    return true;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
 }

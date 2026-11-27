@@ -43,11 +43,12 @@ public final class AutoReplyForegroundService extends Service {
       return START_NOT_STICKY;
     }
 
+    final boolean paused = AutoReplyBrain.isAutoReplyPaused(prefs);
     NotificationManager manager = getSystemService(NotificationManager.class);
     if (manager != null) {
       manager.createNotificationChannel(new NotificationChannel(
         CHANNEL_ID,
-        "MYRAA Auto-Reply Background",
+        "DARK MASK AI Auto-Reply Background",
         NotificationManager.IMPORTANCE_LOW
       ));
     }
@@ -67,8 +68,10 @@ public final class AutoReplyForegroundService extends Service {
 
     Notification notification = new Notification.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_dialog_info)
-      .setContentTitle("MYRAA Auto-Reply Active")
-      .setContentText("WhatsApp intelligent auto-reply stays ready in the background.")
+      .setContentTitle(paused ? "DARK MASK AI Auto-Reply Paused" : "DARK MASK AI Auto-Reply Active")
+      .setContentText(paused
+        ? "WhatsApp auto-replies are paused until you resume."
+        : "DARK MASK AI stays ready to reply in the background.")
       .setContentIntent(openApp)
       .setOngoing(true)
       .addAction(new Notification.Action.Builder(null, "Turn Off", turnOff).build())

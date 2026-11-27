@@ -93,7 +93,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (!"com.whatsapp".equals(pkg) && !"com.whatsapp.w4b".equals(pkg)) return;
 
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isAutoReplyPaused(prefs)) return;
 
     final Notification notification = sbn.getNotification();
     if (notification == null) return;
@@ -116,6 +116,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
     final String senderDisplay = canonicalSenderName(isGroup && !conversationTitle.isEmpty() ? conversationTitle : rawTitle);
     if (senderDisplay.isEmpty()) return;
+    if (!AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) return;
 
     final IncomingPayload payload = extractIncomingPayload(extras, notification.when);
     if (payload == null || payload.fromSelf || payload.text.isEmpty()) return;
@@ -150,7 +151,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       boolean autoSend) {
     boolean completed = false;
     try {
-      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)) return;
+      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isAutoReplyPaused(prefs)) return;
       String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
 
       if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
@@ -202,7 +203,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     try {
       NotificationManager manager = getSystemService(NotificationManager.class);
       if (manager == null) return;
-      manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "MYRAA WhatsApp Replies", NotificationManager.IMPORTANCE_DEFAULT));
+      manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "DARK MASK AI WhatsApp Replies", NotificationManager.IMPORTANCE_DEFAULT));
       Intent openApp = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
       PendingIntent contentIntent = PendingIntent.getActivity(this, (int) (System.currentTimeMillis() & 0x7fffffff), openApp, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
@@ -213,7 +214,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
       Notification notification = new Notification.Builder(this, CHANNEL_ID)
         .setSmallIcon(android.R.drawable.ic_dialog_email)
-        .setContentTitle("MYRAA reply ready for " + sender)
+        .setContentTitle("DARK MASK AI reply ready for " + sender)
         .setContentText(reply)
         .setStyle(new Notification.BigTextStyle().bigText(reply))
         .setContentIntent(contentIntent)

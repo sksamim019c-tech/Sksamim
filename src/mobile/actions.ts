@@ -79,7 +79,7 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (/^(?:how|what|why|when|where|can i|should i|explain|कैसे|क्या|क्यों|কিভাবে|কেন)\b/iu.test(raw)) return null;
 
   const text = raw
-    .replace(/^(?:hey\s+|hi\s+|arey\s+|अरे\s+|হে\s+)?(?:myraa|myra|sefa|sefa\s*ai|मायरा|মাইরা)[,\s:]+/iu, '')
+    .replace(/^(?:hey\s+|hi\s+|arey\s+|अरे\s+|হে\s+)?(?:dark\s*mask(?:\s*ai)?|myraa|myra|sefa(?:\s*ai)?|डार्क\s*मास्क(?:\s*एआई)?|ডার্ক\s*মাস্ক(?:\s*এআই)?|मायरा|মাইরা)[,\s:]+/iu, '')
     .replace(/^(?:please|plz|pls|zara|ekto|ektu|jara|can you|could you|जरा|कृपया|দয়া করে)\s+/iu, '')
     .trim();
 
@@ -121,7 +121,7 @@ export function parseMobileAction(input: string): MobileAction | null {
     const unit = timerMatch[2].toLowerCase();
     const seconds = unit.startsWith('h') ? qty * 3600 : unit.startsWith('m') ? qty * 60 : qty;
     if (seconds > 0 && seconds <= 86400) {
-      return { action: 'set_alarm', type: 'timer', seconds, label: 'MYRAA Timer' };
+      return { action: 'set_alarm', type: 'timer', seconds, label: 'DARK MASK Timer' };
     }
   }
 
@@ -139,7 +139,7 @@ export function parseMobileAction(input: string): MobileAction | null {
       else if (!period && hasEveningHint && hour < 12) hour += 12;
       else if (!period && hasMorningHint && hour === 12) hour = 0;
       if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
-        return { action: 'set_alarm', type: 'alarm', hour, minute, label: 'MYRAA Alarm' };
+        return { action: 'set_alarm', type: 'alarm', hour, minute, label: 'DARK MASK Alarm' };
       }
     }
   }

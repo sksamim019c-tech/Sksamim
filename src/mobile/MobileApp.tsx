@@ -30,8 +30,21 @@ import {
   Clock,
   SlidersHorizontal,
   History,
+  PauseCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
+import {
+  BRAND_NAME,
+  DEVELOPER_CREDIT,
+  FOUNDER_YOUTUBE_URL,
+  WHATSAPP_GROUP_1_URL,
+  WHATSAPP_GROUP_2_URL,
+  WhatsAppBrandIcon,
+  YOUTUBE_CHANNEL_URL,
+  YouTubeBrandIcon,
+  isValidWhatsAppChannelUrl,
+} from '../components/ChannelIcons';
+import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
 import { MemoryDashboard } from '../components/MemoryDashboard';
@@ -77,9 +90,13 @@ const PREVIEW_AUTOREPLY_KEY = 'myraa.mobile.preview.autoreply.v1';
 
 const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   enabled: true,
+  paused: false,
+  pausedUntil: 0,
   autoSend: true,
   includeGroups: false,
   directReplyEnabled: true,
+  conversationRuleMode: 'all',
+  selectedConversations: [],
   notificationAccessGranted: false,
   listenerConnected: false,
   directReplyAccessGranted: false,
@@ -209,43 +226,43 @@ function capabilityForAction(action: MobileAction): { capability: string; label:
       return {
         capability: 'LAUNCH_APP',
         label: `Open ${action.app}`,
-        description: `MYRAA wants to launch the installed app "${action.app}".`,
+        description: `${BRAND_NAME} wants to launch the installed app "${action.app}".`,
       };
     case 'search_youtube':
       return {
         capability: 'BROWSE_WEB',
         label: 'Search YouTube',
-        description: `MYRAA wants to search YouTube for "${action.query}".`,
+        description: `${BRAND_NAME} wants to search YouTube for "${action.query}".`,
       };
     case 'search_web':
       return {
         capability: 'BROWSE_WEB',
         label: 'Search browser',
-        description: `MYRAA wants to search the web for "${action.query}".`,
+        description: `${BRAND_NAME} wants to search the web for "${action.query}".`,
       };
     case 'whatsapp_message':
       return {
         capability: 'SEND_MESSAGE',
         label: 'Prepare WhatsApp draft',
-        description: `MYRAA wants to prepare a WhatsApp message draft to "${action.recipient}": "${action.message}". You will still tap Send yourself.`,
+        description: `${BRAND_NAME} wants to prepare a WhatsApp message draft to "${action.recipient}": "${action.message}". You will still tap Send yourself.`,
       };
     case 'device_status':
       return {
         capability: 'DEVICE_INFO',
         label: 'Check phone status',
-        description: `MYRAA wants to read real ${action.target} status from this device.`,
+        description: `${BRAND_NAME} wants to read real ${action.target} status from this device.`,
       };
     case 'set_alarm':
       return {
         capability: 'SYSTEM_CONTROL',
         label: action.type === 'timer' ? 'Set timer' : 'Set alarm',
-        description: `MYRAA wants to open Android Clock to prepare a ${action.type}.`,
+        description: `${BRAND_NAME} wants to open Android Clock to prepare a ${action.type}.`,
       };
     case 'open_settings':
       return {
         capability: 'SYSTEM_CONTROL',
         label: `Open ${action.panel} settings`,
-        description: `MYRAA wants to open Android ${action.panel} settings.`,
+        description: `${BRAND_NAME} wants to open Android ${action.panel} settings.`,
       };
   }
 }
@@ -1264,7 +1281,7 @@ export default function MobileApp() {
     liveSessionRef.current = session;
     setAudioSession(session);
     setLiveState('connecting');
-    setNoticeText('Connecting to MYRAA Live…');
+    setNoticeText(`Connecting to ${BRAND_NAME} Live…`);
     void session.connect(true);
   }, [appendMessageLog, bridge, recordTrace, runMobileActionWithPolicy, stopVoice, textBusy, voiceInputActive]);
 
@@ -1433,7 +1450,7 @@ export default function MobileApp() {
             id: crypto.randomUUID(),
             capability: 'NETWORK_API',
             label: 'Contact Google Gemini',
-            description: 'Allow MYRAA to send this message to Google Gemini using your saved API key.',
+            description: `Allow ${BRAND_NAME} to send this message to Google Gemini using your saved API key.`,
             resolve,
           });
         });
@@ -1647,27 +1664,70 @@ export default function MobileApp() {
     autoReplyState.notificationAccessGranted ||
       (autoReplyState.directReplyEnabled !== false && autoReplyState.directReplyAccessGranted),
   );
-  const autoReplyReady = autoReplyState.enabled && (!bridge || (nativeState.keyConfigured && hasAutoReplyChannel));
-  const autoReplyNeedsSetup = autoReplyState.enabled && Boolean(bridge) && !autoReplyReady;
+  const autoReplyPaused = Boolean(autoReplyState.enabled && autoReplyState.paused);
+  const autoReplyReady =
+    autoReplyState.enabled && !autoReplyPaused && (!bridge || (nativeState.keyConfigured && hasAutoReplyChannel));
+  const autoReplyNeedsSetup = autoReplyState.enabled && !autoReplyPaused && Boolean(bridge) && !autoReplyReady;
 
   const handleConfigureAutoReply = useCallback(
-    (patch: { enabled?: boolean; autoSend?: boolean; includeGroups?: boolean; directReplyEnabled?: boolean }) => {
+    (patch: {
+      enabled?: boolean;
+      autoSend?: boolean;
+      includeGroups?: boolean;
+      directReplyEnabled?: boolean;
+      pausedUntil?: number;
+      pauseMinutes?: number;
+      ruleMode?: 'all' | 'only_selected' | 'except_selected';
+      selectedConversations?: string[];
+    }) => {
       const prev = autoReplyStateRef.current;
+      let nextPausedUntil = prev.pausedUntil ?? 0;
+      let nextPaused = Boolean(prev.paused);
+      if (typeof patch.pausedUntil === 'number') {
+        nextPausedUntil = patch.pausedUntil;
+        nextPaused = patch.pausedUntil !== 0;
+      } else if (typeof patch.pauseMinutes === 'number') {
+        if (patch.pauseMinutes === 0) {
+          nextPausedUntil = 0;
+          nextPaused = false;
+        } else if (patch.pauseMinutes < 0) {
+          nextPausedUntil = -1;
+          nextPaused = true;
+        } else {
+          nextPausedUntil = Date.now() + patch.pauseMinutes * 60000;
+          nextPaused = true;
+        }
+      }
       const next: WhatsAppAutoReplyState = {
         ...prev,
         ...patch,
+        paused: nextPaused,
+        pausedUntil: nextPausedUntil,
+        conversationRuleMode: patch.ruleMode ?? prev.conversationRuleMode ?? 'all',
+        selectedConversations: patch.selectedConversations ?? prev.selectedConversations ?? [],
       };
       setAutoReplyState(next);
       if (bridge?.configureWhatsAppAutoReply) {
-        bridge.configureWhatsAppAutoReply(
-          JSON.stringify({
-            enabled: next.enabled,
-            autoSend: next.autoSend,
-            includeGroups: next.includeGroups,
-            directReplyEnabled: next.directReplyEnabled !== false,
-          }),
-        );
-        if (next.enabled) {
+        const nativePayload: Record<string, unknown> = {
+          enabled: next.enabled,
+          autoSend: next.autoSend,
+          includeGroups: next.includeGroups,
+          directReplyEnabled: next.directReplyEnabled !== false,
+        };
+        if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
+        if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
+        if (patch.ruleMode !== undefined) nativePayload.ruleMode = patch.ruleMode;
+        if (patch.selectedConversations !== undefined) {
+          nativePayload.selectedConversations = patch.selectedConversations;
+        }
+        bridge.configureWhatsAppAutoReply(JSON.stringify(nativePayload));
+        if (nextPaused) {
+          setNoticeText(
+            nextPausedUntil > 0
+              ? `Auto-Reply paused for ${patch.pauseMinutes} min.`
+              : 'Auto-Reply paused until you resume.',
+          );
+        } else if (next.enabled) {
           if (!nativeStateRef.current.keyConfigured) {
             setNoticeText('Auto-Reply ON — add a Gemini API key in Settings so replies can generate.');
           } else if (!next.notificationAccessGranted && !(next.directReplyEnabled !== false && next.directReplyAccessGranted)) {
@@ -1782,22 +1842,18 @@ export default function MobileApp() {
         {/* MINIMIZED / HIDDEN ASSISTANT PILL */}
         {isInterfaceHidden && (
           <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-white/95 dark:bg-slate-950/92 px-3.5 py-2 shadow-2xl backdrop-blur-xl">
-            <span
-              className={`h-2 w-2 rounded-sm ${
-                !autoReplyState.enabled
-                  ? 'bg-rose-500'
-                  : autoReplyNeedsSetup
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500'
-              }`}
+            <img
+              src={darkMaskLogo}
+              alt={BRAND_NAME}
+              className="h-5 w-5 rounded-md object-cover ring-1 ring-cyan-500/40"
             />
             <span className="text-[11px] font-mono tracking-wider text-slate-800 dark:text-slate-200">
-              SEFA AI · {!autoReplyState.enabled ? 'AUTO OFF' : autoReplyNeedsSetup ? 'AUTO SETUP' : 'AUTO ON'}
+              {BRAND_NAME} · {!autoReplyState.enabled ? 'OFF' : autoReplyPaused ? 'PAUSED' : autoReplyNeedsSetup ? 'SETUP' : 'ACTIVE'}
             </span>
             <button
               type="button"
               onClick={() => updateExt({ uiHidden: false, companionMode: 'interactive' })}
-              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
             >
               Show
             </button>
@@ -1805,7 +1861,7 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoice}
               aria-label="Toggle live voice"
-              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
                 liveState !== 'disconnected'
                   ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100'
                   : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200'
@@ -1828,10 +1884,15 @@ export default function MobileApp() {
         )}
 
         {/* COMPACT TOP HEADER BAR */}
-        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/85 dark:bg-slate-950/80 px-3 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
+        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/85 dark:bg-slate-950/80 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs sm:text-sm font-bold tracking-[0.22em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
-              MYRAA AI
+            <img
+              src={darkMaskLogo}
+              alt={BRAND_NAME}
+              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-cyan-500/40"
+            />
+            <span className="text-xs sm:text-sm font-bold tracking-[0.16em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
+              {BRAND_NAME}
             </span>
             <button
               type="button"
@@ -1842,39 +1903,45 @@ export default function MobileApp() {
                   setShowSettings(true);
                   return;
                 }
+                if (autoReplyPaused) {
+                  handleConfigureAutoReply({ pauseMinutes: 0 });
+                  return;
+                }
                 handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
               }}
-              aria-pressed={autoReplyState.enabled}
+              aria-pressed={autoReplyState.enabled && !autoReplyPaused}
               aria-label={
                 !autoReplyState.enabled
                   ? 'Auto reply off. Tap to switch on'
-                  : autoReplyNeedsSetup
-                    ? 'Auto reply needs setup. Tap to configure'
-                    : 'Auto reply active. Tap to switch off'
+                  : autoReplyPaused
+                    ? 'Auto reply paused. Tap to resume'
+                    : autoReplyNeedsSetup
+                      ? 'Auto reply needs setup. Tap to configure'
+                      : 'Auto reply active. Tap to switch off'
               }
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
                 !autoReplyState.enabled
                   ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                  : autoReplyNeedsSetup
+                  : autoReplyPaused || autoReplyNeedsSetup
                     ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                     : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
               }`}
             >
-              <span
-                className={`h-2 w-2 rounded-xs shrink-0 ${
-                  !autoReplyState.enabled
-                    ? 'bg-rose-500'
-                    : autoReplyNeedsSetup
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-500'
-                }`}
-              />
+              {!autoReplyState.enabled ? (
+                <Power size={11} />
+              ) : autoReplyPaused ? (
+                <PauseCircle size={11} />
+              ) : (
+                <ShieldCheck size={11} />
+              )}
               <span>
                 {!autoReplyState.enabled
-                  ? 'AUTO REPLY OFF'
-                  : autoReplyNeedsSetup
-                    ? 'AUTO: SETUP'
-                    : 'AUTO REPLY ACTIVE'}
+                  ? 'AUTO OFF'
+                  : autoReplyPaused
+                    ? 'AUTO PAUSED'
+                    : autoReplyNeedsSetup
+                      ? 'AUTO SETUP'
+                      : 'AUTO ACTIVE'}
               </span>
             </button>
           </div>
@@ -1887,10 +1954,10 @@ export default function MobileApp() {
                 onClick={() => setShowModelPopover((v) => !v)}
                 aria-expanded={showModelPopover}
                 aria-haspopup="dialog"
-                className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 cursor-pointer"
+                className="flex h-10 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2.5 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 cursor-pointer"
                 aria-label="Choose AI model"
               >
-                <Brain size={13} className="text-cyan-600 dark:text-cyan-400" />
+                <Brain size={14} className="text-cyan-600 dark:text-cyan-400" />
                 <span className="hidden sm:inline max-w-[7rem] truncate uppercase">{brainName}</span>
                 <ChevronDown size={11} />
               </button>
@@ -1903,7 +1970,7 @@ export default function MobileApp() {
                     exit={{ opacity: 0, y: -6 }}
                     role="dialog"
                     aria-label="AI models"
-                    className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-9 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                    className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-11 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
                   >
                     <div className="mb-2.5 flex items-center justify-between">
                       <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
@@ -1977,9 +2044,9 @@ export default function MobileApp() {
               onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
               aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={isDarkMode ? 'Light mode' : 'Dark mode'}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
             >
-              {isDarkMode ? <Sun size={14} /> : <Moon size={14} />}
+              {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
             </button>
 
             {/* Settings Button */}
@@ -1995,17 +2062,17 @@ export default function MobileApp() {
                   setShowSettings(true);
                 }
               }}
-              className={`flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
+              className={`flex h-10 w-10 sm:w-auto sm:px-3 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
                 showSettings
                   ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
               }`}
-              title="MYRAA Configuration"
+              title={`${BRAND_NAME} Configuration`}
               aria-label="Settings"
               aria-expanded={showSettings}
               aria-haspopup="dialog"
             >
-              <SettingsIcon size={14} />
+              <SettingsIcon size={15} />
               <span className="hidden sm:inline text-[10px] tracking-wider">SETTINGS</span>
             </button>
           </div>
@@ -2019,11 +2086,7 @@ export default function MobileApp() {
         >
           <div className="flex w-full items-center justify-between px-1">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 backdrop-blur">
-              <span
-                className={`h-1.5 w-1.5 rounded-xs ${
-                  liveState !== 'disconnected' ? 'bg-cyan-400' : 'bg-emerald-500'
-                }`}
-              />
+              <Sparkles size={11} className="text-cyan-600 dark:text-cyan-400" />
               <span id="presence">{presenceLabel}</span>
             </span>
 
@@ -2196,7 +2259,7 @@ export default function MobileApp() {
               >
                 <CircleAlert className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" size={16} />
                 <div className="min-w-0 flex-1">
-                  <h4 className="text-xs font-semibold text-rose-800 dark:text-rose-300">MYRAA needs attention</h4>
+                  <h4 className="text-xs font-semibold text-rose-800 dark:text-rose-300">{BRAND_NAME} needs attention</h4>
                   <p className="text-xs text-rose-700 dark:text-rose-200 mt-0.5 leading-relaxed break-words">{errorText}</p>
                   <button
                     type="button"
@@ -2221,17 +2284,25 @@ export default function MobileApp() {
           <div className="grid grid-cols-4 gap-1.5 w-full" role="group" aria-label="Quick dashboard controls">
             <button
               type="button"
-              onClick={() => handleConfigureAutoReply({ enabled: !autoReplyState.enabled })}
-              aria-pressed={autoReplyState.enabled}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
-                autoReplyState.enabled
-                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
-                  : 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+              onClick={() => {
+                if (autoReplyPaused) {
+                  handleConfigureAutoReply({ pauseMinutes: 0 });
+                } else {
+                  handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
+                }
+              }}
+              aria-pressed={autoReplyState.enabled && !autoReplyPaused}
+              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+                !autoReplyState.enabled
+                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                  : autoReplyPaused
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                    : 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
               }`}
             >
-              <Power size={15} />
+              {autoReplyPaused ? <PauseCircle size={15} /> : <Power size={15} />}
               <span className="truncate w-full text-center">
-                {autoReplyState.enabled ? 'AUTO: ON' : 'AUTO: OFF'}
+                {!autoReplyState.enabled ? 'AUTO: OFF' : autoReplyPaused ? 'PAUSED' : 'AUTO: ON'}
               </span>
             </button>
 
@@ -2349,16 +2420,16 @@ export default function MobileApp() {
               ref={textInputRef}
               value={textMessage}
               onChange={(event) => setTextMessage(event.target.value)}
-              aria-label="Message MYRAA"
+              aria-label={`Message ${BRAND_NAME}`}
               placeholder="Ask in Hindi, বাংলা, Hinglish, or English..."
-              className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
+              className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
             />
             <button
               id="send"
               type="submit"
               aria-label="Send message"
               disabled={liveState === 'connecting' || textBusy}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-600 dark:bg-cyan-500/20 text-white dark:text-cyan-200 border border-cyan-500/40 transition hover:bg-cyan-700 dark:hover:bg-cyan-500/35 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-600 dark:bg-cyan-500/20 text-white dark:text-cyan-200 border border-cyan-500/40 transition hover:bg-cyan-700 dark:hover:bg-cyan-500/35 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               <Send size={15} />
             </button>
@@ -2371,7 +2442,7 @@ export default function MobileApp() {
             <section
               role="dialog"
               aria-modal="true"
-              aria-label="Phone controls and MYRAA hub"
+              aria-label={`Phone controls and ${BRAND_NAME} hub`}
               className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-cyan-400/25 bg-white dark:bg-slate-950 p-4 sm:p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-2.5">
@@ -2534,44 +2605,133 @@ export default function MobileApp() {
                 </div>
               </div>
 
-              {/* Developer Identity & Community */}
+              {/* WhatsApp Auto-Reply Quick Pause & Filter */}
               <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] p-3 space-y-2">
                 <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <span>Developed by SK SEFA OFFICIAL</span>
-                  <span className="text-cyan-600 dark:text-cyan-400">HACK ADVANCE</span>
+                  <span>WhatsApp Auto-Reply</span>
+                  <span
+                    className={
+                      !autoReplyState.enabled
+                        ? 'text-rose-600 dark:text-rose-300'
+                        : autoReplyPaused
+                          ? 'text-amber-600 dark:text-amber-300'
+                          : 'text-emerald-600 dark:text-emerald-300'
+                    }
+                  >
+                    {!autoReplyState.enabled
+                      ? 'OFF'
+                      : autoReplyPaused
+                        ? 'PAUSED'
+                        : autoReplyState.conversationRuleMode === 'only_selected'
+                          ? 'ONLY SELECTED'
+                          : autoReplyState.conversationRuleMode === 'except_selected'
+                            ? 'FILTERED'
+                            : 'ACTIVE (ALL)'}
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-4 gap-1.5 text-[11px] font-mono">
                   <button
                     type="button"
-                    onClick={() => openExternalUrl('https://youtube.com/@sksefa.official')}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-2 text-left cursor-pointer"
+                    onClick={() => handleConfigureAutoReply({ enabled: true, pauseMinutes: 0 })}
+                    className={`rounded-lg border py-1.5 cursor-pointer ${
+                      autoReplyState.enabled && !autoReplyPaused
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/5'
+                    }`}
                   >
-                    <span className="font-semibold truncate">SK SEFA OFFICIAL</span>
-                    <ExternalLink size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+                    Resume
                   </button>
                   <button
                     type="button"
-                    onClick={() => openExternalUrl('https://youtube.com/@hackingcyber-q4s')}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-2 text-left cursor-pointer"
+                    onClick={() => handleConfigureAutoReply({ enabled: true, pauseMinutes: 15 })}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 py-1.5 cursor-pointer hover:border-amber-400/50"
                   >
-                    <span className="font-semibold truncate">HACKING CYBER</span>
-                    <ExternalLink size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+                    15m Pause
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleConfigureAutoReply({ enabled: true, pauseMinutes: 60 })}
+                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 py-1.5 cursor-pointer hover:border-amber-400/50"
+                  >
+                    1h Pause
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleConfigureAutoReply({ enabled: true, pauseMinutes: -1 })}
+                    className={`rounded-lg border py-1.5 cursor-pointer ${
+                      autoReplyPaused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0)
+                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/5'
+                    }`}
+                  >
+                    Pause
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+              </div>
+
+              {/* Official YouTube, WhatsApp Channel & Developer Hub */}
+              <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] p-3 space-y-2.5">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span>Developed by {DEVELOPER_CREDIT}</span>
+                  <span className="text-cyan-600 dark:text-cyan-400">{BRAND_NAME}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <button
                     type="button"
-                    onClick={() => openExternalUrl('https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2')}
-                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                    onClick={() => openExternalUrl(YOUTUBE_CHANNEL_URL)}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/5 dark:bg-red-500/10 px-3 py-2.5 text-left cursor-pointer hover:border-red-500/50"
                   >
-                    WhatsApp Group 01
+                    <span className="flex items-center gap-2 min-w-0">
+                      <YouTubeBrandIcon size={18} className="shrink-0" />
+                      <span className="font-semibold truncate">Official YouTube Channel</span>
+                    </span>
+                    <ExternalLink size={12} className="shrink-0 text-red-600 dark:text-red-400" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => openExternalUrl('https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&p=a&iam=2')}
-                    className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                    onClick={() => {
+                      const url = ext.whatsappChannelUrl?.trim() || '';
+                      if (url && isValidWhatsAppChannelUrl(url)) {
+                        openExternalUrl(url);
+                      } else {
+                        setShowDeviceDeck(false);
+                        setSettingsSection('about');
+                        setShowSettings(true);
+                        setNoticeText('Set your official WhatsApp Channel URL in Settings → About.');
+                      }
+                    }}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/10 px-3 py-2.5 text-left cursor-pointer hover:border-emerald-500/50"
                   >
-                    WhatsApp Group 02
+                    <span className="flex items-center gap-2 min-w-0">
+                      <WhatsAppBrandIcon size={18} className="shrink-0" />
+                      <span className="font-semibold truncate">
+                        {ext.whatsappChannelUrl ? 'Official WhatsApp Channel' : 'Set WhatsApp Channel'}
+                      </span>
+                    </span>
+                    <ExternalLink size={12} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1.5 text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <YouTubeBrandIcon size={12} /> Creator
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(WHATSAPP_GROUP_1_URL)}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    <WhatsAppBrandIcon size={12} /> Group 01
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(WHATSAPP_GROUP_2_URL)}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    <WhatsAppBrandIcon size={12} /> Group 02
                   </button>
                 </div>
               </div>
@@ -2609,7 +2769,7 @@ export default function MobileApp() {
                   nativeState.history.map((turn, i) => (
                     <article key={`${turn.at ?? i}:${i}`} className="rounded-xl border border-white/5 bg-white/[0.02] p-3">
                       <p className="mb-1 text-[10px] font-mono uppercase tracking-widest text-cyan-300/80">
-                        {turn.role === 'user' ? 'You' : 'MYRAA'}
+                        {turn.role === 'user' ? 'You' : BRAND_NAME}
                       </p>
                       <p className="whitespace-pre-wrap break-words text-xs sm:text-sm text-slate-200">{turn.text}</p>
                     </article>
@@ -2656,7 +2816,7 @@ export default function MobileApp() {
 
               <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
                 <div className="text-xs font-medium text-white">
-                  Active Stage: {avatarLoaded ? customModelLabel || 'Evelyn (3D PMX)' : 'DARK MYRAA Holographic Core'}
+                  Active Stage: {avatarLoaded ? customModelLabel || 'Evelyn (3D PMX)' : `${BRAND_NAME} Holographic Core`}
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   Import a local MMD character (.pmx and textures) from your phone storage, or switch theme atmosphere and poses. Imported models stay privately on your phone.
@@ -2777,12 +2937,14 @@ export default function MobileApp() {
               className="relative z-10 w-[min(92vw,440px)] rounded-3xl border border-white/10 bg-white/[0.04] p-6 sm:p-8 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl"
             >
               <div className="mb-5 flex flex-col items-center text-center">
-                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/30 to-cyan-500/20 ring-1 ring-white/10">
-                  <KeyRound className="h-5 w-5 text-indigo-200" />
-                </div>
-                <h1 className="text-xl font-semibold tracking-tight">Welcome to MYRAA</h1>
+                <img
+                  src={darkMaskLogo}
+                  alt={BRAND_NAME}
+                  className="mb-3 h-14 w-14 rounded-2xl object-cover ring-1 ring-cyan-400/40"
+                />
+                <h1 className="text-xl font-semibold tracking-tight">Welcome to {BRAND_NAME}</h1>
                 <p className="mt-2 text-xs sm:text-sm leading-relaxed text-white/60">
-                  MYRAA runs on your own Google Gemini API key. Paste it below to start chatting. It is encrypted inside Android Keystore.
+                  {BRAND_NAME} runs on your own Google Gemini API key. Paste it below to start chatting. It is encrypted inside Android Keystore.
                 </p>
               </div>
 
@@ -2910,7 +3072,7 @@ function MobileOnboarding({
       className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
-      aria-label="MYRAA Welcome Setup"
+      aria-label={`${BRAND_NAME} Welcome Setup`}
     >
       <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[#07080d]/95 p-6 text-left shadow-2xl">
         <div className="mb-5 flex gap-1.5">
@@ -2923,10 +3085,10 @@ function MobileOnboarding({
           <div className="space-y-3">
             <div className="flex items-center gap-2.5 text-cyan-300">
               <Sparkles size={20} />
-              <h2 className="font-display text-lg font-medium text-white">Hi, I&apos;m MYRAA</h2>
+              <h2 className="font-display text-lg font-medium text-white">Hi, I&apos;m {BRAND_NAME}</h2>
             </div>
             <p className="text-xs sm:text-sm leading-relaxed text-slate-300">
-              I&apos;m your DARK MYRAA companion on Android. I can chat in Hindi, Hinglish or English, open apps, search YouTube and prepare WhatsApp drafts with your permission.
+              I&apos;m your {BRAND_NAME} companion on Android. I can chat in Hindi, Bengali, Hinglish or English, open apps, search YouTube and prepare WhatsApp drafts with your permission.
             </p>
           </div>
         )}

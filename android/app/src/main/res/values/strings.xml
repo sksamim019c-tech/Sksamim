@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="myraa_accessibility_desc">Allows DARK MYRAA (Sefa AI) to read the active WhatsApp chat message and send your automatic reply only when WhatsApp Auto-Reply and Direct In-Chat Reply are turned on by you.</string>
+    <string name="myraa_accessibility_desc">Allows DARK MASK AI to read the active WhatsApp chat message and send your automatic reply only when WhatsApp Auto-Reply and Direct In-Chat Reply are turned on by you.</string>
 </resources>

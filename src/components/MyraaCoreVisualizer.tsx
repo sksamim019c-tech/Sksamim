@@ -548,7 +548,7 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
           {computedStatus}
         </span>
         <span className="font-display text-[10px] tracking-[0.34em] uppercase text-slate-500 dark:text-slate-400/80">
-          SEFA AI · MYRAA
+          DARK MASK AI
         </span>
       </div>
     </div>

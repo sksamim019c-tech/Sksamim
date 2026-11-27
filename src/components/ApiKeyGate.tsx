@@ -11,6 +11,7 @@
 
 import { useEffect, useState, type ReactNode, type FormEvent } from "react";
 import { KeyRound, Loader2, ExternalLink, ShieldCheck } from "lucide-react";
+import darkMaskLogo from "../assets/images/dark_mask_logo_1795772669254.jpg";
 
 type Phase = "checking" | "needsKey" | "ready";
 
@@ -25,13 +26,13 @@ async function readJsonResponse(res: Response): Promise<ApiResponse> {
   const body = await res.text();
   if (!contentType.includes("application/json") || !body.trim()) {
     throw new Error(
-      "MYRAA backend is not running. Start the main app with npm run dev and open http://localhost:3000.",
+      "DARK MASK AI backend is not running. Start the main app with npm run dev and open http://localhost:3000.",
     );
   }
   try {
     return JSON.parse(body) as ApiResponse;
   } catch {
-    throw new Error("MYRAA backend returned an invalid response. Restart the main app and try again.");
+    throw new Error("DARK MASK AI backend returned an invalid response. Restart the main app and try again.");
   }
 }
 
@@ -95,7 +96,7 @@ export function ApiKeyGate({ children }: { children: ReactNode }) {
       {phase === "checking" ? (
         <div className="flex flex-col items-center gap-4 text-white/60">
           <Loader2 className="h-7 w-7 animate-spin" />
-          <span className="text-sm tracking-wide">Starting MYRAA…</span>
+          <span className="text-sm tracking-wide">Starting DARK MASK AI…</span>
         </div>
       ) : (
         <form
@@ -104,12 +105,18 @@ export function ApiKeyGate({ children }: { children: ReactNode }) {
           className="relative z-10 w-[min(92vw,460px)] rounded-3xl border border-white/10 bg-white/[0.04] p-8 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl"
         >
           <div className="mb-6 flex flex-col items-center text-center">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/30 to-cyan-500/20 ring-1 ring-white/10">
-              <KeyRound className="h-6 w-6 text-indigo-200" />
+            <div className="mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-500/30 to-cyan-500/20 ring-1 ring-white/15 shadow-lg">
+              <img
+                src={darkMaskLogo}
+                alt="DARK MASK AI logo"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+              <KeyRound className="hidden h-6 w-6 text-indigo-200" />
             </div>
-            <h1 className="text-xl font-semibold tracking-tight">Welcome to MYRAA</h1>
+            <h1 className="text-xl font-semibold tracking-tight">Welcome to DARK MASK AI</h1>
             <p className="mt-2 text-sm leading-relaxed text-white/55">
-              MYRAA runs on your own Google Gemini API key. Paste it below to get
+              DARK MASK AI runs on your own Google Gemini API key. Paste it below to get
               started. It is stored encrypted on this PC and used to contact Google.
             </p>
           </div>

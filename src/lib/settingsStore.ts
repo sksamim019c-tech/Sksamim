@@ -30,7 +30,7 @@ export interface MyraaSettings {
 export const DEFAULT_SETTINGS: MyraaSettings = {
   autoStart: false,
   wakeWordEnabled: false,
-  wakePhrase: "hey myraa",
+  wakePhrase: "hey dark mask",
   micDeviceId: "",
   sensitivity: 60,
   animations: true,

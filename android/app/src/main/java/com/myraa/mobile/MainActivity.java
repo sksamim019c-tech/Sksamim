@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
   private SpeechRecognizer speechRecognizer;
   private boolean speechDictationActive;
   private boolean wakeWordEnabled;
-  private String wakeWordPhrase = "hey myraa";
+  private String wakeWordPhrase = "hey dark mask";
   private int wakeWordSensitivity = 60;
   private String wakeWordLanguage = "hi-IN";
   private long lastWakeTriggerAt;
@@ -140,7 +140,7 @@ public class MainActivity extends Activity {
     try {
       personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8);
     } catch (Exception ignored) {
-      personality = "You are MYRAA. Match Hindi, Bengali, Hinglish or English. Be honest about your capabilities.";
+      personality = "You are DARK MASK AI. Match Hindi, Bengali, Hinglish or English. Be honest about your capabilities.";
     }
     tts = new TextToSpeech(this, status -> {
       ttsReady = status == TextToSpeech.SUCCESS;
@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
         if (++rendererFailures <= 2) createWebView();
         else {
           TextView message = new TextView(MainActivity.this);
-          message.setText("MYRAA's graphics engine stopped. Your settings and history are safe. Tap to retry, or restart the app.");
+          message.setText("DARK MASK AI's graphics engine stopped. Your settings and history are safe. Tap to retry, or restart the app.");
           message.setPadding(30, 60, 30, 30);
           message.setOnClickListener(v -> { rendererFailures = 0; createWebView(); });
           setContentView(message);
@@ -250,7 +250,7 @@ public class MainActivity extends Activity {
         return true;
       }
       @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-        new AlertDialog.Builder(MainActivity.this).setTitle("MYRAA").setMessage(message)
+        new AlertDialog.Builder(MainActivity.this).setTitle("DARK MASK AI").setMessage(message)
           .setPositiveButton("Confirm", (d, w) -> result.confirm()).setNegativeButton("Cancel", (d, w) -> result.cancel())
           .setOnCancelListener(d -> result.cancel()).show();
         return true;
@@ -320,6 +320,7 @@ public class MainActivity extends Activity {
     boolean directGranted = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
     boolean directReplyEnabled = prefs.getBoolean("whatsappDirectReplyEnabled", true);
+    boolean autoReplyPaused = AutoReplyBrain.isAutoReplyPaused(prefs);
     boolean keyConfigured = prefs.contains("keyCipher");
     return json(
       "notificationAccessGranted", notifGranted,
@@ -331,8 +332,10 @@ public class MainActivity extends Activity {
       "liveServiceRunning", LiveVoiceService.running,
       "foregroundServiceRunning", AutoReplyForegroundService.running,
       "keyConfigured", keyConfigured,
-      "autoReplyActive", autoReplyEnabled && keyConfigured && (notifGranted || (directGranted && directReplyEnabled)),
-      "directReplyActive", directGranted && autoReplyEnabled && directReplyEnabled && keyConfigured,
+      "autoReplyPaused", autoReplyPaused,
+      "autoReplyPausedUntil", AutoReplyBrain.getPausedUntil(prefs),
+      "autoReplyActive", autoReplyEnabled && !autoReplyPaused && keyConfigured && (notifGranted || (directGranted && directReplyEnabled)),
+      "directReplyActive", directGranted && autoReplyEnabled && !autoReplyPaused && directReplyEnabled && keyConfigured,
       "speechRecognizerAvailable", SpeechRecognizer.isRecognitionAvailable(this),
       "micPermissionGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     );
@@ -382,6 +385,8 @@ public class MainActivity extends Activity {
       "proactivity", prefs.getString("proactivity", "balanced"),
       "backgroundModel", prefs.getString("backgroundModel", "auto"),
       "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
+      "whatsappAutoReplyPaused", AutoReplyBrain.isAutoReplyPaused(prefs),
+      "whatsappAutoReplyPausedUntil", AutoReplyBrain.getPausedUntil(prefs),
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
       "whatsappAutoReplyGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "whatsappDirectReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
@@ -396,11 +401,16 @@ public class MainActivity extends Activity {
   }
 
   private JSONObject whatsAppAutoReplyStateJson() {
+    boolean paused = AutoReplyBrain.isAutoReplyPaused(prefs);
+    long pausedUntil = AutoReplyBrain.getPausedUntil(prefs);
     JSONObject obj = json(
       "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
+      "paused", paused,
+      "pausedUntil", pausedUntil,
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
       "includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false),
       "directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true),
+      "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
       "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
@@ -409,6 +419,12 @@ public class MainActivity extends Activity {
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "foregroundServiceRunning", AutoReplyForegroundService.running
     );
+    try {
+      JSONArray selected = new JSONArray();
+      List<String> contacts = AutoReplyBrain.parseSelectedContacts(prefs);
+      for (int i = 0; i < contacts.size(); i++) selected.put(contacts.get(i));
+      obj.put("selectedConversations", selected);
+    } catch (Exception ignored) {}
     try { obj.put("logs", new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]"))); }
     catch (Exception ignored) { try { obj.put("logs", new JSONArray()); } catch (Exception unused) {} }
     return obj;
@@ -502,7 +518,7 @@ public class MainActivity extends Activity {
       runOnUiThread(() -> {
         stopNativeSpeechRecognizer();
         cancelLive();
-        if (!foreground) { emit(json("type", "live-error", "id", id, "message", "Open MYRAA to start live voice.")); return; }
+        if (!foreground) { emit(json("type", "live-error", "id", id, "message", "Open DARK MASK AI to start live voice.")); return; }
         ArrayList<String> needed = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -514,7 +530,7 @@ public class MainActivity extends Activity {
       if (args == null || args.length() > 10000) return;
       runOnUiThread(() -> {
         if (!foreground && !LiveVoiceService.overlayVisible) {
-          emit(json("type", "mobile-action-result", "id", id, "result", json("status", "permission_required", "message", "Return to MYRAA or enable Floating voice controls in Settings to switch apps by voice while MYRAA is behind another app.")));
+          emit(json("type", "mobile-action-result", "id", id, "result", json("status", "permission_required", "message", "Return to DARK MASK AI or enable Floating voice controls in Settings to switch apps by voice while DARK MASK AI is behind another app.")));
           return;
         }
         try {
@@ -574,7 +590,10 @@ public class MainActivity extends Activity {
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (!"https".equals(uri.getScheme())) return;
         if (!host.equals("youtube.com") && !host.equals("www.youtube.com") && !host.equals("m.youtube.com")
-            && !host.equals("youtu.be") && !host.equals("chat.whatsapp.com") && !host.equals("aistudio.google.com")) return;
+            && !host.equals("youtu.be")
+            && !host.equals("whatsapp.com") && !host.equals("www.whatsapp.com")
+            && !host.equals("chat.whatsapp.com") && !host.equals("wa.me")
+            && !host.equals("aistudio.google.com")) return;
         runOnUiThread(() -> {
           try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
         });
@@ -632,7 +651,7 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void setWakeWordConfig(final boolean enabled, final String phrase, final int sensitivity, final String language) {
       runOnUiThread(() -> {
         wakeWordEnabled = enabled;
-        wakeWordPhrase = (phrase == null || phrase.trim().isEmpty()) ? "hey myraa" : phrase.trim().toLowerCase(Locale.ROOT);
+        wakeWordPhrase = (phrase == null || phrase.trim().isEmpty()) ? "hey dark mask" : phrase.trim().toLowerCase(Locale.ROOT);
         wakeWordSensitivity = Math.max(0, Math.min(100, sensitivity));
         wakeWordLanguage = (language == null || language.trim().isEmpty()) ? "hi-IN" : language.trim();
         if (!enabled) {
@@ -654,12 +673,46 @@ public class MainActivity extends Activity {
         boolean autoSend = input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
         boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
-        prefs.edit()
+        SharedPreferences.Editor edit = prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
-          .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
-          .commit();
+          .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled);
+
+        if (input.has("pausedUntil")) {
+          edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, input.optLong("pausedUntil", 0L));
+        } else if (input.has("pauseMinutes")) {
+          int mins = input.optInt("pauseMinutes", 0);
+          if (mins < 0) edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, -1L);
+          else if (mins == 0) edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, 0L);
+          else edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, System.currentTimeMillis() + (mins * 60000L));
+        }
+
+        if (input.has("ruleMode")) {
+          String rawMode = input.optString("ruleMode", "all");
+          String validMode = ("only_selected".equals(rawMode) || "except_selected".equals(rawMode)) ? rawMode : "all";
+          edit.putString(AutoReplyBrain.KEY_RULE_MODE, validMode);
+        }
+
+        if (input.has("selectedConversations")) {
+          JSONArray cleaned = new JSONArray();
+          JSONArray arr = input.optJSONArray("selectedConversations");
+          if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+              String entry = arr.optString(i, "").trim();
+              if (!entry.isEmpty()) cleaned.put(entry);
+            }
+          } else {
+            String csv = input.optString("selectedConversations", "");
+            for (String piece : csv.split("[,\\n]+")) {
+              String entry = piece.trim();
+              if (!entry.isEmpty()) cleaned.put(entry);
+            }
+          }
+          edit.putString(AutoReplyBrain.KEY_SELECTED_CONTACTS, cleaned.toString());
+        }
+
+        edit.commit();
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
           if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -743,7 +796,7 @@ public class MainActivity extends Activity {
 
   private void beginDictation(String langHint) {
     if (!foreground) {
-      emit(json("type", "voice-input-error", "message", "Open MYRAA to use voice input."));
+      emit(json("type", "voice-input-error", "message", "Open DARK MASK AI to use voice input."));
       return;
     }
     if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -855,7 +908,15 @@ public class MainActivity extends Activity {
       String text = matches.get(i);
       if (text == null) continue;
       String lower = text.toLowerCase(Locale.ROOT);
-      if (lower.contains(wakeWordPhrase) || lower.contains("hey myra") || lower.contains("हे मायरा") || lower.contains("मायरा")) {
+      if (lower.contains(wakeWordPhrase)
+          || lower.contains("hey dark mask")
+          || lower.contains("dark mask")
+          || lower.contains("डार्क मास्क")
+          || lower.contains("ডার্ক মাস্ক")
+          || lower.contains("hey myra")
+          || lower.contains("hey myraa")
+          || lower.contains("हे मायरा")
+          || lower.contains("मायरा")) {
         lastWakeTriggerAt = now;
         stopNativeSpeechRecognizer();
         emit(json("type", "wake-word-triggered", "transcript", text));
@@ -1160,8 +1221,8 @@ public class MainActivity extends Activity {
             "instruction", personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
-              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main Sefa AI hoon. Aapki personal AI assistant.\" If asked who created, built, developed, or owns you, say: \"I was developed by SK SEFA OFFICIAL.\""
-              + "\nYou are Sefa AI (MYRAA) on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
+              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" If asked who created, built, developed, or owns you, say: \"I was developed by SK SEFA OFFICIAL.\""
+              + "\nYou are DARK MASK AI on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
