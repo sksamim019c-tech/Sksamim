@@ -1,7 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, ScanFace } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Eye, ScanFace, VideoOff } from 'lucide-react';
 import type { LiveState, MyraaAudioSession } from '../../lib/audio';
 import type { SavedUserAvatar } from '../../lib/avatarStore';
+import {
+  FaceTracker,
+  NEUTRAL_FACE_POSE,
+  type FaceTrackingPose,
+} from '../../lib/faceTracker';
 import type { MyraaEmotion } from '../MyraaCoreVisualizer';
 
 export interface LiveTalkingAvatarProps {
@@ -13,6 +18,8 @@ export interface LiveTalkingAvatarProps {
   activeEmotion?: MyraaEmotion;
   isDarkMode?: boolean;
   animateBackground?: boolean;
+  externalPose?: FaceTrackingPose | null;
+  compactPreview?: boolean;
   onSwitchToOrb?: () => void;
   onRescanAvatar?: () => void;
 }
@@ -26,12 +33,22 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
   activeEmotion = 'idle',
   isDarkMode = true,
   animateBackground = true,
+  externalPose = null,
+  compactPreview = false,
   onSwitchToOrb,
   onRescanAvatar,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const trackerRef = useRef<FaceTracker | null>(null);
+
   const [imageReady, setImageReady] = useState(false);
+  const [liveCamTracking, setLiveCamTracking] = useState(false);
+  const [trackedPose, setTrackedPose] = useState<FaceTrackingPose>(NEUTRAL_FACE_POSE);
+
+  const activePose = externalPose ?? (liveCamTracking ? trackedPose : null);
 
   const liveRef = useRef({
     session,
@@ -42,6 +59,8 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
     isDarkMode,
     animateBackground,
     style: avatar.style,
+    pose: activePose,
+    compactPreview,
   });
   liveRef.current = {
     session,
@@ -52,7 +71,61 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
     isDarkMode,
     animateBackground,
     style: avatar.style,
+    pose: activePose,
+    compactPreview,
   };
+
+  const stopStageTracking = useCallback(() => {
+    trackerRef.current?.stop();
+    trackerRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          /* ignore */
+        }
+      });
+      streamRef.current = null;
+    }
+    if (hiddenVideoRef.current) {
+      hiddenVideoRef.current.srcObject = null;
+    }
+    setLiveCamTracking(false);
+    setTrackedPose(NEUTRAL_FACE_POSE);
+  }, []);
+
+  const toggleStageTracking = useCallback(async () => {
+    if (liveCamTracking) {
+      stopStageTracking();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setLiveCamTracking(true);
+      const vid = hiddenVideoRef.current;
+      if (vid) {
+        vid.srcObject = stream;
+        await vid.play().catch(() => undefined);
+        const tracker = new FaceTracker((pose) => setTrackedPose(pose));
+        trackerRef.current = tracker;
+        tracker.start(vid);
+      }
+    } catch {
+      stopStageTracking();
+    }
+  }, [liveCamTracking, stopStageTracking]);
+
+  useEffect(() => {
+    return () => {
+      stopStageTracking();
+    };
+  }, [stopStageTracking]);
 
   useEffect(() => {
     setImageReady(false);
@@ -100,8 +173,8 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
       const parent = canvas.parentElement;
       if (!parent) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(260, parent.clientWidth);
-      const h = Math.max(280, parent.clientHeight);
+      const w = Math.max(180, parent.clientWidth);
+      const h = Math.max(180, parent.clientHeight);
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
     };
@@ -122,6 +195,8 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
         isDarkMode: dark,
         animateBackground: anim,
         style,
+        pose,
+        compactPreview: compact,
       } = liveRef.current;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -133,14 +208,14 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
       const isListening = liveState === 'listening';
       const isThinking = cState === 'thinking';
 
-      // Sample real-time voice amplitude from outputAnalyser (or natural syllable cadence during local TTS)
+      // Sample real-time voice amplitude from outputAnalyser (or syllable cadence during local TTS)
       let rawSpeech = 0;
       if (sess?.outputAnalyser && isSpeaking) {
         try {
           sess.outputAnalyser.getByteFrequencyData(spectrum);
           let speechBand = 0;
           for (let i = 2; i < 24; i++) speechBand += spectrum[i];
-          rawSpeech = Math.min(1, speechBand / (22 * 160));
+          rawSpeech = Math.min(1, speechBand / (22 * 155));
         } catch {
           rawSpeech = 0;
         }
@@ -163,30 +238,39 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
           rawSpeech = 0;
         }
       }
-      smoothSpeech += (rawSpeech - smoothSpeech) * (isSpeaking ? 0.34 : 0.14);
 
-      // Autonomous blinking cycle
+      if (pose?.detected && !isSpeaking) {
+        rawSpeech = Math.max(rawSpeech, pose.mouthOpen * 0.8);
+      }
+      smoothSpeech += (rawSpeech - smoothSpeech) * (isSpeaking ? 0.36 : 0.2);
+
+      // Autonomous blinking combined with live camera blink tracking
       if (now >= nextBlinkAt) {
-        blinkProgress += 0.18;
+        blinkProgress += 0.2;
         if (blinkProgress >= Math.PI) {
           blinkProgress = 0;
           nextBlinkAt = now + 2600 + Math.random() * 2400;
         }
       }
-      const blinkAmount = blinkProgress > 0 ? Math.sin(blinkProgress) : 0;
+      const autoBlink = blinkProgress > 0 ? Math.sin(blinkProgress) : 0;
+      const blinkL = pose?.detected ? Math.max(autoBlink, pose.blinkLeft) : autoBlink;
+      const blinkR = pose?.detected ? Math.max(autoBlink, pose.blinkRight) : autoBlink;
 
       smoothPointerX += (pointerX - smoothPointerX) * 0.08;
       smoothPointerY += (pointerY - smoothPointerY) * 0.08;
+
+      const gazeX = pose?.detected ? pose.gazeX : smoothPointerX * 0.65;
+      const gazeY = pose?.detected ? pose.gazeY : smoothPointerY * 0.5;
 
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
 
       const cx = w / 2;
-      const cy = h * 0.46;
-      const portraitRadius = Math.min(w * 0.36, h * 0.33, 185);
+      const cy = compact ? h * 0.47 : h * 0.44;
+      const portraitRadius = Math.min(w * 0.37, h * (compact ? 0.36 : 0.32), 180);
 
-      // 1. Holographic energy rings behind avatar (matching Screen 4/8 & 5)
+      // 1. Holographic energy rings behind avatar
       const glowColor = isSpeaking
         ? 'rgba(34, 211, 238, 0.34)'
         : isListening
@@ -224,120 +308,181 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // 2. Natural head tilt, breathing, and talking nod motion
-      const headSwayX = Math.sin(t * 1.05) * 2.5 + smoothPointerX * 5 + (isSpeaking ? Math.sin(t * 4.2) * 2.2 : 0);
+      // 2. Natural head tilt driven by live face tracking or gentle organic motion
+      const headSwayX =
+        (pose?.detected ? pose.yaw * portraitRadius * 0.11 : smoothPointerX * 5) +
+        Math.sin(t * 1.05) * 2.0 +
+        (isSpeaking ? Math.sin(t * 4.2) * 2.0 : 0);
       const headSwayY =
-        Math.cos(t * 1.35) * 2.2 +
-        smoothPointerY * 3.5 +
+        (pose?.detected ? pose.pitch * portraitRadius * 0.09 : smoothPointerY * 3.5) +
+        Math.cos(t * 1.35) * 2.0 +
         (isSpeaking ? -Math.abs(Math.sin(t * 6.5)) * smoothSpeech * 4 : 0);
       const headRot =
-        Math.sin(t * 0.9) * 0.014 +
-        smoothPointerX * 0.025 +
+        (pose?.detected ? pose.roll * 0.45 + pose.yaw * 0.05 : smoothPointerX * 0.025) +
+        Math.sin(t * 0.9) * 0.012 +
         (emotion === 'curious' ? 0.045 : 0) +
         (isSpeaking ? Math.sin(t * 3.6) * 0.018 * smoothSpeech : 0);
 
+      ctx.save();
+      ctx.translate(cx + headSwayX, cy + headSwayY);
+      ctx.rotate(headRot);
+
+      // Circular futuristic avatar viewport
+      ctx.beginPath();
+      ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+
+      ctx.fillStyle = dark ? '#040b18' : '#0b182e';
+      ctx.fillRect(-portraitRadius, -portraitRadius, portraitRadius * 2, portraitRadius * 2);
+
+      // Optional saved procedural backdrop
       const img = imageRef.current;
       if (img && imageReady) {
-        ctx.save();
-        ctx.translate(cx + headSwayX, cy + headSwayY);
-        ctx.rotate(headRot);
-
-        // Soft glowing holographic frame mask
-        ctx.beginPath();
-        ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
-        ctx.closePath();
-        ctx.clip();
-
-        // Dark depth backdrop inside portrait frame
-        ctx.fillStyle = dark ? '#050c1a' : '#0b182e';
-        ctx.fillRect(-portraitRadius, -portraitRadius, portraitRadius * 2, portraitRadius * 2);
-
         const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
         const drawH = portraitRadius * 2.15;
         const drawW = drawH * aspect;
-        const imgX = -drawW / 2;
-        const imgY = -drawH * 0.49;
-
-        if (style === 'hologram') {
-          ctx.filter = 'contrast(1.08) saturate(0.95) brightness(1.04)';
-        } else if (style === 'studio') {
-          ctx.filter = 'contrast(1.05) saturate(1.06)';
-        } else {
-          ctx.filter = 'contrast(1.06) brightness(1.02)';
-        }
-        ctx.drawImage(img, imgX, imgY, drawW, drawH);
-        ctx.filter = 'none';
-
-        // Real-time animated jaw/mouth band deflection when speaking (lightweight pixel-region stretch!)
-        const mouthOffsetY = portraitRadius * 0.24;
-        const mouthWidth = portraitRadius * 0.46;
-        const mouthHeight = portraitRadius * 0.34;
-        if (smoothSpeech > 0.03) {
-          const jawDrop = smoothSpeech * (portraitRadius * 0.065);
-          // Subtle mouth opening & chin motion over lower face region
-          ctx.save();
-          ctx.beginPath();
-          ctx.ellipse(0, mouthOffsetY + jawDrop * 0.45, mouthWidth * 0.46, mouthHeight * 0.45, 0, 0, Math.PI * 2);
-          ctx.clip();
-          ctx.drawImage(img, imgX, imgY + jawDrop, drawW, drawH);
-          ctx.restore();
-
-          // Soft expressive mouth interior cavity shadow proportional to RMS voice energy
-          const openH = Math.max(1.2, smoothSpeech * portraitRadius * 0.055);
-          const openW = portraitRadius * (0.11 + smoothSpeech * 0.035);
-          const mouthGrad = ctx.createRadialGradient(0, mouthOffsetY - 1, 1, 0, mouthOffsetY, openW);
-          mouthGrad.addColorStop(0, `rgba(28, 12, 18, ${0.42 * smoothSpeech})`);
-          mouthGrad.addColorStop(0.65, `rgba(45, 18, 24, ${0.24 * smoothSpeech})`);
-          mouthGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = mouthGrad;
-          ctx.beginPath();
-          ctx.ellipse(0, mouthOffsetY + jawDrop * 0.25, openW, openH, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Autonomous subtle eyelid blink shading over upper eye zone
-        if (blinkAmount > 0.08) {
-          const eyeY = -portraitRadius * 0.14;
-          const eyeSpacing = portraitRadius * 0.25;
-          const lidH = portraitRadius * 0.075 * blinkAmount;
-          ctx.fillStyle = `rgba(18, 28, 44, ${0.38 * blinkAmount})`;
-          ctx.beginPath();
-          ctx.ellipse(-eyeSpacing, eyeY, portraitRadius * 0.11, lidH, 0, 0, Math.PI * 2);
-          ctx.ellipse(eyeSpacing, eyeY, portraitRadius * 0.11, lidH, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Holographic rim highlight + dark cyber vignette along portrait edge
-        const edgeGrad = ctx.createRadialGradient(0, 0, portraitRadius * 0.62, 0, 0, portraitRadius);
-        edgeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-        edgeGrad.addColorStop(0.84, style === 'hologram' ? 'rgba(6, 182, 212, 0.22)' : 'rgba(2, 6, 23, 0.35)');
-        edgeGrad.addColorStop(1, 'rgba(34, 211, 238, 0.58)');
-        ctx.fillStyle = edgeGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-
-        // Crisp glowing outer rim around portrait
-        ctx.save();
-        ctx.translate(cx + headSwayX, cy + headSwayY);
-        ctx.strokeStyle = isSpeaking
-          ? 'rgba(34, 211, 238, 0.9)'
-          : dark
-            ? 'rgba(56, 189, 248, 0.55)'
-            : 'rgba(2, 132, 199, 0.65)';
-        ctx.lineWidth = isSpeaking ? 2.5 : 1.75;
-        ctx.beginPath();
-        ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        ctx.globalAlpha = 0.82;
+        ctx.drawImage(img, -drawW / 2, -drawH * 0.49, drawW, drawH);
+        ctx.globalAlpha = 1;
       }
 
-      // 3. Synchronized Audio Waveform Ribbon underneath avatar (matching Screens 5 & 4/8)
-      const waveY = cy + portraitRadius + 28;
-      const barCount = 29;
-      const barSpacing = 6.5;
+      // Expressive futuristic holographic facial features layer (eyes, brows, nose bridge, lip-sync mouth)
+      const faceOffX = (pose?.detected ? pose.yaw : smoothPointerX * 0.25) * portraitRadius * 0.06;
+      const faceOffY = (pose?.detected ? pose.pitch : smoothPointerY * 0.2) * portraitRadius * 0.05;
+      const eyeY = -portraitRadius * 0.11 + faceOffY;
+      const eyeSpacing = portraitRadius * 0.21;
+      const eyeW = portraitRadius * 0.115;
+      const eyeH = portraitRadius * 0.068 * Math.max(0.08, 1 - blinkL * 0.92);
+      const eyeHR = portraitRadius * 0.068 * Math.max(0.08, 1 - blinkR * 0.92);
+
+      // Eyebrows reactive to emotion / thinking
+      const browLift =
+        (emotion === 'happy' || emotion === 'surprised' ? -portraitRadius * 0.025 : 0) +
+        (isThinking ? portraitRadius * 0.014 : 0);
+      ctx.strokeStyle = style === 'studio' ? '#93c5fd' : '#67e8f9';
+      ctx.lineWidth = Math.max(1.8, portraitRadius * 0.02);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-eyeSpacing - eyeW * 0.95 + faceOffX, eyeY - portraitRadius * 0.095 + browLift);
+      ctx.quadraticCurveTo(
+        -eyeSpacing + faceOffX,
+        eyeY - portraitRadius * 0.125 + browLift,
+        -eyeSpacing + eyeW * 0.8 + faceOffX,
+        eyeY - portraitRadius * 0.092 + browLift,
+      );
+      ctx.moveTo(eyeSpacing - eyeW * 0.8 + faceOffX, eyeY - portraitRadius * 0.092 + browLift);
+      ctx.quadraticCurveTo(
+        eyeSpacing + faceOffX,
+        eyeY - portraitRadius * 0.125 + browLift,
+        eyeSpacing + eyeW * 0.95 + faceOffX,
+        eyeY - portraitRadius * 0.095 + browLift,
+      );
+      ctx.stroke();
+
+      // Left & Right Glowing Holographic Eyes + Gaze Iris
+      [
+        { ex: -eyeSpacing + faceOffX, eh: eyeH },
+        { ex: eyeSpacing + faceOffX, eh: eyeHR },
+      ].forEach(({ ex, eh }) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(ex, eyeY, eyeW, eh, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(7, 22, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isSpeaking ? '#22d3ee' : '#38bdf8';
+        ctx.lineWidth = Math.max(1.4, portraitRadius * 0.014);
+        ctx.stroke();
+        ctx.clip();
+
+        const irisX = ex + gazeX * eyeW * 0.32;
+        const irisY = eyeY + gazeY * portraitRadius * 0.03;
+        const irisGrad = ctx.createRadialGradient(irisX, irisY, 1, irisX, irisY, eyeW * 0.48);
+        irisGrad.addColorStop(0, '#e0f2fe');
+        irisGrad.addColorStop(0.45, '#22d3ee');
+        irisGrad.addColorStop(1, '#0284c7');
+        ctx.fillStyle = irisGrad;
+        ctx.beginPath();
+        ctx.arc(irisX, irisY, eyeW * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Catchlight
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(irisX - eyeW * 0.14, irisY - eyeW * 0.14, eyeW * 0.12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // Subtle holographic nose bridge cue
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.4)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(faceOffX, eyeY + portraitRadius * 0.06);
+      ctx.lineTo(faceOffX - portraitRadius * 0.015, portraitRadius * 0.08 + faceOffY);
+      ctx.lineTo(faceOffX + portraitRadius * 0.025, portraitRadius * 0.095 + faceOffY);
+      ctx.stroke();
+
+      // Lip-synced Animated Mouth + Smile Contour
+      const mouthY = portraitRadius * 0.24 + faceOffY;
+      const mouthHalfW = portraitRadius * (0.145 + smoothSpeech * 0.025);
+      const smileLift = (emotion === 'happy' ? 0.04 : pose?.detected ? pose.smile * 0.035 : 0.015) * portraitRadius;
+      const openHalfH = Math.max(1.5, smoothSpeech * portraitRadius * 0.085);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(faceOffX - mouthHalfW, mouthY - smileLift * 0.4);
+      ctx.quadraticCurveTo(faceOffX, mouthY + openHalfH * 1.15 + smileLift * 0.4, faceOffX + mouthHalfW, mouthY - smileLift * 0.4);
+      ctx.quadraticCurveTo(faceOffX, mouthY - openHalfH * 0.85, faceOffX - mouthHalfW, mouthY - smileLift * 0.4);
+      ctx.closePath();
+
+      if (smoothSpeech > 0.06) {
+        ctx.fillStyle = `rgba(12, 42, 68, ${0.75 + smoothSpeech * 0.2})`;
+        ctx.fill();
+      }
+      ctx.strokeStyle = isSpeaking ? '#67e8f9' : '#38bdf8';
+      ctx.lineWidth = Math.max(1.8, portraitRadius * 0.018);
+      ctx.stroke();
+
+      // Inner vocal glow bar inside mouth when talking
+      if (smoothSpeech > 0.12) {
+        ctx.fillStyle = `rgba(34, 211, 238, ${0.42 * smoothSpeech})`;
+        ctx.beginPath();
+        ctx.ellipse(faceOffX, mouthY + openHalfH * 0.1, mouthHalfW * 0.55, Math.max(1.2, openHalfH * 0.42), 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Holographic rim highlight + dark cyber vignette along portrait edge
+      const edgeGrad = ctx.createRadialGradient(0, 0, portraitRadius * 0.62, 0, 0, portraitRadius);
+      edgeGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      edgeGrad.addColorStop(0.84, style === 'hologram' ? 'rgba(6, 182, 212, 0.22)' : 'rgba(2, 6, 23, 0.35)');
+      edgeGrad.addColorStop(1, 'rgba(34, 211, 238, 0.58)');
+      ctx.fillStyle = edgeGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+
+      // Crisp glowing outer rim around portrait
+      ctx.save();
+      ctx.translate(cx + headSwayX, cy + headSwayY);
+      ctx.strokeStyle = isSpeaking
+        ? 'rgba(34, 211, 238, 0.9)'
+        : dark
+          ? 'rgba(56, 189, 248, 0.55)'
+          : 'rgba(2, 132, 199, 0.65)';
+      ctx.lineWidth = isSpeaking ? 2.5 : 1.75;
+      ctx.beginPath();
+      ctx.arc(0, 0, portraitRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // 3. Synchronized Audio Waveform Ribbon underneath avatar
+      const waveY = cy + portraitRadius + (compact ? 18 : 26);
+      const barCount = compact ? 21 : 29;
+      const barSpacing = compact ? 5.5 : 6.5;
       const startX = cx - ((barCount - 1) * barSpacing) / 2;
       for (let i = 0; i < barCount; i++) {
         const centerDist = Math.abs(i - (barCount - 1) / 2) / ((barCount - 1) / 2);
@@ -350,7 +495,7 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
               ? Math.max(0.14, (0.22 + smoothSpeech * 1.4) * envelope * (0.65 + 0.35 * Math.sin(t * 7 + i * 0.4)))
               : 0.12 * envelope * (0.75 + 0.25 * Math.sin(t * 2.5 + i * 0.3));
 
-        const barH = Math.max(4, amp * 34);
+        const barH = Math.max(4, amp * (compact ? 24 : 34));
         ctx.fillStyle = isSpeaking
           ? `rgba(34, 211, 238, ${0.55 + envelope * 0.45})`
           : isListening
@@ -380,32 +525,50 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
   const statusText = useMemo(() => {
     if (characterState === 'thinking') return 'thinking...';
     if (characterState === 'talking' || localSpeaking || state === 'speaking') return 'speaking...';
+    if (activePose?.detected) return 'face tracked · listening';
     if (state === 'listening') return 'listening...';
     return 'online · neural avatar';
-  }, [characterState, localSpeaking, state]);
+  }, [activePose?.detected, characterState, localSpeaking, state]);
 
   return (
     <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden select-none">
+      <video ref={hiddenVideoRef} muted playsInline className="hidden" aria-hidden="true" />
       <canvas ref={canvasRef} className="w-full h-full block" aria-label="Personalized AI Talking Avatar" />
 
       {/* Subtle top-right quick view controls */}
-      {(onRescanAvatar || onSwitchToOrb) && (
+      {!compactPreview && (onRescanAvatar || onSwitchToOrb) && (
         <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void toggleStageTracking()}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-mono backdrop-blur-md cursor-pointer ${
+              liveCamTracking
+                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                : 'border-cyan-500/35 bg-slate-950/75 text-cyan-200 hover:bg-cyan-500/20'
+            }`}
+            title={liveCamTracking ? 'Stop live camera face tracking' : 'Track your face via front camera'}
+          >
+            {liveCamTracking ? <VideoOff size={12} /> : <Camera size={12} />}
+            <span className="hidden sm:inline">{liveCamTracking ? 'TRACKING ON' : 'TRACK FACE'}</span>
+          </button>
           {onRescanAvatar && (
             <button
               type="button"
               onClick={onRescanAvatar}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono text-cyan-200 backdrop-blur-md hover:bg-cyan-500/20 cursor-pointer"
-              title="Rescan 360° AI Avatar"
+              title="Open Real-Time Face Tracking Studio"
             >
               <ScanFace size={12} />
-              <span className="hidden sm:inline">RESCAN</span>
+              <span className="hidden sm:inline">STUDIO</span>
             </button>
           )}
           {onSwitchToOrb && (
             <button
               type="button"
-              onClick={onSwitchToOrb}
+              onClick={() => {
+                stopStageTracking();
+                onSwitchToOrb();
+              }}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/15 bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono text-slate-300 backdrop-blur-md hover:border-cyan-400/40 hover:text-white cursor-pointer"
               title="Switch to Holographic Orb"
             >
@@ -416,11 +579,13 @@ export const LiveTalkingAvatar: React.FC<LiveTalkingAvatarProps> = ({
         </div>
       )}
 
-      <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center text-center">
-        <span className="font-mono text-[10px] tracking-[0.22em] text-cyan-600 dark:text-cyan-300 uppercase">
-          {statusText}
-        </span>
-      </div>
+      {!compactPreview && (
+        <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 flex flex-col items-center text-center">
+          <span className="font-mono text-[10px] tracking-[0.22em] text-cyan-600 dark:text-cyan-300 uppercase">
+            {statusText}
+          </span>
+        </div>
+      )}
     </div>
   );
 };

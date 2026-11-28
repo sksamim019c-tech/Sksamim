@@ -79,6 +79,7 @@ export interface DeviceSnapshot {
 export interface PermissionStatus {
   microphone: boolean;
   camera?: boolean;
+  location?: boolean;
   contacts: boolean;
   notifications: boolean;
   notificationAccess: boolean;
@@ -188,6 +189,9 @@ export interface MobileBridge {
   requestFullPermissions?(): void;
   requestCameraAndMicPermissions?(): void;
   analyzeVisionImage?(id: string, payloadJson: string): void;
+  requestLocationPermission?(): void;
+  getCurrentLocation?(id: string): void;
+  queryLocationService?(id: string, payloadJson: string): void;
 }
 
 export interface MobileExtendedSettings {
@@ -422,7 +426,7 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   keyConfigured: false,
   keyVerified: false,
   voiceName: 'Aoede',
-  speakingStyle: 'anime',
+  speakingStyle: 'natural',
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,

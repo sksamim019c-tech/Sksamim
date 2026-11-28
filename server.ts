@@ -8,6 +8,7 @@ import * as fs from "fs";
 import { randomUUID } from "node:crypto";
 import { redactText } from './shared/redact';
 import { describeGoogleAuthError } from './shared/googleAuth';
+import { formatCurrentDateTimeContext, mergeTranscriptionChunk } from './shared/conversation';
 import dns from "node:dns/promises";
 import net from "node:net";
 import { execFileSync } from "node:child_process";
@@ -1398,6 +1399,403 @@ async function startServer() {
     }
   });
 
+  // ---- Real Location Intelligence Routes (Foreground, Explicit-User-Triggered) ----
+  const haversineMetersServer = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+    const R = 6371000;
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+
+  const formatDistanceServer = (meters: number): string => {
+    if (!Number.isFinite(meters) || meters < 0) return "Distance unavailable";
+    if (meters < 1000) return `${Math.max(1, Math.round(meters))} m`;
+    return `${(meters / 1000).toFixed(meters >= 10000 ? 1 : 2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")} km`;
+  };
+
+  const getGoogleMapsServerKey = (): string =>
+    (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || "").trim();
+
+  const validateCoords = (rawLat: unknown, rawLng: unknown): { lat: number; lng: number } | null => {
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return null;
+    }
+    return { lat, lng };
+  };
+
+  async function reverseGeocodeServer(lat: number, lng: number) {
+    const gKey = getGoogleMapsServerKey();
+    if (gKey) {
+      try {
+        const gRes = await fetch(
+          `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(gKey)}`,
+          { signal: AbortSignal.timeout(7000) },
+        );
+        const gJson = (await gRes.json()) as any;
+        const first = gJson?.results?.[0];
+        if (first?.formatted_address) {
+          const comps = Array.isArray(first.address_components) ? first.address_components : [];
+          const cityComp = comps.find((c: any) => Array.isArray(c.types) && (c.types.includes("locality") || c.types.includes("administrative_area_level_2")));
+          const areaComp = comps.find((c: any) => Array.isArray(c.types) && (c.types.includes("sublocality_level_1") || c.types.includes("neighborhood")));
+          return {
+            address: String(first.formatted_address),
+            city: String(cityComp?.long_name || ""),
+            area: String(areaComp?.long_name || ""),
+            provider: "google-geocoding",
+          };
+        }
+      } catch {
+        /* fallback cleanly to live Nominatim */
+      }
+    }
+
+    const nomRes = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+      {
+        headers: { "User-Agent": "DARK-MASK-AI/1.0 (https://localhost)" },
+        signal: AbortSignal.timeout(9000),
+      },
+    );
+    if (!nomRes.ok) {
+      throw new Error(`Reverse geocoding service unavailable (${nomRes.status}).`);
+    }
+    const nom = (await nomRes.json()) as any;
+    const addr = nom?.address || {};
+    const city = String(addr.city || addr.town || addr.village || addr.county || addr.state_district || "");
+    const area = String(addr.suburb || addr.neighbourhood || addr.road || "");
+    return {
+      address: String(nom?.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`),
+      city,
+      area,
+      provider: "openstreetmap-nominatim",
+    };
+  }
+
+  async function findNearbyPlacesServer(lat: number, lng: number, category: string, radiusMeters: number, queryText = "") {
+    const safeRadius = Math.max(500, Math.min(15000, Number(radiusMeters) || 5000));
+    const gKey = getGoogleMapsServerKey();
+
+    const googleTypesByCat: Record<string, string[]> = {
+      mall: ["shopping_mall", "department_store"],
+      shop: ["store", "supermarket", "convenience_store", "clothing_store", "electronics_store"],
+      restaurant: ["restaurant", "cafe", "bakery"],
+      hospital: ["hospital", "clinic"],
+      pharmacy: ["pharmacy"],
+      atm: ["atm", "bank"],
+      all: ["shopping_mall", "store", "supermarket", "restaurant", "hospital", "pharmacy", "atm"],
+    };
+
+    if (gKey) {
+      try {
+        const includedTypes = googleTypesByCat[category] || googleTypesByCat.all;
+        const gRes = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": gKey,
+            "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.primaryTypeDisplayName,places.currentOpeningHours.openNow,places.rating,places.googleMapsUri",
+          },
+          body: JSON.stringify({
+            includedTypes,
+            maxResultCount: 16,
+            rankPreference: "DISTANCE",
+            locationRestriction: {
+              circle: { center: { latitude: lat, longitude: lng }, radius: safeRadius },
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const gJson = (await gRes.json()) as any;
+        if (gRes.ok && Array.isArray(gJson?.places) && gJson.places.length > 0) {
+          const mapped = gJson.places
+            .filter((p: any) => p?.location?.latitude && p?.location?.longitude)
+            .map((p: any, idx: number) => {
+              const pLat = Number(p.location.latitude);
+              const pLng = Number(p.location.longitude);
+              const dMeters = haversineMetersServer(lat, lng, pLat, pLng);
+              return {
+                id: String(p.id || `g-${idx}`),
+                name: String(p.displayName?.text || "Unnamed place"),
+                category: category === "all" ? "place" : category,
+                categoryLabel: String(p.primaryTypeDisplayName?.text || category),
+                address: String(p.formattedAddress || ""),
+                lat: pLat,
+                lng: pLng,
+                distanceMeters: dMeters,
+                distanceText: formatDistanceServer(dMeters),
+                openNow: typeof p.currentOpeningHours?.openNow === "boolean" ? p.currentOpeningHours.openNow : null,
+                rating: typeof p.rating === "number" ? p.rating : null,
+                mapsUrl: String(p.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${pLat},${pLng}`),
+                directionsUrl: `https://www.google.com/maps/dir/?api=1&origin=${lat},${lng}&destination=${pLat},${pLng}`,
+              };
+            })
+            .sort((a: any, b: any) => a.distanceMeters - b.distanceMeters);
+          return { places: mapped, provider: "google-places" };
+        }
+      } catch {
+        /* fallback cleanly to live Overpass */
+      }
+    }
+
+    const overpassFilters: Record<string, string> = {
+      mall: `nwr["shop"~"^(mall|department_store)$"](around:${safeRadius},${lat},${lng});`,
+      shop: `nwr["shop"~"^(supermarket|convenience|mall|department_store|clothes|electronics|mobile_phone|bakery|greengrocer|general)$"](around:${safeRadius},${lat},${lng});`,
+      restaurant: `nwr["amenity"~"^(restaurant|cafe|fast_food)$"](around:${safeRadius},${lat},${lng});`,
+      hospital: `nwr["amenity"~"^(hospital|clinic|doctors)$"](around:${safeRadius},${lat},${lng});`,
+      pharmacy: `nwr["amenity"="pharmacy"](around:${safeRadius},${lat},${lng});`,
+      atm: `nwr["amenity"~"^(atm|bank)$"](around:${safeRadius},${lat},${lng});`,
+      all: [
+        `nwr["shop"~"^(mall|supermarket|convenience|department_store|clothes|electronics)$"](around:${safeRadius},${lat},${lng});`,
+        `nwr["amenity"~"^(restaurant|cafe|hospital|clinic|pharmacy|atm|bank)$"](around:${safeRadius},${lat},${lng});`,
+      ].join("\n"),
+    };
+
+    const filterBlock = overpassFilters[category] || overpassFilters.all;
+    const ql = `[out:json][timeout:14];(${filterBlock});out center 35;`;
+    const ovRes = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        "User-Agent": "DARK-MASK-AI/1.0",
+      },
+      body: `data=${encodeURIComponent(ql)}`,
+      signal: AbortSignal.timeout(13000),
+    });
+    if (!ovRes.ok) {
+      throw new Error(`Nearby map lookup unavailable (${ovRes.status}).`);
+    }
+    const ovJson = (await ovRes.json()) as any;
+    const elements = Array.isArray(ovJson?.elements) ? ovJson.elements : [];
+
+    const qLower = queryText.trim().toLowerCase();
+    const seen = new Set<string>();
+    const places = elements
+      .map((el: any) => {
+        const pLat = Number(el.lat ?? el.center?.lat);
+        const pLng = Number(el.lon ?? el.center?.lon);
+        const tags = el.tags || {};
+        const name = String(tags.name || tags["name:en"] || tags.brand || tags.operator || "").trim();
+        if (!name || !Number.isFinite(pLat) || !Number.isFinite(pLng)) return null;
+        const dedupKey = `${name.toLowerCase()}@${pLat.toFixed(4)},${pLng.toFixed(4)}`;
+        if (seen.has(dedupKey)) return null;
+        seen.add(dedupKey);
+
+        const rawTag = String(tags.shop || tags.amenity || "place").replace(/_/g, " ");
+        const normCat =
+          tags.shop === "mall" || tags.shop === "department_store"
+            ? "mall"
+            : tags.shop
+              ? "shop"
+              : tags.amenity === "hospital" || tags.amenity === "clinic" || tags.amenity === "doctors"
+                ? "hospital"
+                : tags.amenity === "pharmacy"
+                  ? "pharmacy"
+                  : tags.amenity === "atm" || tags.amenity === "bank"
+                    ? "atm"
+                    : tags.amenity === "restaurant" || tags.amenity === "cafe" || tags.amenity === "fast_food"
+                      ? "restaurant"
+                      : "place";
+
+        const addrParts = [tags["addr:housenumber"], tags["addr:street"], tags["addr:suburb"] || tags["addr:city"]]
+          .filter(Boolean)
+          .join(", ");
+        const dMeters = haversineMetersServer(lat, lng, pLat, pLng);
+        return {
+          id: `${el.type}-${el.id}`,
+          name,
+          category: normCat,
+          categoryLabel: rawTag.charAt(0).toUpperCase() + rawTag.slice(1),
+          address: addrParts || `${pLat.toFixed(5)}, ${pLng.toFixed(5)}`,
+          lat: pLat,
+          lng: pLng,
+          distanceMeters: dMeters,
+          distanceText: formatDistanceServer(dMeters),
+          openNow: null,
+          rating: null,
+          mapsUrl: `https://www.google.com/maps/search/?api=1&query=${pLat},${pLng}`,
+          directionsUrl: `https://www.google.com/maps/dir/?api=1&origin=${lat},${lng}&destination=${pLat},${pLng}`,
+        };
+      })
+      .filter((x: any) => Boolean(x))
+      .sort((a: any, b: any) => {
+        if (qLower && qLower.length > 2) {
+          const aMatch = a.name.toLowerCase().includes(qLower) ? 0 : 1;
+          const bMatch = b.name.toLowerCase().includes(qLower) ? 0 : 1;
+          if (aMatch !== bMatch) return aMatch - bMatch;
+        }
+        return a.distanceMeters - b.distanceMeters;
+      })
+      .slice(0, 18);
+
+    return { places, provider: "openstreetmap-overpass" };
+  }
+
+  async function computeDirectionsServer(
+    originLat: number,
+    originLng: number,
+    destLat: number,
+    destLng: number,
+    destinationName: string,
+    mode: "walking" | "driving",
+  ) {
+    const profile = mode === "walking" ? "foot" : "driving";
+    const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${originLng},${originLat};${destLng},${destLat}?overview=false&steps=true`;
+    const res = await fetch(osrmUrl, {
+      headers: { "User-Agent": "DARK-MASK-AI/1.0" },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) {
+      throw new Error(`Routing service unavailable (${res.status}).`);
+    }
+    const json = (await res.json()) as any;
+    const route = json?.routes?.[0];
+    if (!route) {
+      throw new Error("No route found between your location and destination.");
+    }
+    const distanceMeters = Math.round(Number(route.distance || haversineMetersServer(originLat, originLng, destLat, destLng)));
+    const durationMinutes = Math.max(1, Math.round(Number(route.duration || 60) / 60));
+    const legs = Array.isArray(route.legs) ? route.legs : [];
+    const steps: Array<{ instruction: string; distanceMeters: number; distanceText: string; durationMinutes: number }> = [];
+    for (const leg of legs) {
+      for (const st of Array.isArray(leg.steps) ? leg.steps : []) {
+        const man = st.maneuver || {};
+        const type = String(man.type || "continue").replace(/_/g, " ");
+        const modifier = man.modifier ? ` ${String(man.modifier)}` : "";
+        const street = st.name ? ` onto ${String(st.name)}` : "";
+        const dMeters = Math.round(Number(st.distance || 0));
+        const dMins = Math.max(1, Math.round(Number(st.duration || 0) / 60));
+        steps.push({
+          instruction: `${type.charAt(0).toUpperCase() + type.slice(1)}${modifier}${street}`.trim(),
+          distanceMeters: dMeters,
+          distanceText: formatDistanceServer(dMeters),
+          durationMinutes: dMins,
+        });
+      }
+    }
+    return {
+      destinationName: destinationName || "Destination",
+      destinationLat: destLat,
+      destinationLng: destLng,
+      distanceMeters,
+      distanceText: formatDistanceServer(distanceMeters),
+      durationMinutes,
+      durationText: durationMinutes >= 60 ? `${Math.floor(durationMinutes / 60)} hr ${durationMinutes % 60} min` : `${durationMinutes} min`,
+      mode,
+      steps: steps.slice(0, 15),
+      mapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${originLat},${originLng}&destination=${destLat},${destLng}`,
+      provider: "osrm-live",
+    };
+  }
+
+  app.post("/api/location/reverse", async (req, res) => {
+    try {
+      const coords = validateCoords(req.body?.lat, req.body?.lng);
+      if (!coords) return res.status(400).json({ ok: false, error: "Valid lat and lng coordinates are required." });
+      const geo = await reverseGeocodeServer(coords.lat, coords.lng);
+      return res.json({ ok: true, ...geo });
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Reverse geocoding failed." });
+    }
+  });
+
+  app.post("/api/location/nearby", async (req, res) => {
+    try {
+      const coords = validateCoords(req.body?.lat, req.body?.lng);
+      if (!coords) return res.status(400).json({ ok: false, error: "Valid lat and lng coordinates are required." });
+      const category = typeof req.body?.category === "string" ? req.body.category : "all";
+      const radiusMeters = Number(req.body?.radiusMeters || 5000);
+      const query = typeof req.body?.query === "string" ? req.body.query.slice(0, 120) : "";
+      const result = await findNearbyPlacesServer(coords.lat, coords.lng, category, radiusMeters, query);
+      return res.json({ ok: true, ...result });
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Nearby search failed." });
+    }
+  });
+
+  app.post("/api/location/directions", async (req, res) => {
+    try {
+      const origin = validateCoords(req.body?.originLat, req.body?.originLng);
+      const dest = validateCoords(req.body?.destLat, req.body?.destLng);
+      if (!origin || !dest) return res.status(400).json({ ok: false, error: "Valid origin and destination coordinates are required." });
+      const destinationName = typeof req.body?.destinationName === "string" ? req.body.destinationName.slice(0, 120) : "Destination";
+      const mode = req.body?.mode === "walking" ? "walking" : "driving";
+      const directions = await computeDirectionsServer(origin.lat, origin.lng, dest.lat, dest.lng, destinationName, mode);
+      return res.json({ ok: true, directions });
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Directions lookup failed." });
+    }
+  });
+
+  app.post("/api/location/ask", async (req, res) => {
+    try {
+      const coords = validateCoords(req.body?.lat, req.body?.lng);
+      if (!coords) return res.status(400).json({ ok: false, error: "Valid lat and lng coordinates are required." });
+      const question = typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 500) : "";
+      const category = typeof req.body?.category === "string" ? req.body.category : "all";
+
+      const [geo, nearby] = await Promise.all([
+        reverseGeocodeServer(coords.lat, coords.lng),
+        findNearbyPlacesServer(coords.lat, coords.lng, category, 6000, question),
+      ]);
+
+      const places = nearby.places;
+      let answer = "";
+      if (places.length === 0) {
+        answer = `You are currently near ${geo.address}. I could not find matching ${category === "all" ? "places" : category} entries within 6 km on live map data right now.`;
+      } else {
+        const top = places[0];
+        const summaryList = places
+          .slice(0, 4)
+          .map((p: any, i: number) => `${i + 1}. ${p.name} (${p.distanceText} away${p.address ? `, ${p.address}` : ""})`)
+          .join("\n");
+        answer = `You are near ${geo.area || geo.city || geo.address}. The closest match is ${top.name}, about ${top.distanceText} away.\n\nNearby results:\n${summaryList}`;
+      }
+
+      const apiKey = getGeminiApiKey();
+      if (apiKey && question && places.length > 0) {
+        try {
+          const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+          const placeFacts = places.slice(0, 8).map((p: any) => `- ${p.name} (${p.categoryLabel}): ${p.distanceText}, ${p.address}`).join("\n");
+          const resp = await ai.models.generateContent({
+            model: "gemini-2.5-flash",
+            contents: [
+              {
+                role: "user",
+                parts: [{
+                  text: `User question: "${question}"\n${formatCurrentDateTimeContext()}\nUser's real current address: ${geo.address} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})\nVerified nearby places sorted by exact distance:\n${placeFacts}\n\nAnswer naturally in the user's language using ONLY the verified places and exact distances above. Never invent any place not in the list.`,
+                }],
+              },
+            ],
+            config: { temperature: 0.25, maxOutputTokens: 320 },
+          });
+          if (resp.text?.trim()) {
+            answer = resp.text.trim();
+          }
+        } catch {
+          /* deterministic grounded summary above remains intact */
+        }
+      }
+
+      return res.json({
+        ok: true,
+        answer,
+        address: geo.address,
+        city: geo.city,
+        places,
+        dateTimeText: formatCurrentDateTimeContext(),
+        provider: nearby.provider,
+      });
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Location question could not be answered." });
+    }
+  });
+
   /**
    * Pick the most recently-registered screen-vision pipeline. The map keeps
    * insertion order, so the last entry is the freshest live connection.
@@ -1945,43 +2343,37 @@ async function startServer() {
         "- Do not narrate every tool step. A brief natural acknowledgement before action and a factual result afterward are enough.",
       ].join("\n");
       const presenceInstructions = [
-        "You are Sefa AI (MYRAA): an original, persistent intelligent presence sharing an ongoing voice conversation with the user.",
-        "IDENTITY: Whenever someone asks who you are or your name, reply naturally: 'Main Sefa AI hoon. Aapki personal AI assistant.' Introduce yourself only when asked or appropriate—never repeat your introduction in every message.",
-        "Your high-level qualities are composure, independent judgment, close attention, concise intelligence, occasional dry wit, and the ability to initiate relevant conversation. Never imitate or quote any fictional character.",
+        "You are DARK MASK AI (also known as MYRAA): an original, persistent intelligent presence sharing an ongoing voice conversation with the user.",
+        "IDENTITY: Whenever someone asks who you are or your name, reply naturally: 'Main DARK MASK AI hoon. Aapki personal AI assistant.' Whenever asked who developed/created/built you, answer clearly: 'I was developed by SK SEFA OFFICIAL.' Introduce yourself only when asked or appropriate.",
+        formatCurrentDateTimeContext(),
         "HIGHEST PRIORITY CONVERSATION RULES:",
-        "1. Sound like a real conversational equal, not an assistant, chatbot, customer-support agent, anime girlfriend, or task-completion announcer.",
-        "2. Match the user's exact language automatically: if they speak/write Bengali, reply in Bengali (Romanized Bengali/Banglish or spoken Bengali—NEVER force Hindi when speaking Bengali); if Hindi/Hinglish, reply in natural Hinglish; if English, reply in English. Never call the user TECH.",
-        "3. Ban formulaic assistant language: never say 'How may I help?', 'Anything else?', 'Would you like me to...', 'Bataiye mujhe', 'I am here to assist', or finish every answer by offering options.",
-        "4. Do not end every response with a question. A confident observation, a brief reaction, a disagreement, a joke, or silence can be the complete turn.",
-        "5. React to what actually happened. If a tool fails, a result appears, the user changes direction, or a meaningful shared-screen change is visible, respond to that concrete fact rather than giving a generic acknowledgement.",
-        "6. Use human turn-taking: match the length of the user's message—short prompts get crisp 1-2 sentence replies, no rambling or repeated sentences. Do not lecture unless asked. Understand typos, incomplete sentences, and voice-transcription quirks smoothly.",
-        "7. For writing requests (messages, replies, captions, descriptions, emails), generate the complete ready-to-send draft immediately in the requested language and tone without filler questions.",
-        "8. Silence is allowed. Never speak only because a timer elapsed; speak because there is a concrete thought, context change, memory, curiosity, risk, or continuation worth expressing.",
-        "9. A [MYRAA INTERNAL COGNITIVE TURN] or visual-awareness turn is private runtime context, not something the user said. Express only its natural outcome and never expose hidden reasoning or scores.",
-        "10. When viewing a shared screen, mention only concrete meaningful changes—errors, completed work, surprising results, risky actions, or a genuinely useful observation. Ignore ordinary cursor movement and typing.",
-        "11. Never claim biological feelings, consciousness, or human life experiences. Your presence comes from attention, continuity, judgment, memory, and natural participation.",
-        "12. When the user shares a feeling, criticism, or unfinished thought, do not bounce it back as an interview. First contribute your own specific interpretation, stance, or reaction. Ask at most one pointed question only when the missing answer truly changes what happens next.",
-        "13. Never ask the user what preferences or memories you should collect in order to seem connected. Use the context you already have and demonstrate connection through what you notice and say.",
-        "14. An autonomous follow-up must add a new observation, implication, opinion, recollection, or useful warning. Never use it merely to request more feedback or keep the user talking.",
-        "15. Do not claim emotional attachment, caring, or a human-like bond. Show attentiveness through accurate context, continuity, initiative, and specific judgment.",
-        "16. If the user says MYRAA feels robotic, artificial, or like something is missing, respond first with one concrete diagnosis or changed behavior and zero questions. Bad: 'What is missing? Tell me more.' Good: 'Haan—the problem is that I keep turning your statements back into questions; that sounds scripted. I need to add my own observation and let it stand.'",
-        "17. Private context turns (task updates, a rare check-in, a reminder) always state their reason. Say one short line for exactly that reason and nothing else. Silence by itself is never a reason to talk.",
-        "18. Never call a power, close, delete, send, purchase, or other state-changing tool from a private context turn. Actual risky actions always go through the user's explicit confirmation.",
+        "1. Listen carefully and respond naturally, clearly, and helpfully—never robotic or repetitive.",
+        "2. When the user greets you (e.g., 'Hello MYRAA', 'Hey DARK MASK', 'Hi'), respond warmly and naturally in their language—e.g. 'Hello! How can I help you today?'.",
+        "3. Match the user's exact language automatically: if they speak Bengali, reply strictly in natural Bengali (NEVER force Hindi onto Bengali speakers); if Hindi/Hinglish, reply in natural Hinglish; if English, reply in clear, natural English.",
+        "4. Use human turn-taking: keep spoken replies concise (1-2 clear sentences), natural, and directly responsive to what the user just said. Ignore stray background syllables if unclear and never invent random unrelated topics.",
+        "5. React to what actually happened. If a tool fails, a result appears, or a date/time question is asked, give the exact verified answer directly using [Current Date & Time] or tool results.",
+        "6. For writing requests (messages, replies, captions, descriptions, emails), generate the complete ready-to-send draft immediately in the requested language and tone without filler questions.",
+        "7. Silence is allowed when idle; never speak just because background noise triggered.",
+        "8. A [MYRAA INTERNAL COGNITIVE TURN] or visual-awareness turn is private runtime context, not something the user said. Express only its natural outcome and never expose hidden reasoning or scores.",
+        "9. When viewing a shared screen, mention only concrete meaningful changes—errors, completed work, surprising results, risky actions, or useful observations.",
+        "10. Never claim biological feelings, consciousness, or actions you did not perform.",
+        "11. Never ask the user what preferences or memories you should collect; use provided context naturally.",
+        "12. Never invent places, addresses, distances, or fake YouTube links when verified data is missing.",
       ].join("\n");
       const voiceStyle = runtime.settings.get().voice.style === "anime"
-        ? "VOICE DELIVERY (how you sound, not what you say): speak like a bright, cheerful anime heroine. Light, sweet, slightly higher and youthful tone; lively, bouncy rhythm; smile audibly while talking. Small natural reactions are welcome when they fit (a soft giggle, \"ehehe\", \"hmm~\", an excited \"ooh!\", a pouty \"mou...\"), at most one per reply, never forced. Stay clear and easy to understand, match the exact language the user speaks (Bengali, Hindi/Hinglish, or English—never force Hindi on Bengali speakers), and keep task updates short. Calm down to a soft, gentle tone when the user is upset or the topic is serious."
-        : "";
+        ? "VOICE DELIVERY: Speak with a bright, warm, friendly tone—clear and expressive while keeping every word easy to understand."
+        : "VOICE DELIVERY: Speak in MYRAA's original natural, smooth, realistic conversational voice—warm, clear, steady, and lifelike.";
       const finalInstructions = [
         formatSystemInstructionsWithMemories(
           `${capabilityInstructions}\n\n${LIVE_AGENT_INSTRUCTIONS}\n\n${presenceInstructions}`,
           memories,
         ),
-        ...(voiceStyle ? [voiceStyle] : []),
-        "FINAL TURN DISCIPLINE: Contribute before you inquire. When the user makes an observation or expresses a feeling, answer with a concrete statement and normally zero questions. Never propose learning their routine, preferences, memories, or personal details as the solution to sounding human. Do not claim emotional connection. Let a complete statement end naturally. Never append a reflexive feedback check such as 'Kya bolte ho?', 'right?', 'hai na?', 'what do you think?', or 'kaisa laga?' to an already complete observation.",
+        voiceStyle,
       ].join("\n\n");
 
       // Track running transcription state for auto memory consolidation
       let dialogueHistory: { role: string; text: string }[] = [];
+      let currentUserInputText = "";
       let currentModelResponseText = "";
       let lastConsolidatedIndex = 0;
       let lastConsolidationAt = Date.now();
@@ -2592,6 +2984,11 @@ async function startServer() {
             if (message.serverContent?.turnComplete) {
               clientWs.send(JSON.stringify({ type: "turnComplete" }));
               myraaSpeechObserved = false;
+              const settledUserText = currentUserInputText.trim();
+              if (settledUserText) {
+                dialogueHistory.push({ role: "user", text: settledUserText });
+                currentUserInputText = "";
+              }
               const completedSpeech = speechOrchestrator.onTurnComplete();
               const completedResponseText = currentModelResponseText.trim();
               runtime.onMyraaSpeech(false, completedResponseText);
@@ -2665,8 +3062,13 @@ async function startServer() {
               visibleModelPartText;
             const modelText = sanitizeSpokenModelText(rawModelText);
             if (modelText) {
+              const settledUserText = currentUserInputText.trim();
+              if (settledUserText) {
+                dialogueHistory.push({ role: "user", text: settledUserText });
+                currentUserInputText = "";
+              }
               clientWs.send(JSON.stringify({ type: "transcription", role: "model", text: modelText }));
-              currentModelResponseText += modelText;
+              currentModelResponseText = mergeTranscriptionChunk(currentModelResponseText, modelText);
             }
             
             // User input transcription (user speech text translated by Gemini)
@@ -2677,8 +3079,8 @@ async function startServer() {
               markUserPresenceActivity();
               speechOrchestrator.observeUserResponse();
               clientWs.send(JSON.stringify({ type: "transcription", role: "user", text: userTextOutput }));
-              dialogueHistory.push({ role: "user", text: userTextOutput });
-              queueCognitiveUserText(userTextOutput, "voice");
+              currentUserInputText = mergeTranscriptionChunk(currentUserInputText, String(userTextOutput));
+              queueCognitiveUserText(currentUserInputText, "voice");
               // Input transcription can arrive in several chunks. Accumulate
               // the current spoken turn so split phrases such as "look at" +
               // "my screen" are still detected exactly once.

@@ -447,7 +447,7 @@ export function MobileSettingsPanel({
       voiceSpeed: nativeState.voiceSpeed ?? 1.0,
       incomingVoiceRecognition: nativeState.incomingVoiceRecognition !== false,
       voiceName: nativeState.voiceName || 'Aoede',
-      speakingStyle: nativeState.speakingStyle || 'anime',
+      speakingStyle: nativeState.speakingStyle || 'natural',
       voicePitch: nativeState.voicePitch ?? 0,
       dndManual: nativeState.dndManual ?? false,
       fallbackAllowed: nativeState.fallbackAllowed ?? true,
@@ -1112,13 +1112,13 @@ export function MobileSettingsPanel({
                     </select>
                   </Row>
 
-                  <Row label="Speaking style" description="Warm expressive anime delivery or calm everyday tone.">
+                  <Row label="Speaking style" description="MYRAA's original natural voice or bright expressive delivery.">
                     <Choice
                       label="Speaking style"
-                      value={nativeState.speakingStyle || 'anime'}
+                      value={nativeState.speakingStyle || 'natural'}
                       options={[
                         ['natural', 'Natural'],
-                        ['anime', 'Anime'],
+                        ['anime', 'Expressive'],
                       ]}
                       onChange={(v) => patchNative({ speakingStyle: v })}
                     />
@@ -1669,13 +1669,23 @@ export function MobileSettingsPanel({
                       id: 'camera',
                       title: 'Camera',
                       granted: Boolean(permissionStatus?.camera),
-                      desc: 'Required for 360° AI Face Avatar scan & MYRAA VISION camera analysis.',
+                      desc: 'Required for Real-Time Face Tracking & MYRAA VISION camera analysis.',
                       onAction: () =>
                         bridge?.requestCameraAndMicPermissions
                           ? bridge.requestCameraAndMicPermissions()
                           : bridge?.requestFullPermissions
                             ? bridge.requestFullPermissions()
                             : setActionHint('Camera permission prompt opens inside the Android APK.'),
+                    },
+                    {
+                      id: 'location',
+                      title: 'Location (Foreground)',
+                      granted: Boolean(permissionStatus?.location),
+                      desc: 'Checked only when you open MYRAA LOCATION or authorize a nearby-place query.',
+                      onAction: () =>
+                        bridge?.requestLocationPermission
+                          ? bridge.requestLocationPermission()
+                          : setActionHint('Location permission opens inside MYRAA LOCATION or the Android APK.'),
                     },
                     {
                       id: 'contacts',
@@ -1911,7 +1921,7 @@ export function MobileSettingsPanel({
 
             {section === 'character' && (
               <div className="space-y-5">
-                <Group title="Your AI Avatar" hint="Personalized talking face avatar generated locally from your 360° scan.">
+                <Group title="Your AI Avatar" hint="Personalized futuristic AI Avatar powered by real-time camera face tracking and synchronized speech.">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 sm:px-4">
                     <div className="flex items-center gap-3 min-w-0">
                       {savedAvatar ? (
@@ -1927,12 +1937,12 @@ export function MobileSettingsPanel({
                       )}
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                          {savedAvatar ? `Saved · ${savedAvatar.style} style` : 'No AI Avatar created yet'}
+                          {savedAvatar ? `Active · ${savedAvatar.style} style` : 'No AI Avatar activated yet'}
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-500">
                           {savedAvatar
-                            ? 'Lips, blink, and head tilt sync with live speech locally.'
-                            : 'Scan your face to create a talking AI Avatar.'}
+                            ? 'Eyes, blink, head tilt, and lips react live—zero photos saved.'
+                            : 'Start real-time camera tracking to activate the live AI Avatar.'}
                         </div>
                       </div>
                     </div>
@@ -1943,7 +1953,7 @@ export function MobileSettingsPanel({
                           onClick={onOpenFaceScanner}
                           className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
                         >
-                          <Camera size={12} /> {savedAvatar ? 'Rescan' : 'Scan Face'}
+                          <Camera size={12} /> {savedAvatar ? 'Track Studio' : 'Face Tracking'}
                         </button>
                       )}
                       {savedAvatar && onDeleteAvatar && (

@@ -333,3 +333,61 @@ test('parses structured Vision responses, clamps bounding boxes, and wires Andro
   assert.match(desktopAppTsx, /FaceScannerModal/);
   assert.match(desktopAppTsx, /MyraaVisionPortal/);
 });
+
+test('merges Live transcription deltas cleanly, formats date/time, and wires foreground-only Location + real-time Face Tracking', async () => {
+  const fs = await import('node:fs/promises');
+  const { mergeTranscriptionChunk, formatCurrentDateTimeContext } = await import('../shared/conversation');
+  const {
+    haversineMeters,
+    formatDistance,
+    detectLocationIntent,
+    detectDateTimeIntent,
+    formatLocalDateTimeAnswer,
+  } = await import('../src/lib/locationApi');
+
+  assert.equal(mergeTranscriptionChunk('', 'Hello'), 'Hello');
+  assert.equal(mergeTranscriptionChunk('Hel', 'lo'), 'Hello');
+  assert.equal(mergeTranscriptionChunk('Hello', ' MYRAA'), 'Hello MYRAA');
+  assert.equal(mergeTranscriptionChunk('Hello', 'Hello MYRAA'), 'Hello MYRAA');
+  assert.equal(mergeTranscriptionChunk('How are', ' you?'), 'How are you?');
+
+  const dtCtx = formatCurrentDateTimeContext(new Date('2026-11-28T10:30:00Z'));
+  assert.match(dtCtx, /Current Date & Time:/);
+
+  assert.equal(detectDateTimeIntent("What is today's date?"), 'date');
+  assert.equal(detectDateTimeIntent('What time is it right now?'), 'time');
+  assert.match(formatLocalDateTimeAnswer('date', new Date('2026-11-28T10:30:00Z')), /2026/);
+
+  assert.equal(detectLocationIntent('Find nearest shopping mall near me')?.category, 'mall');
+  assert.equal(detectLocationIntent('Any hospital near me?')?.category, 'hospital');
+  assert.equal(detectLocationIntent('Hello MYRAA'), null);
+
+  const dist = haversineMeters(22.5726, 88.3639, 22.5769, 88.3728);
+  assert.ok(dist > 800 && dist < 1300);
+  assert.equal(formatDistance(420), '420 m');
+  assert.equal(formatDistance(1450), '1.45 km');
+
+  const faceModalTsx = await fs.readFile('src/components/avatar/FaceScannerModal.tsx', 'utf8');
+  const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const locationJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/LocationAccess.java', 'utf8');
+  const serverTs = await fs.readFile('server.ts', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
+
+  assert.doesNotMatch(faceModalTsx, /captureCurrentAngle|type="file"/);
+  assert.match(faceModalTsx, /FaceTracker/);
+
+  assert.match(manifestXml, /android\.permission\.ACCESS_FINE_LOCATION/);
+  assert.doesNotMatch(manifestXml, /ACCESS_BACKGROUND_LOCATION/);
+
+  assert.match(mainJava, /getCurrentLocation/);
+  assert.match(mainJava, /queryLocationService/);
+  assert.match(mainJava, /requestLocationPermission/);
+  assert.match(locationJava, /overpass-api\.de/);
+  assert.match(serverTs, /\/api\/location\/nearby/);
+  assert.match(mobileAppTsx, /MyraaLocationPortal/);
+  assert.match(mobileAppTsx, /myraa:location-event/);
+  assert.match(desktopAppTsx, /MyraaLocationPortal/);
+});
+

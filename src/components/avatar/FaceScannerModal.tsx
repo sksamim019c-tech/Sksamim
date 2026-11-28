@@ -3,14 +3,11 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  FolderOpen,
+  Eye,
   Mic,
-  RotateCcw,
   ScanFace,
   ShieldCheck,
   Sparkles,
-  Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -18,7 +15,13 @@ import {
   type AvatarStylePreset,
   type SavedUserAvatar,
 } from '../../lib/avatarStore';
+import {
+  FaceTracker,
+  NEUTRAL_FACE_POSE,
+  type FaceTrackingPose,
+} from '../../lib/faceTracker';
 import { getMobileBridge, type PermissionStatus } from '../../mobile/mobileTypes';
+import { LiveTalkingAvatar } from './LiveTalkingAvatar';
 
 interface FaceScannerModalProps {
   isOpen: boolean;
@@ -27,104 +30,103 @@ interface FaceScannerModalProps {
   permissionStatus?: PermissionStatus | null;
 }
 
-type ScanStep = 'permissions' | 'scanning' | 'processing' | 'ready';
+type TrackingStep = 'permissions' | 'tracking' | 'ready';
 
-const ANGLES = [
-  { id: 'front', label: 'Front', prompt: 'Look straight into the scanner ring' },
-  { id: 'left', label: 'Left', prompt: 'Slowly turn your face slightly left' },
-  { id: 'right', label: 'Right', prompt: 'Slowly turn your face slightly right' },
-  { id: 'up', label: 'Up', prompt: 'Tilt your chin gently upward' },
-  { id: 'down', label: 'Down', prompt: 'Tilt your head gently downward' },
-] as const;
+/**
+ * Renders a futuristic procedural holographic AI portrait emblem in memory
+ * so no camera photograph is ever saved or uploaded.
+ */
+function buildProceduralAvatarEmblem(style: AvatarStylePreset): string {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  }
 
-type AngleId = (typeof ANGLES)[number]['id'];
+  const palette =
+    style === 'hologram'
+      ? { bg0: '#0a2d47', bg1: '#041221', accent: '#22d3ee', rim: '#67e8f9', visor: '#0891b2' }
+      : style === 'studio'
+        ? { bg0: '#172542', bg1: '#070d1b', accent: '#60a5fa', rim: '#a5f3fc', visor: '#2563eb' }
+        : { bg0: '#0b223d', bg1: '#030814', accent: '#38bdf8', rim: '#22d3ee', visor: '#0284c7' };
 
-function renderStylizedAvatarDataUrl(
-  sourceDataUrl: string,
-  style: AvatarStylePreset,
-): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const size = 512;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(sourceDataUrl);
-        return;
-      }
+  const bg = ctx.createRadialGradient(size / 2, size * 0.42, 36, size / 2, size / 2, size * 0.62);
+  bg.addColorStop(0, palette.bg0);
+  bg.addColorStop(0.68, palette.bg1);
+  bg.addColorStop(1, '#02050c');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
 
-      // Futuristic dark cyber radial backdrop
-      const bg = ctx.createRadialGradient(size / 2, size * 0.42, 40, size / 2, size / 2, size * 0.65);
-      if (style === 'hologram') {
-        bg.addColorStop(0, '#0b2c44');
-        bg.addColorStop(0.65, '#041222');
-        bg.addColorStop(1, '#02060f');
-      } else if (style === 'studio') {
-        bg.addColorStop(0, '#162033');
-        bg.addColorStop(0.65, '#090e1a');
-        bg.addColorStop(1, '#03060f');
-      } else {
-        bg.addColorStop(0, '#0a223a');
-        bg.addColorStop(0.6, '#050c19');
-        bg.addColorStop(1, '#02050d');
-      }
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, size, size);
+  // Concentric tech halos
+  ctx.strokeStyle = `${palette.accent}55`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.43, 0, Math.PI * 2);
+  ctx.stroke();
 
-      // Subtle futuristic HUD arc accents behind portrait
-      ctx.strokeStyle = style === 'hologram' ? 'rgba(34, 211, 238, 0.35)' : 'rgba(56, 189, 248, 0.28)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(size / 2, size / 2, size * 0.45, -Math.PI * 0.85, -Math.PI * 0.15);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(size / 2, size / 2, size * 0.45, Math.PI * 0.15, Math.PI * 0.85);
-      ctx.stroke();
+  ctx.strokeStyle = `${palette.rim}88`;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.37, -Math.PI * 0.85, -Math.PI * 0.15);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.37, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
 
-      // Center-crop portrait smoothly
-      const minSide = Math.min(img.naturalWidth, img.naturalHeight);
-      const sx = (img.naturalWidth - minSide) / 2;
-      const sy = (img.naturalHeight - minSide) / 2;
+  // Hooded cybernetic shoulders silhouette
+  const shoulderGrad = ctx.createLinearGradient(size / 2, size * 0.52, size / 2, size * 0.94);
+  shoulderGrad.addColorStop(0, '#0f2744');
+  shoulderGrad.addColorStop(1, '#040a16');
+  ctx.fillStyle = shoulderGrad;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.16, size * 0.94);
+  ctx.quadraticCurveTo(size * 0.22, size * 0.64, size * 0.5, size * 0.62);
+  ctx.quadraticCurveTo(size * 0.78, size * 0.64, size * 0.84, size * 0.94);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = `${palette.accent}99`;
+  ctx.lineWidth = 2;
+  ctx.stroke();
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(size / 2, size / 2, size * 0.43, 0, Math.PI * 2);
-      ctx.clip();
+  // Sculpted holographic head silhouette
+  const headGrad = ctx.createLinearGradient(size / 2, size * 0.22, size / 2, size * 0.66);
+  headGrad.addColorStop(0, '#163c63');
+  headGrad.addColorStop(1, '#0a1c34');
+  ctx.fillStyle = headGrad;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.21);
+  ctx.bezierCurveTo(size * 0.67, size * 0.21, size * 0.68, size * 0.44, size * 0.64, size * 0.56);
+  ctx.quadraticCurveTo(size * 0.58, size * 0.66, size * 0.5, size * 0.67);
+  ctx.quadraticCurveTo(size * 0.42, size * 0.66, size * 0.36, size * 0.56);
+  ctx.bezierCurveTo(size * 0.32, size * 0.44, size * 0.33, size * 0.21, size * 0.5, size * 0.21);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = palette.rim;
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
 
-      if (style === 'hologram') {
-        ctx.filter = 'contrast(1.1) brightness(1.06) saturate(0.88)';
-      } else if (style === 'studio') {
-        ctx.filter = 'contrast(1.08) brightness(1.04) saturate(1.08)';
-      } else {
-        ctx.filter = 'contrast(1.08) brightness(1.03) saturate(1.02)';
-      }
-      ctx.drawImage(img, sx, sy, minSide, minSide, size * 0.07, size * 0.07, size * 0.86, size * 0.86);
-      ctx.filter = 'none';
+  // Subtle holographic contour grid on brow & cheeks
+  ctx.strokeStyle = `${palette.accent}44`;
+  ctx.lineWidth = 1.2;
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.moveTo(size * (0.5 + i * 0.055), size * 0.25);
+    ctx.quadraticCurveTo(size * (0.5 + i * 0.07), size * 0.45, size * (0.5 + i * 0.045), size * 0.63);
+    ctx.stroke();
+  }
 
-      // Cool cyan neural rim-light shading around silhouette
-      const rim = ctx.createRadialGradient(size / 2, size / 2, size * 0.25, size / 2, size / 2, size * 0.43);
-      rim.addColorStop(0, 'rgba(0,0,0,0)');
-      rim.addColorStop(0.72, 'rgba(2, 12, 27, 0.28)');
-      rim.addColorStop(1, style === 'hologram' ? 'rgba(34, 211, 238, 0.55)' : 'rgba(56, 189, 248, 0.45)');
-      ctx.fillStyle = rim;
-      ctx.fillRect(0, 0, size, size);
+  // Subtle scanlines for hologram feel
+  if (style === 'hologram') {
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.08)';
+    for (let y = 0; y < size; y += 7) {
+      ctx.fillRect(0, y, size, 1.5);
+    }
+  }
 
-      if (style === 'hologram') {
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.08)';
-        for (let y = 0; y < size; y += 6) {
-          ctx.fillRect(0, y, size, 1.5);
-        }
-      }
-      ctx.restore();
-
-      resolve(canvas.toDataURL('image/jpeg', 0.88));
-    };
-    img.onerror = () => resolve(sourceDataUrl);
-    img.src = sourceDataUrl;
-  });
+  return canvas.toDataURL('image/png');
 }
 
 export const FaceScannerModal: React.FC<FaceScannerModalProps> = ({
@@ -134,26 +136,24 @@ export const FaceScannerModal: React.FC<FaceScannerModalProps> = ({
   permissionStatus,
 }) => {
   const bridge = getMobileBridge();
-  const [step, setStep] = useState<ScanStep>('permissions');
+  const [step, setStep] = useState<TrackingStep>('permissions');
   const [cameraGranted, setCameraGranted] = useState(Boolean(permissionStatus?.camera));
   const [micGranted, setMicGranted] = useState(Boolean(permissionStatus?.microphone));
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [streamActive, setStreamActive] = useState(false);
 
-  // Raw multi-angle scan frames live strictly in component memory and are wiped immediately
-  // once avatar synthesis finishes or when the user cancels/retakes.
-  const [rawScans, setRawScans] = useState<Partial<Record<AngleId, string>>>({});
-  const [activeAngleIdx, setActiveAngleIdx] = useState(0);
-  const [scanPercent, setScanPercent] = useState(0);
   const [avatarStyle, setAvatarStyle] = useState<AvatarStylePreset>('cyber');
-  const [generatedPortrait, setGeneratedPortrait] = useState<string | null>(null);
-  const [rawFrontSource, setRawFrontSource] = useState<string | null>(null);
-  const [processingStage, setProcessingStage] = useState(0);
+  const [previewUrl, setPreviewUrl] = useState<string>(() => buildProceduralAvatarEmblem('cyber'));
+  const [pose, setPose] = useState<FaceTrackingPose>(NEUTRAL_FACE_POSE);
+  const [trackingQuality, setTrackingQuality] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const trackerRef = useRef<FaceTracker | null>(null);
 
-  const stopCameraStream = useCallback(() => {
+  const stopTrackingAndCamera = useCallback(() => {
+    trackerRef.current?.stop();
+    trackerRef.current = null;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
         try {
@@ -170,14 +170,9 @@ export const FaceScannerModal: React.FC<FaceScannerModalProps> = ({
     setStreamActive(false);
   }, []);
 
-  // Wipe raw scan frames whenever modal closes
-  const resetTransientScans = useCallback(() => {
-    stopCameraStream();
-    setRawScans({});
-    setActiveAngleIdx(0);
-    setScanPercent(0);
-    setCameraError(null);
-  }, [stopCameraStream]);
+  useEffect(() => {
+    setPreviewUrl(buildProceduralAvatarEmblem(avatarStyle));
+  }, [avatarStyle]);
 
   useEffect(() => {
     if (permissionStatus) {
@@ -188,30 +183,31 @@ export const FaceScannerModal: React.FC<FaceScannerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
-      resetTransientScans();
-      setGeneratedPortrait(null);
-      setRawFrontSource(null);
+      stopTrackingAndCamera();
+      setPose(NEUTRAL_FACE_POSE);
+      setTrackingQuality(0);
+      setCameraError(null);
       setStep('permissions');
       return;
     }
     return () => {
-      stopCameraStream();
+      stopTrackingAndCamera();
     };
-  }, [isOpen, resetTransientScans, stopCameraStream]);
+  }, [isOpen, stopTrackingAndCamera]);
 
-  const startFrontCamera = useCallback(async () => {
+  const startLiveTracking = useCallback(async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera preview is unavailable here. You can upload a clear selfie photo below.');
+      setCameraError('Front camera streaming is unavailable in this environment.');
       return;
     }
     try {
-      stopCameraStream();
+      stopTrackingAndCamera();
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: { ideal: 720 },
-          height: { ideal: 720 },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
         },
         audio: false,
       });
@@ -221,548 +217,385 @@ export const FaceScannerModal: React.FC<FaceScannerModalProps> = ({
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
+        const tracker = new FaceTracker((nextPose) => {
+          setPose(nextPose);
+          setTrackingQuality(Math.round((nextPose.detected ? nextPose.confidence : 0) * 100));
+        });
+        trackerRef.current = tracker;
+        tracker.start(videoRef.current);
       }
     } catch (err: any) {
       setStreamActive(false);
-      setCameraError(
-        err?.message || 'Camera permission was declined or unavailable. Grant permission or upload a portrait photo.',
-      );
+      setCameraError(err?.message || 'Camera permission was declined or unavailable.');
     }
-  }, [stopCameraStream]);
+  }, [stopTrackingAndCamera]);
 
   useEffect(() => {
-    if (isOpen && step === 'scanning') {
-      void startFrontCamera();
-    } else if (step !== 'scanning') {
-      stopCameraStream();
+    if (isOpen && step === 'tracking') {
+      void startLiveTracking();
+    } else if (step !== 'tracking') {
+      stopTrackingAndCamera();
     }
-  }, [isOpen, step, startFrontCamera, stopCameraStream]);
+  }, [isOpen, step, startLiveTracking, stopTrackingAndCamera]);
 
-  // Attach stream if video element mounts slightly after stream acquires
   useEffect(() => {
-    if (step === 'scanning' && streamRef.current && videoRef.current && videoRef.current.srcObject !== streamRef.current) {
+    if (
+      step === 'tracking' &&
+      streamRef.current &&
+      videoRef.current &&
+      videoRef.current.srcObject !== streamRef.current
+    ) {
       videoRef.current.srcObject = streamRef.current;
       void videoRef.current.play().catch(() => undefined);
+      if (!trackerRef.current) {
+        const tracker = new FaceTracker((nextPose) => {
+          setPose(nextPose);
+          setTrackingQuality(Math.round((nextPose.detected ? nextPose.confidence : 0) * 100));
+        });
+        trackerRef.current = tracker;
+        tracker.start(videoRef.current);
+      }
     }
   });
 
   const handleGrantPermissions = async () => {
     setCameraError(null);
-    if (bridge?.requestCameraAndMicPermissions) {
-      bridge.requestCameraAndMicPermissions();
+    try {
+      bridge?.requestCameraAndMicPermissions?.();
+    } catch {
+      /* continue with standard WebRTC camera request */
     }
-    // Check/request Web camera access explicitly before proceeding
     if (navigator.mediaDevices?.getUserMedia) {
       try {
-        const probe = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        const probe = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: true,
+        });
         probe.getTracks().forEach((t) => t.stop());
         setCameraGranted(true);
-      } catch (err: any) {
-        setCameraError(
-          err?.message || 'Please allow Camera access so MYRAA can scan your face, or use photo upload.',
-        );
+        setMicGranted(true);
+      } catch {
+        // Fallback to camera-only permission probe
+        try {
+          const camOnly = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+          camOnly.getTracks().forEach((t) => t.stop());
+          setCameraGranted(true);
+        } catch (err: any) {
+          setCameraError(err?.message || 'Please allow camera access to start live face tracking.');
+        }
       }
     }
-    setStep('scanning');
+    setStep('tracking');
   };
 
-  const beginProcessingFromFront = useCallback(
-    async (frontDataUrl: string) => {
-      stopCameraStream();
-      setRawFrontSource(frontDataUrl);
-      // Clear intermediate multi-angle raw frames immediately after capture completes
-      setRawScans({});
-      setStep('processing');
-      setProcessingStage(0);
-
-      const t1 = window.setTimeout(() => setProcessingStage(1), 500);
-      const t2 = window.setTimeout(() => setProcessingStage(2), 1050);
-
-      const stylized = await renderStylizedAvatarDataUrl(frontDataUrl, avatarStyle);
-      window.setTimeout(() => {
-        window.clearTimeout(t1);
-        window.clearTimeout(t2);
-        setGeneratedPortrait(stylized);
-        setStep('ready');
-      }, 1500);
-    },
-    [avatarStyle, stopCameraStream],
-  );
-
-  const captureCurrentAngle = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
-
-    const canvas = document.createElement('canvas');
-    const size = 480;
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const minSide = Math.min(video.videoWidth, video.videoHeight);
-    const sx = (video.videoWidth - minSide) / 2;
-    const sy = (video.videoHeight - minSide) / 2;
-
-    // Mirror selfie horizontally so avatar orientation matches user natural view
-    ctx.save();
-    ctx.translate(size, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(video, sx, sy, minSide, minSide, 0, 0, size, size);
-    ctx.restore();
-
-    const frameUrl = canvas.toDataURL('image/jpeg', 0.85);
-    const currentAngle = ANGLES[activeAngleIdx];
-
-    const updated = { ...rawScans, [currentAngle.id]: frameUrl };
-    setRawScans(updated);
-
-    const nextIdx = activeAngleIdx + 1;
-    const nextPercent = Math.round((nextIdx / ANGLES.length) * 100);
-    setScanPercent(nextPercent);
-
-    if (nextIdx >= ANGLES.length) {
-      const front = updated.front || frameUrl;
-      void beginProcessingFromFront(front);
-    } else {
-      setActiveAngleIdx(nextIdx);
-    }
-  }, [activeAngleIdx, beginProcessingFromFront, rawScans]);
-
-  const handlePhotoUploadFallback = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-        void beginProcessingFromFront(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  // Re-style preview smoothly when switching cyber/hologram/studio on Step 4
-  useEffect(() => {
-    if (step !== 'ready' || !rawFrontSource) return;
-    let active = true;
-    void renderStylizedAvatarDataUrl(rawFrontSource, avatarStyle).then((url) => {
-      if (active) setGeneratedPortrait(url);
+  const handleActivateAvatar = () => {
+    const saved = saveApprovedAvatar({
+      portraitDataUrl: previewUrl,
+      anglesCaptured: 1,
+      style: avatarStyle,
+      useOnMainStage: true,
     });
-    return () => {
-      active = false;
-    };
-  }, [avatarStyle, rawFrontSource, step]);
+    stopTrackingAndCamera();
+    onAvatarSaved(saved);
+    setStep('ready');
+  };
 
   if (!isOpen) return null;
 
-  const currentAngle = ANGLES[activeAngleIdx];
+  const previewAvatarObject: SavedUserAvatar = {
+    id: 'live-tracking-preview',
+    createdAt: Date.now(),
+    approved: true,
+    portraitDataUrl: previewUrl,
+    anglesCaptured: 1,
+    style: avatarStyle,
+    useOnMainStage: true,
+  };
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-[#020612]/95 p-3 sm:p-5 text-slate-100 backdrop-blur-xl"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-[#02050e]/92 p-3 sm:p-6 backdrop-blur-xl"
       role="dialog"
       aria-modal="true"
-      aria-label="360 Face Scan and AI Avatar Builder"
+      aria-label="Real-Time AI Face Tracking & Avatar"
     >
-      <div className="relative flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-cyan-400/25 bg-[#050b18]/95 shadow-[0_0_60px_rgba(6,182,212,0.2)] max-h-[92dvh]">
-        {/* Header Bar */}
-        <div className="flex items-center justify-between border-b border-cyan-400/15 px-4 py-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <ScanFace size={17} className="text-cyan-400 shrink-0" />
+      <div className="relative flex w-full max-w-2xl max-h-[92dvh] flex-col overflow-hidden rounded-2xl border border-cyan-400/25 bg-[#040a17] text-slate-100 shadow-[0_0_60px_rgba(6,182,212,0.18)]">
+        {/* Top Navigation Bar */}
+        <header className="flex items-center justify-between border-b border-cyan-400/15 bg-[#061024]/90 px-4 py-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/15 text-cyan-300">
+              <ScanFace size={17} />
+            </div>
             <div className="min-w-0">
-              <div className="font-display text-xs font-bold tracking-[0.18em] uppercase text-white truncate">
-                MYRAA 360° Avatar
-              </div>
-              <div className="text-[10px] font-mono text-cyan-300/80">
+              <h2 className="font-display text-sm font-semibold tracking-wider text-white truncate">
                 {step === 'permissions'
-                  ? 'Step 1 · Permissions'
-                  : step === 'scanning'
-                    ? `Step 2 · Face Scan (${activeAngleIdx + 1}/${ANGLES.length})`
-                    : step === 'processing'
-                      ? 'Step 3 · Creating Avatar'
-                      : 'Step 4 · Avatar Ready'}
-              </div>
+                  ? 'FACE TRACKING PERMISSIONS'
+                  : step === 'ready'
+                    ? 'AI AVATAR ACTIVATED'
+                    : 'REAL-TIME FACE TRACKING'}
+              </h2>
+              <p className="text-[10px] font-mono text-cyan-300/80 truncate">
+                {step === 'tracking'
+                  ? pose.detected
+                    ? `Live tracking locked · Confidence ${trackingQuality}%`
+                    : 'Looking for your face in front camera...'
+                  : 'Zero photos saved · Pure in-memory tracking'}
+              </p>
             </div>
           </div>
+
           <button
             type="button"
-            onClick={() => {
-              resetTransientScans();
-              onClose();
-            }}
-            aria-label="Close face scanner"
+            onClick={onClose}
+            aria-label="Close Face Tracking"
             className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <X size={16} />
           </button>
-        </div>
+        </header>
 
-        {/* Scrollable Step Body */}
+        {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {step === 'permissions' && (
-            <div className="space-y-4">
-              <div className="flex flex-col items-center text-center pt-1">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400/50 bg-cyan-500/15 shadow-[0_0_24px_rgba(34,211,238,0.3)]">
-                    <Camera size={24} className="text-cyan-300" />
-                  </div>
-                  <div className="flex h-14 w-14 items-center justify-center rounded-full border border-sky-400/50 bg-sky-500/15 shadow-[0_0_24px_rgba(56,189,248,0.28)]">
-                    <Mic size={24} className="text-sky-300" />
-                  </div>
+            <div className="mx-auto max-w-md space-y-5 py-2 text-center">
+              <div className="flex items-center justify-center gap-4">
+                <div className="flex h-16 w-16 items-center justify-center rounded-full border border-cyan-400/45 bg-cyan-500/15 text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.28)]">
+                  <Camera size={26} />
                 </div>
-                <h2 className="font-display text-lg font-semibold text-white">Permissions Required</h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  To create your personalized 3D talking AI avatar and analyze camera scenes, allow camera and microphone access.
+                <div className="flex h-16 w-16 items-center justify-center rounded-full border border-sky-400/45 bg-sky-500/15 text-sky-300 shadow-[0_0_24px_rgba(56,189,248,0.28)]">
+                  <Mic size={26} />
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-lg font-display font-semibold text-white">Real-Time Face Tracking</h3>
+                <p className="mt-1.5 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  MYRAA tracks your head movement, blinking, eye gaze, and lip motion directly from the front camera so the futuristic AI Avatar reacts live—with zero photos taken or uploaded.
                 </p>
               </div>
 
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-cyan-400/20 bg-white/[0.03] px-3.5 py-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Camera size={18} className="text-cyan-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">Camera Permission</div>
-                      <div className="text-[11px] text-slate-400">For 360° face scanning &amp; live vision</div>
+              <div className="space-y-2 text-left">
+                <div className="flex items-center justify-between rounded-xl border border-cyan-400/20 bg-white/[0.03] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <Camera size={16} className="text-cyan-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-white">Front Camera Access</div>
+                      <div className="text-[11px] text-slate-400">Real-time facial tracking &amp; expressions</div>
                     </div>
                   </div>
-                  <span className={`text-[11px] font-mono ${cameraGranted ? 'text-emerald-400' : 'text-cyan-300'}`}>
-                    {cameraGranted ? 'Granted' : 'Needed'}
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-mono ${
+                      cameraGranted ? 'bg-emerald-500/20 text-emerald-300' : 'bg-cyan-500/15 text-cyan-300'
+                    }`}
+                  >
+                    {cameraGranted ? 'Granted' : 'Required'}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-cyan-400/20 bg-white/[0.03] px-3.5 py-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Mic size={18} className="text-sky-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">Microphone Permission</div>
-                      <div className="text-[11px] text-slate-400">For voice conversation only when active</div>
+                <div className="flex items-center justify-between rounded-xl border border-cyan-400/20 bg-white/[0.03] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <Mic size={16} className="text-sky-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-white">Microphone Access</div>
+                      <div className="text-[11px] text-slate-400">Natural voice &amp; speech lip-sync</div>
                     </div>
                   </div>
-                  <span className={`text-[11px] font-mono ${micGranted ? 'text-emerald-400' : 'text-cyan-300'}`}>
-                    {micGranted ? 'Granted' : 'On Demand'}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-cyan-400/20 bg-white/[0.03] px-3.5 py-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <FolderOpen size={18} className="text-cyan-300 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">Local Storage Only</div>
-                      <div className="text-[11px] text-slate-400">Save your approved avatar on this device</div>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-mono text-emerald-400">Local</span>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-2.5 rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-3 text-[11px] text-slate-300 leading-relaxed">
-                <ShieldCheck size={16} className="text-cyan-400 shrink-0 mt-0.5" />
-                <span>
-                  Your privacy matters. Raw 360° face captures stay in temporary memory only and are deleted automatically unless you approve your final avatar.
-                </span>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void handleGrantPermissions()}
-                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:brightness-110 cursor-pointer"
-                >
-                  Grant Permissions
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="flex w-full min-h-[42px] items-center justify-center rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs text-slate-300 hover:bg-white/10 cursor-pointer"
-                >
-                  Maybe Later
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 'scanning' && (
-            <div className="space-y-3.5">
-              <div className="text-center space-y-1">
-                <h2 className="font-display text-base font-semibold text-white">
-                  Turn your face slowly — {currentAngle.label}
-                </h2>
-                <p className="text-xs text-cyan-300">{currentAngle.prompt}</p>
-              </div>
-
-              {/* Circular 3D Scanner Viewport */}
-              <div className="relative mx-auto h-64 w-64 overflow-hidden rounded-full border-2 border-cyan-400/60 bg-slate-950 shadow-[0_0_40px_rgba(34,211,238,0.28)]">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={`h-full w-full object-cover scale-x-[-1] ${streamActive ? 'opacity-100' : 'opacity-20'}`}
-                />
-
-                {/* 3D Holographic Face Mesh SVG Overlay */}
-                <svg
-                  viewBox="0 0 200 200"
-                  className="pointer-events-none absolute inset-0 h-full w-full"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="100"
-                    cy="100"
-                    r="88"
-                    fill="none"
-                    stroke="rgba(34,211,238,0.45)"
-                    strokeWidth="1.2"
-                    strokeDasharray="6 4"
-                  />
-                  <ellipse
-                    cx="100"
-                    cy="100"
-                    rx="52"
-                    ry="68"
-                    fill="none"
-                    stroke="rgba(56,189,248,0.65)"
-                    strokeWidth="1.2"
-                  />
-                  <path
-                    d="M65,86 Q82,78 92,86 M108,86 Q118,78 135,86 M100,82 L100,115 L105,118 M80,134 Q100,145 120,134"
-                    fill="none"
-                    stroke="rgba(103,232,249,0.75)"
-                    strokeWidth="1.3"
-                  />
-                  <line x1="20" y1="100" x2="180" y2="100" stroke="rgba(34,211,238,0.4)" strokeWidth="1" />
-                </svg>
-
-                {/* 360 Badge */}
-                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border border-cyan-400/40 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
-                  360° SCAN
-                </div>
-              </div>
-
-              {/* 5-Angle Thumbnail Checklist matching Reference Screen 2/8 */}
-              <div className="grid grid-cols-5 gap-1.5">
-                {ANGLES.map((angle, idx) => {
-                  const capturedUrl = rawScans[angle.id];
-                  const isActive = idx === activeAngleIdx;
-                  return (
-                    <div
-                      key={angle.id}
-                      className={`flex flex-col items-center rounded-lg border p-1 transition ${
-                        capturedUrl
-                          ? 'border-emerald-400/60 bg-emerald-500/10'
-                          : isActive
-                            ? 'border-cyan-400 bg-cyan-500/15'
-                            : 'border-white/10 bg-white/[0.03]'
-                      }`}
-                    >
-                      <div className="relative aspect-square w-full overflow-hidden rounded bg-slate-900 flex items-center justify-center">
-                        {capturedUrl ? (
-                          <img src={capturedUrl} alt={angle.label} className="h-full w-full object-cover" />
-                        ) : (
-                          <ScanFace size={15} className={isActive ? 'text-cyan-300' : 'text-slate-600'} />
-                        )}
-                      </div>
-                      <span className="mt-1 text-[9px] font-mono text-slate-300">{angle.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Progress Bar */}
-              <div className="space-y-1">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-sky-400 transition-all duration-300"
-                    style={{ width: `${Math.max(8, scanPercent)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] font-mono text-cyan-300">
-                  <span>Scanning... {scanPercent}%</span>
-                  <span>
-                    {activeAngleIdx}/{ANGLES.length} angles
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-mono ${
+                      micGranted ? 'bg-emerald-500/20 text-emerald-300' : 'bg-cyan-500/15 text-cyan-300'
+                    }`}
+                  >
+                    {micGranted ? 'Granted' : 'Recommended'}
                   </span>
                 </div>
               </div>
 
               {cameraError && (
-                <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                   {cameraError}
-                </p>
+                </div>
               )}
 
-              <div className="flex flex-col gap-2">
-                {streamActive && (
-                  <button
-                    type="button"
-                    onClick={captureCurrentAngle}
-                    className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.3)] hover:brightness-110 cursor-pointer"
-                  >
-                    <Camera size={16} />
-                    Capture {currentAngle.label} Angle
-                  </button>
-                )}
-
-                <label className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-4 py-2 text-xs font-medium text-cyan-100 hover:bg-cyan-500/20 cursor-pointer">
-                  <Upload size={14} />
-                  <span>{streamActive ? 'Or Upload Portrait Photo' : 'Upload Portrait Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => handlePhotoUploadFallback(e.target.files?.[0])}
-                    className="hidden"
-                  />
-                </label>
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleGrantPermissions()}
+                  className="w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)] hover:brightness-110 transition cursor-pointer"
+                >
+                  Start Live Face Tracking
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-white/[0.07] cursor-pointer"
+                >
+                  Maybe Later
+                </button>
               </div>
+
+              <p className="inline-flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+                <ShieldCheck size={13} className="text-cyan-400" />
+                Live camera frames stay strictly in transient RAM and are never saved.
+              </p>
             </div>
           )}
 
-          {step === 'processing' && (
-            <div className="flex flex-col items-center justify-center py-8 text-center space-y-5">
-              <div className="relative flex h-44 w-44 items-center justify-center rounded-full border border-cyan-400/40 bg-cyan-500/10 shadow-[0_0_50px_rgba(34,211,238,0.28)]">
-                {rawFrontSource && (
-                  <img
-                    src={rawFrontSource}
-                    alt="Processing face"
-                    className="h-36 w-36 rounded-full object-cover opacity-70"
-                  />
-                )}
-                <div className="absolute inset-0 rounded-full border-2 border-t-cyan-300 border-r-transparent border-b-sky-400 border-l-transparent animate-spin" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="font-display text-lg font-semibold text-white">Generating your AI Avatar...</h2>
-                <p className="text-xs font-mono text-cyan-300">
-                  {processingStage === 0
-                    ? 'Mapping facial symmetry & depth...'
-                    : processingStage === 1
-                      ? 'Building interactive speech & blink rig...'
-                      : 'Finalizing holographic studio lighting...'}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {step === 'ready' && generatedPortrait && (
+          {step === 'tracking' && (
             <div className="space-y-4">
-              <div className="flex flex-col items-center text-center">
-                <div className="relative h-48 w-48 overflow-hidden rounded-full border-2 border-cyan-400/70 shadow-[0_0_40px_rgba(34,211,238,0.32)]">
-                  <img
-                    src={generatedPortrait}
-                    alt="Generated AI Avatar preview"
-                    className="h-full w-full object-cover"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-stretch">
+                {/* Live Camera Tracking Reticle */}
+                <div className="relative aspect-[4/3] sm:aspect-square overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#020814]">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`h-full w-full object-cover -scale-x-100 transition-opacity ${
+                      streamActive ? 'opacity-90' : 'opacity-15'
+                    }`}
                   />
+
+                  {/* Futuristic HUD Face Bounding Overlay */}
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div
+                      className={`h-40 w-40 rounded-full border-2 transition-colors ${
+                        pose.detected
+                          ? 'border-cyan-400/85 shadow-[0_0_24px_rgba(34,211,238,0.4)]'
+                          : 'border-dashed border-cyan-400/40'
+                      }`}
+                      style={{
+                        transform: `translate(${pose.yaw * 18}px, ${pose.pitch * 14}px) rotate(${(pose.roll * 180) / Math.PI}deg)`,
+                      }}
+                    />
+                  </div>
+
+                  <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-slate-950/80 px-2 py-1 text-[10px] font-mono text-cyan-200 backdrop-blur">
+                    <span className={`h-2 w-2 rounded-full ${pose.detected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                    <span>{pose.detected ? 'FACE TRACKING ACTIVE' : 'ALIGN FACE'}</span>
+                  </div>
+
+                  {!streamActive && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center bg-slate-950/75">
+                      <Camera size={24} className="text-cyan-400" />
+                      <p className="text-xs text-slate-300">
+                        {cameraError || 'Waiting for live front camera stream...'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void startLiveTracking()}
+                        className="rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 text-[11px] font-medium text-cyan-100 cursor-pointer"
+                      >
+                        Retry Camera
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <h2 className="mt-3 font-display text-lg font-semibold text-white">Avatar Created Successfully</h2>
-                <p className="text-xs text-slate-400">Preview and approve your avatar before saving it locally.</p>
+
+                {/* Live Mirror Holographic AI Avatar Preview */}
+                <div className="relative aspect-[4/3] sm:aspect-square overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#030916]">
+                  <LiveTalkingAvatar
+                    avatar={previewAvatarObject}
+                    session={null}
+                    state="listening"
+                    characterState={pose.mouthOpen > 0.25 ? 'talking' : 'idle'}
+                    activeEmotion={pose.smile > 0.36 ? 'happy' : 'idle'}
+                    isDarkMode={true}
+                    animateBackground={true}
+                    externalPose={pose}
+                    compactPreview={true}
+                  />
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-slate-950/80 px-2 py-1 text-[10px] font-mono text-cyan-200">
+                    <Eye size={11} className="text-cyan-400" />
+                    <span>LIVE AVATAR MIRROR</span>
+                  </div>
+                </div>
               </div>
 
-              {/* Completion Checklist matching Screen 3/8 */}
-              <div className="divide-y divide-white/10 rounded-xl border border-cyan-400/20 bg-white/[0.03] text-xs">
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="flex items-center gap-2 text-slate-200">
-                    <ScanFace size={15} className="text-cyan-400" />
-                    Face 360° Scanned
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
-                    <CheckCircle2 size={13} /> Complete
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="flex items-center gap-2 text-slate-200">
-                    <Sparkles size={15} className="text-cyan-400" />
-                    Depth &amp; Detail Mapping
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
-                    <CheckCircle2 size={13} /> Complete
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="flex items-center gap-2 text-slate-200">
-                    <Check size={15} className="text-cyan-400" />
-                    AI Avatar Generated
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
-                    <CheckCircle2 size={13} /> Ready
-                  </span>
-                </div>
+              {/* Real-Time Tracking Telemetry Strip */}
+              <div className="grid grid-cols-4 gap-2 text-center">
+                {[
+                  { label: 'Yaw', val: `${Math.round(pose.yaw * 30)}°` },
+                  { label: 'Pitch', val: `${Math.round(pose.pitch * 25)}°` },
+                  { label: 'Blink', val: pose.blinkLeft > 0.5 ? 'Closed' : 'Open' },
+                  { label: 'Mouth', val: `${Math.round(pose.mouthOpen * 100)}%` },
+                ].map((m) => (
+                  <div
+                    key={m.label}
+                    className="rounded-xl border border-white/10 bg-white/[0.03] px-2 py-2"
+                  >
+                    <div className="text-[10px] font-mono uppercase text-slate-400">{m.label}</div>
+                    <div className="mt-0.5 text-xs font-semibold text-cyan-200">{m.val}</div>
+                  </div>
+                ))}
               </div>
 
-              {/* Style Switcher */}
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-400">Avatar Lighting Style</div>
+              {/* Avatar Render Style Selector */}
+              <div className="space-y-2">
+                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
+                  Holographic Avatar Style
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      ['cyber', 'Cyber'],
-                      ['hologram', 'Hologram'],
-                      ['studio', 'Studio'],
+                      { id: 'cyber', label: 'Cyber Neural' },
+                      { id: 'hologram', label: '3D Hologram' },
+                      { id: 'studio', label: 'Studio Dark' },
                     ] as const
-                  ).map(([id, label]) => (
+                  ).map((preset) => (
                     <button
-                      key={id}
+                      key={preset.id}
                       type="button"
-                      onClick={() => setAvatarStyle(id)}
-                      className={`min-h-[40px] rounded-xl border text-xs font-medium transition cursor-pointer ${
-                        avatarStyle === id
-                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                      onClick={() => setAvatarStyle(preset.id)}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-medium cursor-pointer transition ${
+                        avatarStyle === preset.id
+                          ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                          : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.06]'
                       }`}
                     >
-                      {label}
+                      {avatarStyle === preset.id && <Check size={12} className="text-cyan-300" />}
+                      <span>{preset.label}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const saved = saveApprovedAvatar({
-                      portraitDataUrl: generatedPortrait,
-                      anglesCaptured: ANGLES.length,
-                      style: avatarStyle,
-                      useOnMainStage: true,
-                    });
-                    setRawFrontSource(null);
-                    setRawScans({});
-                    onAvatarSaved(saved);
-                    onClose();
-                  }}
-                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:brightness-110 cursor-pointer"
-                >
-                  <Check size={16} />
-                  Save &amp; Continue
-                </button>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGeneratedPortrait(null);
-                      setRawFrontSource(null);
-                      setRawScans({});
-                      setActiveAngleIdx(0);
-                      setScanPercent(0);
-                      setStep('scanning');
-                    }}
-                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                  >
-                    <RotateCcw size={13} />
-                    Retake Scan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetTransientScans();
-                      setGeneratedPortrait(null);
-                      setRawFrontSource(null);
-                      onClose();
-                    }}
-                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                    Discard
-                  </button>
-                </div>
+              <button
+                type="button"
+                onClick={handleActivateAvatar}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)] hover:brightness-110 transition cursor-pointer"
+              >
+                <Sparkles size={16} />
+                <span>Activate Tracked AI Avatar</span>
+              </button>
+            </div>
+          )}
+
+          {step === 'ready' && (
+            <div className="mx-auto max-w-md space-y-4 py-2 text-center">
+              <div className="relative mx-auto h-48 w-48 overflow-hidden rounded-full border-2 border-cyan-400/70 shadow-[0_0_40px_rgba(34,211,238,0.35)]">
+                <img
+                  src={previewUrl}
+                  alt="Activated AI Avatar"
+                  className="h-full w-full object-cover"
+                />
               </div>
+
+              <div>
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">
+                  <CheckCircle2 size={14} /> Real-Time Tracked Avatar Ready
+                </div>
+                <p className="mt-2.5 text-xs text-slate-300 leading-relaxed">
+                  Your futuristic AI Avatar is now live on the main stage. It tracks blinks, eye gaze, facial expressions, and lip movement naturally while MYRAA speaks.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)] hover:brightness-110 cursor-pointer"
+              >
+                Continue to MYRAA
+              </button>
             </div>
           )}
         </div>

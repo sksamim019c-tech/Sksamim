@@ -11,6 +11,9 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -33,6 +36,7 @@ import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
@@ -74,11 +78,14 @@ public class MainActivity extends Activity {
   private static final int WAKE_WORD_REQUEST = 79;
   private static final int FULL_PERMISSIONS_REQUEST = 81;
   private static final int MEDIA_PERMISSIONS_REQUEST = 82;
+  private static final int LOCATION_PERMISSION_REQUEST = 83;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
+  private final ExecutorService locationNetwork = Executors.newCachedThreadPool();
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
   private String pendingLiveId;
+  private String pendingLocationRequestId;
   private String pendingVoiceLang;
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
@@ -285,6 +292,13 @@ public class MainActivity extends Activity {
           else request.deny();
         });
       }
+      @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+        boolean allowed = foreground
+          && origin != null
+          && ORIGIN.equals(origin.replaceAll("/$", ""))
+          && hasLocationPermission();
+        callback.invoke(origin, allowed, false);
+      }
     });
     setContentView(web);
     web.loadUrl(ORIGIN + "/assets/mobile.html");
@@ -402,10 +416,16 @@ public class MainActivity extends Activity {
     );
   }
 
+  private boolean hasLocationPermission() {
+    return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+      || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+  }
+
   private JSONObject permissionStatusJson() {
     boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     boolean cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
     boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+    boolean location = hasLocationPermission();
     boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
     boolean accessibilityAccess = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
@@ -419,6 +439,7 @@ public class MainActivity extends Activity {
       "microphone", mic,
       "camera", cam,
       "contacts", contacts,
+      "location", location,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
       "accessibilityAccess", accessibilityAccess,
@@ -451,7 +472,7 @@ public class MainActivity extends Activity {
       "floatingControlsAllowed", Settings.canDrawOverlays(this),
       "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
       "voiceName", prefs.getString("voiceName", "Aoede"),
-      "speakingStyle", prefs.getString("speakingStyle", "anime"),
+      "speakingStyle", prefs.getString("speakingStyle", "natural"),
       "voicePitch", prefs.getInt("voicePitch", 0),
       "dndManual", prefs.getBoolean("dndManual", false),
       "fallbackAllowed", prefs.getBoolean("fallbackAllowed", true),
@@ -531,8 +552,8 @@ public class MainActivity extends Activity {
         final String language = Arrays.asList("hi-IN", "bn-IN", "en-IN", "en-US", "auto").contains(rawLanguage) ? rawLanguage : "hi-IN";
         final String rawVoiceName = input.optString("voiceName", prefs.getString("voiceName", "Aoede"));
         final String voiceName = rawVoiceName.matches("[A-Za-z0-9_-]{1,40}") ? rawVoiceName : "Aoede";
-        final String rawSpeakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "anime"));
-        final String speakingStyle = Arrays.asList("natural", "anime").contains(rawSpeakingStyle) ? rawSpeakingStyle : "anime";
+        final String rawSpeakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "natural"));
+        final String speakingStyle = Arrays.asList("natural", "anime").contains(rawSpeakingStyle) ? rawSpeakingStyle : "natural";
         final String rawProactivity = input.optString("proactivity", prefs.getString("proactivity", "balanced"));
         final String proactivity = Arrays.asList("quiet", "balanced", "lively").contains(rawProactivity) ? rawProactivity : "balanced";
         final String rawBgModel = input.optString("backgroundModel", prefs.getString("backgroundModel", "auto"));
@@ -674,12 +695,17 @@ public class MainActivity extends Activity {
       try {
         Uri uri = Uri.parse(raw.trim());
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        String path = uri.getPath() == null ? "" : uri.getPath();
         if (!"https".equals(uri.getScheme())) return;
+        boolean googleMapsAllowed = host.equals("maps.google.com")
+          || host.equals("maps.app.goo.gl")
+          || (host.equals("www.google.com") && path.startsWith("/maps"));
         if (!host.equals("youtube.com") && !host.equals("www.youtube.com") && !host.equals("m.youtube.com")
             && !host.equals("youtu.be")
             && !host.equals("whatsapp.com") && !host.equals("www.whatsapp.com")
             && !host.equals("chat.whatsapp.com") && !host.equals("wa.me")
-            && !host.equals("aistudio.google.com")) return;
+            && !host.equals("aistudio.google.com")
+            && !googleMapsAllowed) return;
         runOnUiThread(() -> {
           try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
         });
@@ -957,6 +983,140 @@ public class MainActivity extends Activity {
         }
       });
     }
+    @JavascriptInterface public void requestLocationPermission() {
+      runOnUiThread(() -> {
+        if (!hasLocationPermission()) {
+          requestPermissions(
+            new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+            LOCATION_PERMISSION_REQUEST
+          );
+        } else {
+          emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+        }
+      });
+    }
+    @JavascriptInterface public void getCurrentLocation(final String requestId) {
+      if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
+      runOnUiThread(() -> {
+        if (!foreground) {
+          emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Open DARK MASK AI to read your current foreground location."));
+          return;
+        }
+        if (!hasLocationPermission()) {
+          pendingLocationRequestId = requestId;
+          requestPermissions(
+            new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+            LOCATION_PERMISSION_REQUEST
+          );
+          return;
+        }
+        fetchOneShotForegroundLocation(requestId);
+      });
+    }
+    @JavascriptInterface public void queryLocationService(final String requestId, final String payloadJson) {
+      if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
+      locationNetwork.execute(() -> {
+        String key = KeyVault.readKey(prefs);
+        JSONObject result = LocationAccess.handleQuery(requestId, payloadJson, key, provider);
+        try { result.put("type", "location-event"); } catch (JSONException ignored) {}
+        emit(result);
+      });
+    }
+  }
+
+  private void fetchOneShotForegroundLocation(final String requestId) {
+    if (!foreground || !hasLocationPermission()) {
+      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Foreground location permission is required."));
+      return;
+    }
+    try {
+      final LocationManager lm = getSystemService(LocationManager.class);
+      if (lm == null) {
+        emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Location service is unavailable on this device."));
+        return;
+      }
+      Location bestCached = null;
+      for (String prov : Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+        try {
+          if (lm.isProviderEnabled(prov)) {
+            Location candidate = lm.getLastKnownLocation(prov);
+            if (candidate != null && (bestCached == null || candidate.getTime() > bestCached.getTime())) {
+              bestCached = candidate;
+            }
+          }
+        } catch (SecurityException ignored) {}
+      }
+      if (bestCached != null && (System.currentTimeMillis() - bestCached.getTime()) < 120_000L) {
+        emit(json(
+          "type", "location-event",
+          "requestId", requestId,
+          "ok", true,
+          "lat", bestCached.getLatitude(),
+          "lng", bestCached.getLongitude(),
+          "accuracyMeters", Math.round(bestCached.getAccuracy()),
+          "source", LocationManager.GPS_PROVIDER.equals(bestCached.getProvider()) ? "gps" : "network"
+        ));
+        return;
+      }
+      String providerName = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        ? LocationManager.GPS_PROVIDER
+        : (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ? LocationManager.NETWORK_PROVIDER : null);
+      if (providerName == null) {
+        emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Turn on GPS or Location in Android quick settings to detect nearby places."));
+        return;
+      }
+      if (Build.VERSION.SDK_INT >= 30) {
+        lm.getCurrentLocation(providerName, null, getMainExecutor(), loc -> {
+          if (loc != null) {
+            emit(json(
+              "type", "location-event",
+              "requestId", requestId,
+              "ok", true,
+              "lat", loc.getLatitude(),
+              "lng", loc.getLongitude(),
+              "accuracyMeters", Math.round(loc.getAccuracy()),
+              "source", LocationManager.GPS_PROVIDER.equals(loc.getProvider()) ? "gps" : "network"
+            ));
+          } else {
+            emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Could not get a GPS fix right now. Ensure location is enabled and try again."));
+          }
+        });
+      } else {
+        final LocationListener[] holder = new LocationListener[1];
+        final Runnable timeoutTask = () -> {
+          if (holder[0] != null) {
+            try { lm.removeUpdates(holder[0]); } catch (Exception ignored) {}
+            holder[0] = null;
+            emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Location lookup timed out. Ensure GPS is switched on."));
+          }
+        };
+        holder[0] = new LocationListener() {
+          @Override public void onLocationChanged(Location loc) {
+            mainHandler.removeCallbacks(timeoutTask);
+            try { lm.removeUpdates(this); } catch (Exception ignored) {}
+            holder[0] = null;
+            emit(json(
+              "type", "location-event",
+              "requestId", requestId,
+              "ok", true,
+              "lat", loc.getLatitude(),
+              "lng", loc.getLongitude(),
+              "accuracyMeters", Math.round(loc.getAccuracy()),
+              "source", LocationManager.GPS_PROVIDER.equals(loc.getProvider()) ? "gps" : "network"
+            ));
+          }
+          @Override public void onStatusChanged(String p, int s, Bundle e) {}
+          @Override public void onProviderEnabled(String p) {}
+          @Override public void onProviderDisabled(String p) {}
+        };
+        mainHandler.postDelayed(timeoutTask, 12000L);
+        lm.requestSingleUpdate(providerName, holder[0], Looper.getMainLooper());
+      }
+    } catch (SecurityException sec) {
+      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Foreground location permission is required."));
+    } catch (Exception e) {
+      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Could not read device location."));
+    }
   }
 
   private void beginDictation(String langHint) {
@@ -1140,7 +1300,7 @@ public class MainActivity extends Activity {
         contents.put(json("role", "user", "parts", new JSONArray().put(json("text", text))));
 
         String preferredLang = prefs.getString("language", "hi-IN");
-        String speakingStyle = prefs.getString("speakingStyle", "anime");
+        String speakingStyle = prefs.getString("speakingStyle", "natural");
         String proactivity = prefs.getString("proactivity", "balanced");
         String smartIntent = GeminiAccess.detectSmartIntent(text);
         String smartContextNote = "";
@@ -1156,7 +1316,9 @@ public class MainActivity extends Activity {
             smartContextNote = "\nWEB SEARCH REFERENCE: " + snippet;
           }
         }
-        String systemInstruction = personality
+        String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
+        String systemInstruction = "[Current Date & Time: " + nowDateTime + "]\n"
+          + personality
           + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity)
           + GeminiAccess.buildTurnDirective(text, preferredLang)
           + smartContextNote
@@ -1378,16 +1540,18 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           String voiceName = prefs.getString("voiceName", "Aoede");
           if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
-          String speakingStyle = prefs.getString("speakingStyle", "anime");
+          String speakingStyle = prefs.getString("speakingStyle", "natural");
           String preferredLanguage = prefs.getString("language", "hi-IN");
           String proactivity = prefs.getString("proactivity", "balanced");
+          String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", voiceName,
             "backgroundLive", allowBackgroundLive,
-            "instruction", personality
+            "instruction", "[Current Date & Time: " + nowDateTime + "]\n"
+              + personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
               + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" If asked who created, built, developed, or owns you, say: \"I was developed by SK SEFA OFFICIAL.\""
-              + "\nYou are DARK MASK AI on Android. Speak naturally, concisely, and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
+              + "\nYou are DARK MASK AI on Android. Listen carefully, respond naturally and warmly in the user's language (for example, 'Hello! How can I help you today?'), and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
@@ -1409,6 +1573,16 @@ public class MainActivity extends Activity {
     if (request == FULL_PERMISSIONS_REQUEST || request == MEDIA_PERMISSIONS_REQUEST) {
       syncAutoReplyForegroundService();
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+      return;
+    }
+    if (request == LOCATION_PERMISSION_REQUEST) {
+      emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+      String locReqId = pendingLocationRequestId;
+      pendingLocationRequestId = null;
+      if (locReqId != null) {
+        if (hasLocationPermission() && foreground) fetchOneShotForegroundLocation(locReqId);
+        else emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
+      }
       return;
     }
     if (request == WAKE_WORD_REQUEST) {
@@ -1478,6 +1652,7 @@ public class MainActivity extends Activity {
     try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();
+    locationNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();
     generation.incrementAndGet();

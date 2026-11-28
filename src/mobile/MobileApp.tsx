@@ -33,6 +33,7 @@ import {
   PauseCircle,
   Camera,
   ScanFace,
+  MapPin,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -52,6 +53,15 @@ import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreV
 import { LiveTalkingAvatar } from '../components/avatar/LiveTalkingAvatar';
 import { FaceScannerModal } from '../components/avatar/FaceScannerModal';
 import { MyraaVisionPortal } from '../components/vision/MyraaVisionPortal';
+import { MyraaLocationPortal } from '../components/location/MyraaLocationPortal';
+import {
+  askLocationAssistant,
+  detectDateTimeIntent,
+  detectLocationIntent,
+  formatLocalDateTimeAnswer,
+  type LocationCoordinates,
+} from '../lib/locationApi';
+import { mergeTranscriptionChunk } from '../../shared/conversation';
 import {
   deleteSavedAvatar,
   loadSavedAvatar,
@@ -346,6 +356,10 @@ export default function MobileApp() {
   const [savedAvatar, setSavedAvatar] = useState<SavedUserAvatar | null>(() => loadSavedAvatar());
   const [showFaceScanner, setShowFaceScanner] = useState(false);
   const [showVisionPortal, setShowVisionPortal] = useState(false);
+  const [showLocationPortal, setShowLocationPortal] = useState(false);
+  const [authorizedCoords, setAuthorizedCoords] = useState<LocationCoordinates | null>(null);
+  const authorizedCoordsRef = useRef<LocationCoordinates | null>(null);
+  authorizedCoordsRef.current = authorizedCoords;
 
   // Refs for stable event callbacks & DOM compatibility
   const textInputRef = useRef<HTMLInputElement>(null);
@@ -666,6 +680,10 @@ export default function MobileApp() {
 
   const stopVoice = useCallback(() => {
     backgroundLiveRef.current = false;
+    if (liveTranscriptRef.current.text.trim()) {
+      appendMessageLog(liveTranscriptRef.current.role, liveTranscriptRef.current.text.trim());
+      liveTranscriptRef.current = { role: 'model', text: '' };
+    }
     const session = liveSessionRef.current;
     liveSessionRef.current = null;
     setAudioSession(null);
@@ -674,7 +692,7 @@ export default function MobileApp() {
     bridge?.endLive();
     setLiveState('disconnected');
     setCharacterState('idle');
-  }, [bridge, cancelMobileActions]);
+  }, [appendMessageLog, bridge, cancelMobileActions]);
 
   // Execute Android native action with PC control & safety permission checks
   const runMobileActionWithPolicy = useCallback(
@@ -999,6 +1017,11 @@ export default function MobileApp() {
         return;
       }
 
+      if (event.type === 'location-event') {
+        window.dispatchEvent(new CustomEvent('myraa:location-event', { detail: event }));
+        return;
+      }
+
       if (event.type === 'speech') {
         setLocalSpeaking(Boolean(event.active));
         if (!liveSessionRef.current) {
@@ -1299,21 +1322,29 @@ export default function MobileApp() {
         });
       },
       onTranscription: (role, text) => {
+        const current = liveTranscriptRef.current;
+        if (current.role !== role && current.text.trim()) {
+          appendMessageLog(current.role, current.text.trim());
+        }
+        const merged = mergeTranscriptionChunk(current.role === role ? current.text : '', text);
+        liveTranscriptRef.current = { role, text: merged };
         if (role === 'user') {
-          setUserCaption((prev) => (liveTranscriptRef.current.role === 'user' ? prev + text : text));
+          setUserCaption(merged);
           setModelCaption('');
           setCharacterState('thinking');
         } else {
-          setModelCaption((prev) => {
-            const next = liveTranscriptRef.current.role === 'model' ? prev + text : text;
-            lastReplyRef.current = next;
-            setActiveEmotion(detectEmotionFromText(next));
-            return next;
-          });
+          setModelCaption(merged);
+          lastReplyRef.current = merged;
+          setActiveEmotion(detectEmotionFromText(merged));
           setUserCaption('');
         }
-        liveTranscriptRef.current = { role, text };
-        appendMessageLog(role, text);
+      },
+      onTurnComplete: () => {
+        const current = liveTranscriptRef.current;
+        if (current.text.trim()) {
+          appendMessageLog(current.role, current.text.trim());
+          liveTranscriptRef.current = { role: current.role, text: '' };
+        }
       },
       onToolCall: (name, args, callback) => {
         if (name !== 'mobile_action') {
@@ -1448,7 +1479,68 @@ export default function MobileApp() {
         return;
       }
 
-      // 2. If Live voice session is open, route text into Live session
+      // 2. Real-time Date / Day / Time queries
+      const dtIntent = detectDateTimeIntent(text);
+      if (dtIntent && (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')) {
+        const answer = formatLocalDateTimeAnswer(dtIntent);
+        setUserCaption('');
+        setModelCaption(answer);
+        lastReplyRef.current = answer;
+        appendMessageLog('user', text);
+        appendMessageLog('model', answer);
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(answer);
+        }
+        return;
+      }
+
+      // 3. Foreground, permission-gated Location queries (near me, malls, hospitals, distance)
+      const locIntent = detectLocationIntent(text);
+      if (locIntent && (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')) {
+        const activeCoords = authorizedCoordsRef.current;
+        if (!activeCoords) {
+          const promptMsg =
+            'Location permission is required to check real places around you. Opening MYRAA LOCATION — tap Allow Location & Scan when ready.';
+          setUserCaption('');
+          setModelCaption(promptMsg);
+          setNoticeText('Allow foreground location inside MYRAA LOCATION.');
+          appendMessageLog('user', text);
+          appendMessageLog('model', promptMsg);
+          setShowLocationPortal(true);
+          return;
+        }
+        setTextBusy(true);
+        setUserCaption(text);
+        setModelCaption('');
+        setCharacterState('thinking');
+        appendMessageLog('user', text);
+        try {
+          const locRes = await askLocationAssistant({
+            lat: activeCoords.lat,
+            lng: activeCoords.lng,
+            question: text,
+            category: locIntent.category,
+          });
+          const answer = locRes.answer || 'Location data retrieved.';
+          setUserCaption('');
+          setModelCaption(answer);
+          lastReplyRef.current = answer;
+          appendMessageLog('model', answer);
+          if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(answer);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Could not fetch nearby places right now.';
+          setErrorText(msg);
+          setUserCaption('');
+        } finally {
+          setTextBusy(false);
+          setCharacterState('idle');
+        }
+        return;
+      }
+
+      // 4. If Live voice session is open, route text into Live session
       if (liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected') {
         liveSessionRef.current.sendText(text);
         setUserCaption(text);
@@ -1865,52 +1957,255 @@ export default function MobileApp() {
           }`}
         />
 
-        {/* FULL VIEWPORT 3D HOLOGRAPHIC ORB / OPTIONAL 3D PMX STAGE */}
-        <div
-          className={`absolute inset-x-0 top-14 bottom-40 z-0 pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass} ${
-            isInterfaceHidden ? 'opacity-25 pointer-events-none' : ''
-          }`}
-        >
-          <div
-            id="avatar"
-            ref={avatarHostRef}
-            onPointerMove={(e) => {
-              const box = e.currentTarget.getBoundingClientRect();
-              avatarSystemRef.current?.setPointer(
-                ((e.clientX - box.left) / box.width) * 2 - 1,
-                1 - ((e.clientY - box.top) / box.height) * 2,
-              );
-            }}
-            className={`absolute inset-0 z-15 ${avatarLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-          />
-          {!avatarLoaded && (
-            savedAvatar && savedAvatar.useOnMainStage ? (
-              <LiveTalkingAvatar
-                avatar={savedAvatar}
-                session={audioSession}
-                state={liveState}
-                characterState={characterState}
-                localSpeaking={localSpeaking}
-                activeEmotion={activeEmotion}
-                isDarkMode={isDarkMode}
-                animateBackground={uiMotion}
-                onSwitchToOrb={() => setSavedAvatar(updateAvatarStagePreference(false))}
-                onRescanAvatar={() => setShowFaceScanner(true)}
-              />
-            ) : (
-              <MyraaCoreVisualizer
-                session={audioSession}
-                state={liveState}
-                themeColor={themeColor}
-                activeEmotion={activeEmotion}
-                characterState={characterState}
-                reflectionStrength={ext.characterShine / 50}
-                animateBackground={uiMotion}
-                isDarkMode={isDarkMode}
-              />
-            )
-          )}
-        </div>
+        {/* COMPACT TOP HEADER BAR */}
+        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src={darkMaskLogo}
+              alt={BRAND_NAME}
+              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-cyan-500/40"
+            />
+            <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
+              {BRAND_NAME}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (autoReplyNeedsSetup) {
+                  refreshBackgroundStatus();
+                  setSettingsSection(nativeState.keyConfigured ? 'permissions' : 'ai');
+                  setShowSettings(true);
+                  return;
+                }
+                if (autoReplyPaused) {
+                  handleConfigureAutoReply({ pauseMinutes: 0 });
+                  return;
+                }
+                handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
+              }}
+              aria-pressed={autoReplyState.enabled && !autoReplyPaused}
+              aria-label={
+                !autoReplyState.enabled
+                  ? 'Auto reply off. Tap to switch on'
+                  : autoReplyPaused
+                    ? 'Auto reply paused. Tap to resume'
+                    : autoReplyNeedsSetup
+                      ? 'Auto reply needs setup. Tap to configure'
+                      : 'Auto reply active. Tap to switch off'
+              }
+              className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
+                !autoReplyState.enabled
+                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : autoReplyPaused || autoReplyNeedsSetup
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {!autoReplyState.enabled ? (
+                <Power size={11} />
+              ) : autoReplyPaused ? (
+                <PauseCircle size={11} />
+              ) : (
+                <ShieldCheck size={11} />
+              )}
+              <span>
+                {!autoReplyState.enabled
+                  ? 'AUTO OFF'
+                  : autoReplyPaused
+                    ? 'PAUSED'
+                    : autoReplyNeedsSetup
+                      ? 'SETUP'
+                      : 'AUTO'}
+              </span>
+            </button>
+
+            {/* Dark / Light Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
+              aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isDarkMode ? 'Light mode' : 'Dark mode'}
+              className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
+            >
+              {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+
+            {/* Settings Button */}
+            <button
+              id="settings"
+              type="button"
+              onClick={() => {
+                if (showSettings) {
+                  setShowSettings(false);
+                } else {
+                  refreshBackgroundStatus();
+                  setSettingsSection('general');
+                  setShowSettings(true);
+                }
+              }}
+              className={`flex h-[38px] px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
+                showSettings
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
+              }`}
+              title={`${BRAND_NAME} Configuration`}
+              aria-label="Settings"
+              aria-expanded={showSettings}
+              aria-haspopup="dialog"
+            >
+              <SettingsIcon size={15} />
+              <span className="hidden sm:inline text-[10px] tracking-wider">SETTINGS</span>
+            </button>
+          </div>
+        </header>
+
+        {/* SECONDARY CLEAN FEATURE BAR (Uncrowded access to Face Track, Vision, Location, Model & Prompts) */}
+        {!isInterfaceHidden && (
+          <nav
+            aria-label="Assistant modules"
+            className="relative z-30 mt-1.5 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto overflow-x-auto pb-0.5 shrink-0"
+          >
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowFaceScanner(true)}
+                aria-label="Face Track and AI Avatar"
+                title="Real-Time Face Tracking & AI Avatar"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
+              >
+                <ScanFace size={14} />
+                <span>Face Track</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowVisionPortal(true)}
+                aria-label="MYRAA VISION Camera"
+                title="MYRAA VISION — Live Camera Analysis"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
+              >
+                <Camera size={14} />
+                <span>Vision</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowLocationPortal(true)}
+                aria-label="MYRAA LOCATION"
+                title="MYRAA LOCATION — Live Places & Directions"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
+              >
+                <MapPin size={14} />
+                <span>Location</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div ref={modelPopoverRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowModelPopover((v) => !v)}
+                  aria-expanded={showModelPopover}
+                  aria-haspopup="dialog"
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-2.5 py-1.5 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                  aria-label="Choose AI model"
+                >
+                  <Brain size={13} className="text-cyan-600 dark:text-cyan-400" />
+                  <span className="max-w-[5.5rem] truncate uppercase">{brainName}</span>
+                  <ChevronDown size={11} />
+                </button>
+
+                <AnimatePresence>
+                  {showModelPopover && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      role="dialog"
+                      aria-label="AI models"
+                      className="fixed right-3 top-24 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                    >
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                          Brain AI Model
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowModelPopover(false);
+                            setSettingsSection('ai');
+                            setShowSettings(true);
+                          }}
+                          className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
+                        >
+                          All settings →
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleConfigure({ model: 'auto' });
+                            setShowModelPopover(false);
+                          }}
+                          className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
+                            nativeState.model === 'auto'
+                              ? 'border-cyan-500/50 bg-cyan-500/10'
+                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
+                          }`}
+                        >
+                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
+                            {nativeState.model === 'auto' && <Check size={14} />}
+                          </span>
+                          <span>
+                            <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
+                          </span>
+                        </button>
+                        {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              handleConfigure({ model: m.id });
+                              setShowModelPopover(false);
+                            }}
+                            className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
+                              nativeState.model === m.id
+                                ? 'border-cyan-500/50 bg-cyan-500/10'
+                                : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
+                            }`}
+                          >
+                            <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
+                              {nativeState.model === m.id && <Check size={14} />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-xs font-medium text-slate-900 dark:text-white">{m.displayName}</span>
+                              <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">{m.description}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowGuide((v) => !v)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-2.5 py-1.5 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                aria-expanded={showGuide}
+              >
+                <Compass size={12} />
+                <span>Prompts</span>
+              </button>
+            </div>
+          </nav>
+        )}
 
         {/* MINIMIZED / HIDDEN ASSISTANT PILL */}
         {isInterfaceHidden && (
@@ -1956,257 +2251,74 @@ export default function MobileApp() {
           </div>
         )}
 
-        {/* COMPACT TOP HEADER BAR */}
-        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/85 dark:bg-slate-950/80 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <img
-              src={darkMaskLogo}
-              alt={BRAND_NAME}
-              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-cyan-500/40"
-            />
-            <span className="text-xs sm:text-sm font-bold tracking-[0.16em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
-              {BRAND_NAME}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                if (autoReplyNeedsSetup) {
-                  refreshBackgroundStatus();
-                  setSettingsSection(nativeState.keyConfigured ? 'permissions' : 'ai');
-                  setShowSettings(true);
-                  return;
-                }
-                if (autoReplyPaused) {
-                  handleConfigureAutoReply({ pauseMinutes: 0 });
-                  return;
-                }
-                handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
-              }}
-              aria-pressed={autoReplyState.enabled && !autoReplyPaused}
-              aria-label={
-                !autoReplyState.enabled
-                  ? 'Auto reply off. Tap to switch on'
-                  : autoReplyPaused
-                    ? 'Auto reply paused. Tap to resume'
-                    : autoReplyNeedsSetup
-                      ? 'Auto reply needs setup. Tap to configure'
-                      : 'Auto reply active. Tap to switch off'
-              }
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
-                !autoReplyState.enabled
-                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                  : autoReplyPaused || autoReplyNeedsSetup
-                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-              }`}
-            >
-              {!autoReplyState.enabled ? (
-                <Power size={11} />
-              ) : autoReplyPaused ? (
-                <PauseCircle size={11} />
-              ) : (
-                <ShieldCheck size={11} />
-              )}
-              <span>
-                {!autoReplyState.enabled
-                  ? 'AUTO OFF'
-                  : autoReplyPaused
-                    ? 'AUTO PAUSED'
-                    : autoReplyNeedsSetup
-                      ? 'AUTO SETUP'
-                      : 'AUTO ACTIVE'}
-              </span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Brain model selector square button */}
-            <div ref={modelPopoverRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setShowModelPopover((v) => !v)}
-                aria-expanded={showModelPopover}
-                aria-haspopup="dialog"
-                className="flex h-10 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2.5 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 cursor-pointer"
-                aria-label="Choose AI model"
-              >
-                <Brain size={14} className="text-cyan-600 dark:text-cyan-400" />
-                <span className="hidden sm:inline max-w-[7rem] truncate uppercase">{brainName}</span>
-                <ChevronDown size={11} />
-              </button>
-
-              <AnimatePresence>
-                {showModelPopover && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    role="dialog"
-                    aria-label="AI models"
-                    className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-11 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
-                  >
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        Brain AI Model
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowModelPopover(false);
-                          setSettingsSection('ai');
-                          setShowSettings(true);
-                        }}
-                        className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
-                      >
-                        All settings →
-                      </button>
-                    </div>
-                    <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleConfigure({ model: 'auto' });
-                          setShowModelPopover(false);
-                        }}
-                        className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
-                          nativeState.model === 'auto'
-                            ? 'border-cyan-500/50 bg-cyan-500/10'
-                            : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
-                        }`}
-                      >
-                        <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
-                          {nativeState.model === 'auto' && <Check size={14} />}
-                        </span>
-                        <span>
-                          <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
-                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
-                        </span>
-                      </button>
-                      {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            handleConfigure({ model: m.id });
-                            setShowModelPopover(false);
-                          }}
-                          className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
-                            nativeState.model === m.id
-                              ? 'border-cyan-500/50 bg-cyan-500/10'
-                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
-                          }`}
-                        >
-                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
-                            {nativeState.model === m.id && <Check size={14} />}
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-slate-900 dark:text-white">{m.displayName}</span>
-                            <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">{m.description}</span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* 360° AI Face Avatar Scanner */}
-            <button
-              type="button"
-              onClick={() => setShowFaceScanner(true)}
-              aria-label="360 Face Avatar Scanner"
-              title="Scan 360° AI Avatar"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/25 bg-slate-100/80 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
-            >
-              <ScanFace size={15} />
-            </button>
-
-            {/* MYRAA VISION Camera Portal */}
-            <button
-              type="button"
-              onClick={() => setShowVisionPortal(true)}
-              aria-label="MYRAA VISION Camera"
-              title="MYRAA VISION — Live Camera Analysis"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/25 bg-slate-100/80 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
-            >
-              <Camera size={15} />
-            </button>
-
-            {/* Dark / Light Mode Toggle */}
-            <button
-              type="button"
-              onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
-              aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={isDarkMode ? 'Light mode' : 'Dark mode'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
-            >
-              {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-
-            {/* Settings Button */}
-            <button
-              id="settings"
-              type="button"
-              onClick={() => {
-                if (showSettings) {
-                  setShowSettings(false);
-                } else {
-                  refreshBackgroundStatus();
-                  setSettingsSection('general');
-                  setShowSettings(true);
-                }
-              }}
-              className={`flex h-10 w-10 sm:w-auto sm:px-3 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
-                showSettings
-                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
-              }`}
-              title={`${BRAND_NAME} Configuration`}
-              aria-label="Settings"
-              aria-expanded={showSettings}
-              aria-haspopup="dialog"
-            >
-              <SettingsIcon size={15} />
-              <span className="hidden sm:inline text-[10px] tracking-wider">SETTINGS</span>
-            </button>
-          </div>
-        </header>
-
-        {/* CENTER STAGE: Compact Presence Chip + Cinematic Subtitles + Prompts + Approvals */}
+        {/* CENTER STAGE: Non-overlapping Avatar/Orb Canvas + Subtitles + Prompts + Approvals */}
         <main
-          className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col items-center justify-between py-2 min-h-0 ${
+          className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col justify-between py-1 min-h-0 overflow-hidden ${
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
-          <div className="flex w-full items-center justify-between px-1">
+          <div className="flex w-full items-center justify-between px-1 shrink-0">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 backdrop-blur">
               <Sparkles size={11} className="text-cyan-600 dark:text-cyan-400" />
               <span id="presence">{presenceLabel}</span>
             </span>
 
-            <div className="flex items-center gap-1.5">
-              {nativeState.dndManual && (
-                <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-200">
-                  DND
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowGuide((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 cursor-pointer"
-                aria-expanded={showGuide}
-              >
-                <Compass size={11} />
-                <span>PROMPTS</span>
-              </button>
-            </div>
+            {nativeState.dndManual && (
+              <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-200">
+                DND
+              </span>
+            )}
           </div>
 
-          {/* Cinematic dialogue overlay cleanly floating near lower orb */}
+          {/* Dedicated Flexible Holographic Stage (Zero Collision With Header or Footer) */}
+          <div
+            className={`relative flex-1 min-h-[150px] w-full flex items-center justify-center overflow-hidden pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass}`}
+          >
+            <div
+              id="avatar"
+              ref={avatarHostRef}
+              onPointerMove={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                avatarSystemRef.current?.setPointer(
+                  ((e.clientX - box.left) / box.width) * 2 - 1,
+                  1 - ((e.clientY - box.top) / box.height) * 2,
+                );
+              }}
+              className={`absolute inset-0 z-15 ${avatarLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+            />
+            {!avatarLoaded && (
+              savedAvatar && savedAvatar.useOnMainStage ? (
+                <LiveTalkingAvatar
+                  avatar={savedAvatar}
+                  session={audioSession}
+                  state={liveState}
+                  characterState={characterState}
+                  localSpeaking={localSpeaking}
+                  activeEmotion={activeEmotion}
+                  isDarkMode={isDarkMode}
+                  animateBackground={uiMotion}
+                  onSwitchToOrb={() => setSavedAvatar(updateAvatarStagePreference(false))}
+                  onRescanAvatar={() => setShowFaceScanner(true)}
+                />
+              ) : (
+                <MyraaCoreVisualizer
+                  session={audioSession}
+                  state={liveState}
+                  themeColor={themeColor}
+                  activeEmotion={activeEmotion}
+                  characterState={characterState}
+                  reflectionStrength={ext.characterShine / 50}
+                  animateBackground={uiMotion}
+                  isDarkMode={isDarkMode}
+                />
+              )
+            )}
+          </div>
+
+          {/* Cinematic dialogue overlay cleanly stacked below avatar */}
           <div
             id="cinematic-subtitles"
-            className="w-full max-w-2xl flex flex-col items-center justify-end text-center px-3 relative z-20 mt-auto mb-1 pointer-events-none min-h-[2.75rem] max-h-[26vh] overflow-y-auto"
+            className="w-full max-w-2xl mx-auto flex flex-col items-center justify-end text-center px-3 relative z-20 mb-1 pointer-events-none shrink-0 max-h-[22vh] overflow-y-auto"
           >
             <AnimatePresence mode="wait">
               <motion.div
@@ -2665,7 +2777,7 @@ export default function MobileApp() {
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
                   >
-                    <ScanFace size={13} /> 360° AI Avatar
+                    <ScanFace size={13} /> Face Track &amp; Avatar
                   </button>
                   <button
                     type="button"
@@ -2676,6 +2788,16 @@ export default function MobileApp() {
                     className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
                   >
                     <Camera size={13} /> MYRAA VISION
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowLocationPortal(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                  >
+                    <MapPin size={13} /> MYRAA LOCATION
                   </button>
                   <button
                     type="button"
@@ -3061,6 +3183,19 @@ export default function MobileApp() {
           onSpeakText={speakWithAssistantVoice}
         />
 
+        {/* Separate Dedicated MYRAA LOCATION Intelligence Portal */}
+        <MyraaLocationPortal
+          isOpen={showLocationPortal}
+          onClose={() => setShowLocationPortal(false)}
+          permissionStatus={permissionStatus}
+          authorizedCoords={authorizedCoords}
+          onCoordsAuthorized={(coords) => {
+            setAuthorizedCoords(coords);
+            refreshBackgroundStatus();
+          }}
+          onSpeakText={speakWithAssistantVoice}
+        />
+
         {/* First-run API Key Gate (allows offline bypass too) */}
         {showGate && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#050509]/95 p-4 text-white backdrop-blur-xl">
@@ -3079,7 +3214,7 @@ export default function MobileApp() {
                   language: nativeState.language,
                   spokenReplies: nativeState.spokenReplies,
                   voiceName: nativeState.voiceName || 'Aoede',
-                  speakingStyle: nativeState.speakingStyle || 'anime',
+                  speakingStyle: nativeState.speakingStyle || 'natural',
                   voicePitch: nativeState.voicePitch ?? 0,
                   dndManual: Boolean(nativeState.dndManual),
                   fallbackAllowed: nativeState.fallbackAllowed !== false,
@@ -3193,7 +3328,7 @@ const DEFAULT_STATE_FALLBACK: NativeState = {
   keyConfigured: false,
   keyVerified: false,
   voiceName: 'Aoede',
-  speakingStyle: 'anime',
+  speakingStyle: 'natural',
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,

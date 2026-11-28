@@ -23,10 +23,20 @@ import {
   Send,
   Camera,
   ScanFace,
+  MapPin,
 } from "lucide-react";
 import { LiveTalkingAvatar } from "./components/avatar/LiveTalkingAvatar";
 import { FaceScannerModal } from "./components/avatar/FaceScannerModal";
 import { MyraaVisionPortal } from "./components/vision/MyraaVisionPortal";
+import { MyraaLocationPortal } from "./components/location/MyraaLocationPortal";
+import {
+  askLocationAssistant,
+  detectDateTimeIntent,
+  detectLocationIntent,
+  formatLocalDateTimeAnswer,
+  type LocationCoordinates,
+} from "./lib/locationApi";
+import { mergeTranscriptionChunk } from "../shared/conversation";
 import { loadSavedAvatar, updateAvatarStagePreference, type SavedUserAvatar } from "./lib/avatarStore";
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from "motion/react";
 import { Memory, MemoryCategory } from "./lib/memoryTypes";
@@ -341,6 +351,11 @@ export default function App() {
   const [savedAvatar, setSavedAvatar] = useState<SavedUserAvatar | null>(() => loadSavedAvatar());
   const [showFaceScanner, setShowFaceScanner] = useState(false);
   const [showVisionPortal, setShowVisionPortal] = useState(false);
+  const [showLocationPortal, setShowLocationPortal] = useState(false);
+  const [authorizedCoords, setAuthorizedCoords] = useState<LocationCoordinates | null>(null);
+  const authorizedCoordsRef = useRef<LocationCoordinates | null>(null);
+  authorizedCoordsRef.current = authorizedCoords;
+  const liveTurnRef = useRef<{ role: 'user' | 'model'; text: string }>({ role: 'model', text: '' });
 
   // Server-side settings (agent, presence, companion, onboarding…) and live runtime events.
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -520,6 +535,7 @@ export default function App() {
       onStateChange: (newState) => {
         setState(newState);
         if (newState === "disconnected") {
+          liveTurnRef.current = { role: 'model', text: '' };
           // Reset captions on disconnect
           setUserCaption("");
           setModelCaption("");
@@ -534,21 +550,23 @@ export default function App() {
         }
       },
       onTranscription: (role, text) => {
+        const current = liveTurnRef.current;
+        const merged = mergeTranscriptionChunk(current.role === role ? current.text : '', text);
+        liveTurnRef.current = { role, text: merged };
         if (role === "user") {
-          setUserCaption(text);
+          setUserCaption(merged);
           // Auto-clear the other caption when user starts talking
           setModelCaption("");
           setCharacterState("thinking");
         } else if (role === "model") {
-          setModelCaption((prev) => {
-            const next = prev + text;
-            const newEmotion = detectEmotionFromText(next);
-            setActiveEmotion(newEmotion);
-            return next;
-          });
+          setModelCaption(merged);
+          setActiveEmotion(detectEmotionFromText(merged));
           // Clear user caption when model replies
           setUserCaption("");
         }
+      },
+      onTurnComplete: () => {
+        liveTurnRef.current = { role: liveTurnRef.current.role, text: '' };
       },
       onToolCall: (name, args, callback) => {
         console.log(`[App] Tool call triggered: ${name}`, args);
@@ -646,6 +664,46 @@ export default function App() {
       await handleCharacterControl(action); return;
     }
     if (state !== 'disconnected' && session) { session.sendText(text); return; }
+
+    const dtIntent = detectDateTimeIntent(text);
+    if (dtIntent) {
+      setUserCaption('');
+      setModelCaption(formatLocalDateTimeAnswer(dtIntent));
+      return;
+    }
+
+    const locIntent = detectLocationIntent(text);
+    if (locIntent) {
+      const coords = authorizedCoordsRef.current;
+      if (!coords) {
+        setUserCaption('');
+        setModelCaption('Location permission is required to check real places around you. Opening MYRAA LOCATION — click Allow Location & Scan when ready.');
+        setShowLocationPortal(true);
+        return;
+      }
+      setTextBusy(true);
+      setUserCaption(text);
+      setModelCaption('');
+      setCharacterState('thinking');
+      try {
+        const res = await askLocationAssistant({
+          lat: coords.lat,
+          lng: coords.lng,
+          question: text,
+          category: locIntent.category,
+        });
+        setModelCaption(res.answer || 'Location data retrieved.');
+        setUserCaption('');
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : 'Could not fetch nearby places right now.');
+        setUserCaption('');
+      } finally {
+        setTextBusy(false);
+        setCharacterState('idle');
+      }
+      return;
+    }
+
     setTextBusy(true);
     setUserCaption(text);
     setModelCaption('');
@@ -785,8 +843,8 @@ export default function App() {
       {/* Decorative grid pattern background */}
       <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.012)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.012)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-40" />
 
-      {/* FULL VIEWPORT HOLOGRAPHIC STAGE: Personalized Live Talking Avatar or Holographic Core */}
-      <div className="absolute inset-0 z-0 pointer-events-auto select-none">
+      {/* HOLOGRAPHIC STAGE: Personalized Live Talking Avatar or Holographic Core (Clear of header & footer) */}
+      <div className="absolute inset-x-0 top-24 bottom-44 z-10 pointer-events-auto select-none">
         {savedAvatar && savedAvatar.useOnMainStage ? (
           <LiveTalkingAvatar
             avatar={savedAvatar}
@@ -814,8 +872,8 @@ export default function App() {
         )}
       </div>
 
-      {/* HEADER SECTION - Minimalist typography */}
-      <header className="relative z-30 flex flex-wrap items-center justify-between gap-4 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 shadow-lg backdrop-blur-xl select-none">
+      {/* HEADER SECTION - Clean uncrowded layout */}
+      <header className="relative z-30 flex flex-wrap items-center justify-between gap-2.5 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/85 px-4 py-2.5 shadow-lg backdrop-blur-xl select-none shrink-0">
         <div className="flex items-center gap-2.5 shrink-0">
           <img
             src={darkMaskLogo}
@@ -823,54 +881,53 @@ export default function App() {
             referrerPolicy="no-referrer"
             className="h-7 w-7 rounded-lg object-cover ring-1 ring-white/15"
           />
-          <span className="text-sm font-semibold tracking-[0.26em] text-slate-100 uppercase font-sans whitespace-nowrap">
+          <span className="text-sm font-semibold tracking-[0.22em] text-slate-100 uppercase font-sans whitespace-nowrap">
             {BRAND_NAME}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {/* Faint utilities hidden in margin */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             onClick={() => setShowGuide(!showGuide)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             title="Conversation suggestions" aria-label="Conversation suggestions" aria-expanded={showGuide}
           >
             <Compass size={14} />
-            <span className="hidden sm:inline">TOPICS</span>
+            <span className="hidden md:inline">TOPICS</span>
           </button>
 
           <button
             onClick={() => setShowMemoryDashboard(!showMemoryDashboard)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             title="Memories" aria-label="Memories" aria-expanded={showMemoryDashboard}
           >
             <Brain size={14} />
-            <span className="hidden sm:inline">RECALLS</span>
+            <span className="hidden md:inline">RECALLS</span>
           </button>
 
           <button
             onClick={() => setShowStudio(true)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-slate-300 hover:bg-white/5 hover:text-white transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             aria-label="Character Studio"
             title="Character Studio: change character, pose, physics"
           >
             <Sparkles size={14} />
-            <span className="hidden sm:inline">CHARACTER</span>
+            <span className="hidden md:inline">CHARACTER</span>
           </button>
 
           <button
             onClick={() => setShowFaceScanner(true)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
-            aria-label="360 AI Avatar Scan"
-            title="Scan 360° Face to Build Personalized AI Avatar"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            aria-label="Face Track and AI Avatar"
+            title="Real-Time Face Tracking & AI Avatar"
           >
             <ScanFace size={14} />
-            <span className="hidden sm:inline">AVATAR</span>
+            <span className="hidden sm:inline">FACE TRACK</span>
           </button>
 
           <button
             onClick={() => setShowVisionPortal(true)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
             aria-label="MYRAA VISION"
             title="MYRAA VISION — Live Camera Analysis"
           >
@@ -878,10 +935,20 @@ export default function App() {
             <span className="hidden sm:inline">VISION</span>
           </button>
 
+          <button
+            onClick={() => setShowLocationPortal(true)}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            aria-label="MYRAA LOCATION"
+            title="MYRAA LOCATION — Live Nearby Places & Directions"
+          >
+            <MapPin size={14} />
+            <span className="hidden sm:inline">LOCATION</span>
+          </button>
+
           {/* Real-time screen sharing toggler button */}
           <button
             onClick={isScreenSharing ? stopScreenSharing : startScreenSharing}
-            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
+            className={`flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
               isScreenSharing
                 ? "bg-cyan-500/10 text-cyan-300 opacity-100 font-semibold"
                 : "text-slate-300 hover:bg-white/5 hover:text-white"
@@ -889,7 +956,7 @@ export default function App() {
             title="Share Screen with DARK MASK AI" aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
           >
             <Monitor size={14} className={isScreenSharing && !isScreenSharingPaused ? "text-cyan-400" : ""} />
-            <span>{isScreenSharing ? "SHARING" : "SHARE SCREEN"}</span>
+            <span className="hidden lg:inline">{isScreenSharing ? "SHARING" : "SCREEN"}</span>
           </button>
 
           <ModelChip selection={events.selection} onOpenKeys={() => openSettings("ai")} />
@@ -897,7 +964,7 @@ export default function App() {
           {/* Settings toggler button */}
           <button
             onClick={() => (showSettings ? setShowSettings(false) : openSettings("general"))}
-            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
+            className={`flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer ${
               showSettings
                 ? "bg-cyan-500/10 text-cyan-300 opacity-100 font-semibold"
                 : "text-slate-300 hover:bg-white/5 hover:text-white"
@@ -905,7 +972,7 @@ export default function App() {
             title="DARK MASK AI Configuration" aria-label="Settings" aria-expanded={showSettings} aria-haspopup="dialog"
           >
             <SettingsIcon size={14} />
-            <span>SETTINGS</span>
+            <span className="hidden sm:inline">SETTINGS</span>
           </button>
         </div>
       </header>
@@ -1332,6 +1399,28 @@ export default function App() {
       <MyraaVisionPortal
         isOpen={showVisionPortal}
         onClose={() => setShowVisionPortal(false)}
+        onSpeakText={(txt) => {
+          stopLocalSpeech.current();
+          stopLocalSpeech.current = speakLocally(
+            txt,
+            () => {
+              setLocalSpeaking(true);
+              setCharacterState('talking');
+            },
+            () => {
+              setLocalSpeaking(false);
+              setCharacterState('idle');
+            },
+            (msg) => setErrorText(msg),
+          );
+        }}
+      />
+
+      <MyraaLocationPortal
+        isOpen={showLocationPortal}
+        onClose={() => setShowLocationPortal(false)}
+        authorizedCoords={authorizedCoords}
+        onCoordsAuthorized={(coords) => setAuthorizedCoords(coords)}
         onSpeakText={(txt) => {
           stopLocalSpeech.current();
           stopLocalSpeech.current = speakLocally(

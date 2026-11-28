@@ -1,4 +1,5 @@
 import type { AudioSocket } from '../lib/audio';
+import { formatCurrentDateTimeContext } from '../../shared/conversation';
 import { MOBILE_TOOL } from './actions';
 
 export interface MobileLiveBridge { startLive(id: string): void; endLive(): void; }
@@ -37,10 +38,11 @@ export class MobileLiveTransport implements AudioSocket {
     socket.onopen = () => {
       if (this.readyState === 3) { socket.close(); return; }
       this.readyState = 1;
+      const baseInstruction = value.instruction || 'You are DARK MASK AI (MYRAA). Speak warmly and naturally in the user’s language.';
       socket.send(JSON.stringify({ setup: {
         model: 'models/' + value.model,
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: value.voice || 'Aoede' } } } },
-        systemInstruction: { parts: [{ text: value.instruction || 'You are MYRAA. Speak warmly and naturally in the user’s language.' }] },
+        systemInstruction: { parts: [{ text: `${formatCurrentDateTimeContext()}\n${baseInstruction}` }] },
         inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: [MOBILE_TOOL] }],
       } }));
       this.onopen?.({});

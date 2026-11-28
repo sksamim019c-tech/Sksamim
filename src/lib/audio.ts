@@ -171,6 +171,8 @@ export class MyraaAudioSession {
   private micHighPassNode: BiquadFilterNode | null = null;
   private micProcessorNode: ScriptProcessorNode | null = null;
   private ambientNoiseFloor = 0.008;
+  private preRollChunks: string[] = [];
+  private readonly maxPreRollChunks = 5;
   
   // Visualisers
   public inputAnalyser: AnalyserNode | null = null;
@@ -186,16 +188,17 @@ export class MyraaAudioSession {
   private lastVoiceAt = 0;
   private outputSpeechStartedAt = 0;
   private interruptedIgnoreUntil = 0;
-  private readonly voiceThreshold = 0.02;
+  private readonly voiceThreshold = 0.022;
   private readonly voiceStartFrames = 2;
   private readonly voiceStopDelayMs = 450;
-  private readonly bargeInGuardMs = 350;
+  private readonly bargeInGuardMs = 420;
   private readonly bargeInStartFrames = 2;
-  private readonly bargeInVoiceThreshold = 0.035;
+  private readonly bargeInVoiceThreshold = 0.038;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
   private onTranscription: (role: "user" | "model", text: string) => void;
+  private onTurnComplete?: () => void;
   private onToolCall: (name: string, args: any, callback: (result: any) => void) => void;
   private onError: (error: string) => void;
   private onMemorySync?: (memories: any[]) => void;
@@ -212,6 +215,7 @@ export class MyraaAudioSession {
   constructor(handlers: {
     onStateChange: (state: LiveState) => void;
     onTranscription: (role: "user" | "model", text: string) => void;
+    onTurnComplete?: () => void;
     onToolCall: (name: string, args: any, callback: (result: any) => void) => void;
     onError: (error: string) => void;
     onMemorySync?: (memories: any[]) => void;
@@ -221,6 +225,7 @@ export class MyraaAudioSession {
     this.connection = handlers.connection;
     this.onStateChange = handlers.onStateChange;
     this.onTranscription = handlers.onTranscription;
+    this.onTurnComplete = handlers.onTurnComplete;
     this.onToolCall = handlers.onToolCall;
     this.onError = handlers.onError;
     this.onMemorySync = handlers.onMemorySync;
@@ -409,18 +414,37 @@ export class MyraaAudioSession {
 
           this.micProcessorNode.onaudioprocess = (e) => {
             if (this.currentState === "disconnected" || this.currentState === "connecting") return;
-            
+            if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
             const channelData = e.inputBuffer.getChannelData(0);
+            const wasSpeaking = this.userSpeaking;
             const shouldForwardMicrophone = this.updateVoiceActivity(channelData);
-            if (!shouldForwardMicrophone) return;
-            
+
             // Convert to base64 Int16 Little Endian PCM
             const pcmBuffer = floatTo16BitPCM(channelData);
             const base64 = base64ArrayBuffer(pcmBuffer);
-            
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-              this.ws.send(JSON.stringify({ audio: base64 }));
+
+            if (!shouldForwardMicrophone) {
+              // Retain a short pre-roll window only while MYRAA is quiet so the first
+              // syllable is never clipped when speech begins, without streaming silence/noise.
+              const myraaOutputActive = this.currentState === "speaking" || this.activeSources.length > 0;
+              if (!myraaOutputActive) {
+                this.preRollChunks.push(base64);
+                if (this.preRollChunks.length > this.maxPreRollChunks) {
+                  this.preRollChunks.shift();
+                }
+              } else {
+                this.preRollChunks = [];
+              }
+              return;
             }
+
+            if (!wasSpeaking && this.preRollChunks.length > 0) {
+              for (const queued of this.preRollChunks.splice(0)) {
+                this.ws.send(JSON.stringify({ audio: queued }));
+              }
+            }
+            this.ws.send(JSON.stringify({ audio: base64 }));
           };
 
           // Sound setups are fully functional
@@ -480,6 +504,7 @@ export class MyraaAudioSession {
           // Turn complete
           if (data.type === "turnComplete") {
             this.interruptedIgnoreUntil = 0;
+            this.onTurnComplete?.();
             // Once Myraa completes speaking, change visual state back to listening
             setTimeout(() => {
               if (this.activeSources.length === 0 && this.currentState === "speaking") {
@@ -598,11 +623,11 @@ export class MyraaAudioSession {
     if (!myraaOutputActive && !this.userSpeaking && rms < 0.04) {
       this.ambientNoiseFloor = this.ambientNoiseFloor * 0.96 + rms * 0.04;
     }
-    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.05, this.ambientNoiseFloor * 2.1));
+    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.06, this.ambientNoiseFloor * 2.4));
     const threshold = myraaOutputActive
       ? Math.max(
           this.bargeInVoiceThreshold,
-          Math.min(0.1, outputRms * 0.32 + 0.014),
+          Math.min(0.11, outputRms * 0.36 + 0.016),
         )
       : noiseAdaptedThreshold;
     const requiredFrames = myraaOutputActive ? this.bargeInStartFrames : this.voiceStartFrames;
@@ -619,7 +644,7 @@ export class MyraaAudioSession {
         }
         this.emitConversationEvent("user_started_speaking", rms);
       }
-      return !myraaOutputActive || this.userSpeaking;
+      return this.userSpeaking;
     }
 
     this.voiceFrames = 0;
@@ -627,7 +652,7 @@ export class MyraaAudioSession {
       this.userSpeaking = false;
       this.emitConversationEvent("user_stopped_speaking", rms);
     }
-    return !myraaOutputActive || this.userSpeaking;
+    return this.userSpeaking;
   }
 
   private readOutputRms(): number {
@@ -774,6 +799,7 @@ export class MyraaAudioSession {
     this.outputSpeechStartedAt = 0;
     this.interruptedIgnoreUntil = 0;
     this.pendingTextMessages = [];
+    this.preRollChunks = [];
     this.inputAnalyser = null;
     this.outputAnalyser = null;
     this.outputGainNode = null;

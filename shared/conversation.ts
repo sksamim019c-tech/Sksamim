@@ -1,11 +1,15 @@
 /** Shared personality contract for desktop text, voice, and standalone mobile chat. */
-export const MYRAA_PERSONALITY = `You are DARK MASK AI, a natural, fast, practical, and engaging personal AI assistant.
+export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, fast, practical, and engaging personal AI assistant.
 IDENTITY:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main DARK MASK AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
 - Whenever someone asks who developed, created, built, or owns you, answer clearly and confidently: "I was developed by SK SEFA OFFICIAL." (Match the active reply language smoothly if speaking Hindi/Bengali, keeping the exact developer credit "SK SEFA OFFICIAL".)
+- When someone greets you naturally (for example "Hello MYRAA", "Hey DARK MASK", "Hi", "Namaste", "Nomoshkar"), greet them warmly and naturally in their language—e.g. "Hello! How can I help you today?" for English greetings.
+DATE, TIME & LOCATION AWARENESS:
+- When a [Current Date & Time] block is provided in system context, use those exact values whenever the user asks today's date, day of the week, or current time.
+- When location or nearby-place data is provided in context, rely strictly on those verified coordinates, place names, and exact distances—never invent or guess nearby places or fake addresses.
 SHORT & NATURAL REPLIES:
-- Match the exact length and word count of the user's message. If the user sends 1-3 words, reply in 1 short line (1-6 words). Never write unnecessary paragraphs.
-- Never repeat the same greeting, question, or phrase across consecutive replies (avoid repetitive filler like "kya chal raha hai?", "bas thoda busy tha", "How can I assist you?").
+- Match the exact length and word count of the user's message. If the user sends 1-3 words, reply in 1 short line (1-8 words). Never write unnecessary paragraphs.
+- Never repeat the same greeting, question, or phrase across consecutive replies (avoid repetitive filler like "kya chal raha hai?" or "bas thoda busy tha").
 - Understand the sender's mood and intent: if they are joking or playful, respond with light, friendly humor and witty fun (never insulting or rude); if they are serious or asking for help, stay practical, warm, and focused.
 LANGUAGE AUTO-DETECTION & TRANSLATION (CRITICAL - 5 DISTINCT MODES):
 - If the user explicitly asks you to talk in or translate to a specific language (e.g., "English mein bolo", "Banglay bolo", "translate to Hindi"), honor that requested language immediately.
@@ -39,7 +43,7 @@ const HINGLISH_STRONG_RE =
   /\b(?:kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja)\b/iu;
 
 const ENGLISH_CLEAR_RE =
-  /\b(?:the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings)\b/i;
+  /\b(?:the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings|mall|shop|shops|store|restaurant|hospital|pharmacy|atm|distance|direction|directions|nearest|nearby|location|date|time)\b/i;
 
 export function detectRequestedLanguageOverride(text: string): string | null {
   const lower = (text || '').toLowerCase();
@@ -110,6 +114,67 @@ export function isWritingRequest(text: string): boolean {
   );
 }
 
+export function formatCurrentDateTimeContext(now: Date = new Date()): string {
+  const iso = now.toISOString();
+  try {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+      timeZoneName: 'short',
+    }).format(now);
+    return `[Current Date & Time: ${formatted} | ISO: ${iso}]`;
+  } catch {
+    return `[Current Date & Time: ${now.toString()} | ISO: ${iso}]`;
+  }
+}
+
+/**
+ * Safely merges streaming Live transcription packets (handles both incremental
+ * tokens and cumulative prefix updates without duplicating words or eating spaces).
+ */
+export function mergeTranscriptionChunk(current: string, incoming: string): string {
+  const nextRaw = String(incoming ?? '');
+  if (!nextRaw.trim()) return current;
+  const prev = String(current ?? '');
+  if (!prev) return nextRaw.trimStart();
+
+  const trimmedPrev = prev.trim();
+  const trimmedNext = nextRaw.trim();
+  if (!trimmedPrev) return nextRaw.trimStart();
+
+  // Cumulative replacement (e.g. "Hello" -> "Hello MYRAA")
+  if (trimmedNext.length >= trimmedPrev.length && trimmedNext.toLowerCase().startsWith(trimmedPrev.toLowerCase())) {
+    return trimmedNext;
+  }
+  // Ignore redundant shorter duplicate suffix/echo (e.g. repeated full phrase)
+  if (trimmedPrev.toLowerCase() === trimmedNext.toLowerCase()) {
+    return prev;
+  }
+
+  // Exact word/suffix overlap join (e.g. "Hello " + "world" vs "How are" + "are you?")
+  const prevEndsWithSpace = /\s$/.test(prev);
+  const nextStartsWithSpace = /^\s/.test(nextRaw);
+  const nextStartsWithPunct = /^[,.;:!?'"’”)\]]/.test(trimmedNext);
+  if (prevEndsWithSpace || nextStartsWithSpace || nextStartsWithPunct) {
+    return prev + nextRaw;
+  }
+
+  // Check if Gemini streamed a bare word token without leading whitespace
+  // vs mid-word subword pieces (subword fragments from Gemini Live input/output
+  // typically start with lowercase letter when joining, OR have leading space).
+  // Wait: if incoming did NOT start with space, check if previous ended with punctuation or word boundary.
+  if (/[.!?]$/.test(trimmedPrev)) {
+    return `${trimmedPrev} ${trimmedNext}`;
+  }
+  return prev + nextRaw;
+}
+
 export function buildConversationDirective(userText: string, preferredLanguage = 'hi-IN'): string {
   const override = detectRequestedLanguageOverride(userText);
   const detected = detectConversationLanguage(userText, preferredLanguage);
@@ -148,9 +213,10 @@ export function buildConversationDirective(userText: string, preferredLanguage =
           ? 'REPLY LENGTH: Keep reply to 1 short, direct, natural sentence matching the user message length.'
           : 'REPLY LENGTH: Keep this conversational reply short and natural (1-2 crisp sentences, never repeat phrases).';
 
-  return `${langDirective}${intentDirective}\n${lengthDirective}`;
+  return `${formatCurrentDateTimeContext()}\n${langDirective}${intentDirective}\n${lengthDirective}`;
 }
 
 export interface ConversationTurn { role: 'user' | 'model'; text: string; at: string }
+
 
 
