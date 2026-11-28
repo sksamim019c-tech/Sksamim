@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
   private static final int VOICE_INPUT_REQUEST = 78;
   private static final int WAKE_WORD_REQUEST = 79;
   private static final int FULL_PERMISSIONS_REQUEST = 81;
+  private static final int MEDIA_PERMISSIONS_REQUEST = 82;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger liveGeneration = new AtomicInteger();
@@ -260,11 +261,27 @@ public class MainActivity extends Activity {
       }
       @Override public void onPermissionRequest(PermissionRequest request) {
         runOnUiThread(() -> {
-          if (foreground && ORIGIN.equals(request.getOrigin().toString().replaceAll("/$", "")) &&
-              web != null && (ORIGIN + "/assets/mobile.html").equals(web.getUrl()) &&
-              checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
-              request.getResources().length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]))
-            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+          if (!foreground || !ORIGIN.equals(request.getOrigin().toString().replaceAll("/$", "")) ||
+              web == null || !(ORIGIN + "/assets/mobile.html").equals(web.getUrl())) {
+            request.deny();
+            return;
+          }
+          String[] requested = request.getResources();
+          if (requested == null || requested.length == 0) {
+            request.deny();
+            return;
+          }
+          ArrayList<String> granted = new ArrayList<>();
+          for (String res : requested) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+              granted.add(res);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) &&
+                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+              granted.add(res);
+            }
+          }
+          if (!granted.isEmpty()) request.grant(granted.toArray(new String[0]));
           else request.deny();
         });
       }
@@ -387,6 +404,7 @@ public class MainActivity extends Activity {
 
   private JSONObject permissionStatusJson() {
     boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    boolean cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
     boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
     boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
@@ -399,6 +417,7 @@ public class MainActivity extends Activity {
     boolean internetAccess = isInternetConnected();
     return json(
       "microphone", mic,
+      "camera", cam,
       "contacts", contacts,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
@@ -409,8 +428,8 @@ public class MainActivity extends Activity {
       "overlay", overlay,
       "batteryUnrestricted", batteryUnrestricted,
       "internetAccess", internetAccess,
-      "runtimeAllGranted", mic && contacts && notifications,
-      "allSystemGranted", mic && contacts && notifications && notificationAccess && accessibilityAccess && overlay && batteryUnrestricted && speechRecognition
+      "runtimeAllGranted", mic && cam && contacts && notifications,
+      "allSystemGranted", mic && cam && contacts && notifications && notificationAccess && accessibilityAccess && overlay && batteryUnrestricted && speechRecognition
     );
   }
 
@@ -866,6 +885,9 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
           needed.add(Manifest.permission.RECORD_AUDIO);
         }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.CAMERA);
+        }
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
           needed.add(Manifest.permission.READ_CONTACTS);
         }
@@ -879,6 +901,59 @@ public class MainActivity extends Activity {
           requestPermissions(needed.toArray(new String[0]), FULL_PERMISSIONS_REQUEST);
         } else {
           emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+        }
+      });
+    }
+    @JavascriptInterface public void requestCameraAndMicPermissions() {
+      runOnUiThread(() -> {
+        ArrayList<String> needed = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.CAMERA);
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (!needed.isEmpty()) {
+          requestPermissions(needed.toArray(new String[0]), MEDIA_PERMISSIONS_REQUEST);
+        } else {
+          emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+        }
+      });
+    }
+    @JavascriptInterface public void analyzeVisionImage(final String id, final String payloadJson) {
+      if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
+      network.execute(() -> {
+        try {
+          String key = KeyVault.readKey(prefs);
+          if (key.isEmpty()) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini API key in Settings.");
+          JSONObject payload = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+          String imageBase64 = payload.optString("imageBase64", "");
+          String mimeType = payload.optString("mimeType", "image/jpeg");
+          String prompt = payload.optString("prompt", "Analyze this camera view concisely.");
+          String configuredModel = prefs.getString("model", "gemini-3.5-flash");
+          boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
+          List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, true);
+          String preferredLang = prefs.getString("language", "hi-IN");
+          String systemInstruction = "You are MYRAA VISION, the visual perception engine of "
+            + personality
+            + "\nAlways return clean valid JSON only. Describe only what is actually visible in the image frame. Language preference: "
+            + preferredLang + ".";
+          String analysisText = provider.analyzeVision(
+            key,
+            candidates,
+            imageBase64,
+            mimeType,
+            systemInstruction,
+            prompt,
+            900,
+            conn -> { activeConnection = conn; }
+          );
+          emit(json("type", "vision-analysis-result", "id", id, "ok", true, "text", analysisText));
+        } catch (Exception e) {
+          String msg = e.getMessage() == null ? "Vision analysis failed." : e.getMessage();
+          emit(json("type", "vision-analysis-error", "id", id, "ok", false, "message", msg));
+        } finally {
+          activeConnection = null;
         }
       });
     }
@@ -1331,7 +1406,7 @@ public class MainActivity extends Activity {
       else emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
       return;
     }
-    if (request == FULL_PERMISSIONS_REQUEST) {
+    if (request == FULL_PERMISSIONS_REQUEST || request == MEDIA_PERMISSIONS_REQUEST) {
       syncAutoReplyForegroundService();
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
       return;

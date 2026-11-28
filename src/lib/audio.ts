@@ -168,7 +168,9 @@ export class MyraaAudioSession {
   // Audio sources & processors
   private micStream: MediaStream | null = null;
   private micSourceNode: MediaStreamAudioSourceNode | null = null;
+  private micHighPassNode: BiquadFilterNode | null = null;
   private micProcessorNode: ScriptProcessorNode | null = null;
+  private ambientNoiseFloor = 0.008;
   
   // Visualisers
   public inputAnalyser: AnalyserNode | null = null;
@@ -385,18 +387,24 @@ export class MyraaAudioSession {
 
           this.micStream = stream;
 
-          // Setup custom input Analyser
+          // Setup custom input Analyser + 95Hz high-pass noise reduction filter
           this.inputAnalyser = this.inputAudioCtx.createAnalyser();
           this.inputAnalyser.fftSize = 256;
-          
+
           this.micSourceNode = this.inputAudioCtx.createMediaStreamSource(this.micStream);
-          this.micSourceNode.connect(this.inputAnalyser);
+          this.micHighPassNode = this.inputAudioCtx.createBiquadFilter();
+          this.micHighPassNode.type = "highpass";
+          this.micHighPassNode.frequency.value = 95;
+          this.micHighPassNode.Q.value = 0.707;
+
+          this.micSourceNode.connect(this.micHighPassNode);
+          this.micHighPassNode.connect(this.inputAnalyser);
 
           // Stream input PCM 16-bit to WS
           // A smaller buffer cuts microphone-to-live-stream latency while
-          // remaining stable on ordinary Windows audio devices.
+          // remaining stable on ordinary mobile and desktop audio devices.
           this.micProcessorNode = this.inputAudioCtx.createScriptProcessor(1024, 1, 1);
-          this.micSourceNode.connect(this.micProcessorNode);
+          this.micHighPassNode.connect(this.micProcessorNode);
           this.micProcessorNode.connect(this.inputAudioCtx.destination);
 
           this.micProcessorNode.onaudioprocess = (e) => {
@@ -587,12 +595,16 @@ export class MyraaAudioSession {
     }
 
     const outputRms = myraaOutputActive ? this.readOutputRms() : 0;
+    if (!myraaOutputActive && !this.userSpeaking && rms < 0.04) {
+      this.ambientNoiseFloor = this.ambientNoiseFloor * 0.96 + rms * 0.04;
+    }
+    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.05, this.ambientNoiseFloor * 2.1));
     const threshold = myraaOutputActive
       ? Math.max(
           this.bargeInVoiceThreshold,
-          Math.min(0.1, outputRms * 0.32 + 0.012),
+          Math.min(0.1, outputRms * 0.32 + 0.014),
         )
-      : this.voiceThreshold;
+      : noiseAdaptedThreshold;
     const requiredFrames = myraaOutputActive ? this.bargeInStartFrames : this.voiceStartFrames;
 
     if (rms >= threshold) {
@@ -723,6 +735,13 @@ export class MyraaAudioSession {
         this.micProcessorNode.disconnect();
       } catch (e) {}
       this.micProcessorNode = null;
+    }
+
+    if (this.micHighPassNode) {
+      try {
+        this.micHighPassNode.disconnect();
+      } catch (e) {}
+      this.micHighPassNode = null;
     }
 
     if (this.micSourceNode) {

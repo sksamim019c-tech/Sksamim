@@ -31,6 +31,8 @@ import {
   SlidersHorizontal,
   History,
   PauseCircle,
+  Camera,
+  ScanFace,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -47,6 +49,15 @@ import {
 import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
+import { LiveTalkingAvatar } from '../components/avatar/LiveTalkingAvatar';
+import { FaceScannerModal } from '../components/avatar/FaceScannerModal';
+import { MyraaVisionPortal } from '../components/vision/MyraaVisionPortal';
+import {
+  deleteSavedAvatar,
+  loadSavedAvatar,
+  updateAvatarStagePreference,
+  type SavedUserAvatar,
+} from '../lib/avatarStore';
 import { MemoryDashboard } from '../components/MemoryDashboard';
 import type { Memory, MemoryCategory } from '../lib/memoryTypes';
 import type { Decision } from '../lib/appApi';
@@ -332,6 +343,9 @@ export default function MobileApp() {
   const [fullBody, setFullBody] = useState(true);
   const [customModelLabel, setCustomModelLabel] = useState<string | null>(null);
   const [customModelMessage, setCustomModelMessage] = useState<string | null>(null);
+  const [savedAvatar, setSavedAvatar] = useState<SavedUserAvatar | null>(() => loadSavedAvatar());
+  const [showFaceScanner, setShowFaceScanner] = useState(false);
+  const [showVisionPortal, setShowVisionPortal] = useState(false);
 
   // Refs for stable event callbacks & DOM compatibility
   const textInputRef = useRef<HTMLInputElement>(null);
@@ -977,6 +991,11 @@ export default function MobileApp() {
           }
           avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'confused' });
         }
+        return;
+      }
+
+      if (event.type === 'vision-analysis-result' || event.type === 'vision-analysis-error') {
+        window.dispatchEvent(new CustomEvent('myraa:vision-event', { detail: event }));
         return;
       }
 
@@ -1865,16 +1884,31 @@ export default function MobileApp() {
             className={`absolute inset-0 z-15 ${avatarLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
           />
           {!avatarLoaded && (
-            <MyraaCoreVisualizer
-              session={audioSession}
-              state={liveState}
-              themeColor={themeColor}
-              activeEmotion={activeEmotion}
-              characterState={characterState}
-              reflectionStrength={ext.characterShine / 50}
-              animateBackground={uiMotion}
-              isDarkMode={isDarkMode}
-            />
+            savedAvatar && savedAvatar.useOnMainStage ? (
+              <LiveTalkingAvatar
+                avatar={savedAvatar}
+                session={audioSession}
+                state={liveState}
+                characterState={characterState}
+                localSpeaking={localSpeaking}
+                activeEmotion={activeEmotion}
+                isDarkMode={isDarkMode}
+                animateBackground={uiMotion}
+                onSwitchToOrb={() => setSavedAvatar(updateAvatarStagePreference(false))}
+                onRescanAvatar={() => setShowFaceScanner(true)}
+              />
+            ) : (
+              <MyraaCoreVisualizer
+                session={audioSession}
+                state={liveState}
+                themeColor={themeColor}
+                activeEmotion={activeEmotion}
+                characterState={characterState}
+                reflectionStrength={ext.characterShine / 50}
+                animateBackground={uiMotion}
+                isDarkMode={isDarkMode}
+              />
+            )
           )}
         </div>
 
@@ -2076,6 +2110,28 @@ export default function MobileApp() {
                 )}
               </AnimatePresence>
             </div>
+
+            {/* 360° AI Face Avatar Scanner */}
+            <button
+              type="button"
+              onClick={() => setShowFaceScanner(true)}
+              aria-label="360 Face Avatar Scanner"
+              title="Scan 360° AI Avatar"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/25 bg-slate-100/80 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
+            >
+              <ScanFace size={15} />
+            </button>
+
+            {/* MYRAA VISION Camera Portal */}
+            <button
+              type="button"
+              onClick={() => setShowVisionPortal(true)}
+              aria-label="MYRAA VISION Camera"
+              title="MYRAA VISION — Live Camera Analysis"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/25 bg-slate-100/80 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
+            >
+              <Camera size={15} />
+            </button>
 
             {/* Dark / Light Mode Toggle */}
             <button
@@ -2600,7 +2656,27 @@ export default function MobileApp() {
                 <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Workspace &amp; Stage
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowFaceScanner(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                  >
+                    <ScanFace size={13} /> 360° AI Avatar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      setShowVisionPortal(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                  >
+                    <Camera size={13} /> MYRAA VISION
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -2952,6 +3028,37 @@ export default function MobileApp() {
           onRefreshBackgroundStatus={refreshBackgroundStatus}
           onGrantFullPermissions={handleGrantFullPermissions}
           onTestAiVoice={handleTestAiVoice}
+          savedAvatar={savedAvatar}
+          onOpenFaceScanner={() => {
+            setShowSettings(false);
+            setShowFaceScanner(true);
+          }}
+          onDeleteAvatar={() => {
+            deleteSavedAvatar();
+            setSavedAvatar(null);
+            setNoticeText('Saved AI Avatar removed from device.');
+          }}
+          onToggleAvatarOnStage={(useOnStage) => {
+            setSavedAvatar(updateAvatarStagePreference(useOnStage));
+          }}
+        />
+
+        {/* 360° Face Scan & Personalized AI Avatar Builder */}
+        <FaceScannerModal
+          isOpen={showFaceScanner}
+          onClose={() => setShowFaceScanner(false)}
+          permissionStatus={permissionStatus}
+          onAvatarSaved={(avatar) => {
+            setSavedAvatar(avatar);
+            setNoticeText('Your personalized AI Avatar is ready on the main stage.');
+          }}
+        />
+
+        {/* Separate Dedicated MYRAA VISION Camera Analysis Portal */}
+        <MyraaVisionPortal
+          isOpen={showVisionPortal}
+          onClose={() => setShowVisionPortal(false)}
+          onSpeakText={speakWithAssistantVoice}
         />
 
         {/* First-run API Key Gate (allows offline bypass too) */}

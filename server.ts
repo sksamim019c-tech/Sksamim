@@ -1284,6 +1284,120 @@ async function startServer() {
     }
   });
 
+  // POST /api/vision/analyze -> Analyze live camera frame for MYRAA VISION using server Gemini key.
+  app.post("/api/vision/analyze", async (req, res) => {
+    try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Add your Gemini API key in Settings before using MYRAA VISION." });
+      }
+      const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64.trim() : "";
+      if (!imageBase64 || imageBase64.length > 6_000_000) {
+        return res.status(400).json({ error: "Provide a valid compressed camera frame image." });
+      }
+      const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType : "image/jpeg";
+      const mimeType = rawMime === "image/png" || rawMime === "image/webp" ? rawMime : "image/jpeg";
+      const mode = typeof req.body?.mode === "string" ? req.body.mode : "object";
+      const question = typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 1500) : "";
+
+      const modeInstructions: Record<string, string> = {
+        object: "Identify key visible objects cleanly with short details and approximate [ymin, xmin, ymax, xmax] boxes in 0-1000 coordinates.",
+        scene: "Analyze the overall environment, surroundings, lighting, and helpful actions.",
+        text: "Transcribe all clearly visible text (OCR) into extractedText and explain what it says.",
+        translate: "Transcribe visible text into extractedText and translate it clearly.",
+        count: "Count visible instances of prominent objects and estimate rough scale.",
+        qa: "Answer the user's question directly using only what is visibly present.",
+        navigation: "Identify landmarks, street cues, signs, or direction helpers visible in the frame.",
+        shopping: "Identify visible items/products, key features, and condition notes.",
+      };
+
+      const promptText = [
+        `Mode: ${mode.toUpperCase()} — ${modeInstructions[mode] || modeInstructions.object}`,
+        question ? `User Question: ${question}` : "Describe what is clearly visible in this camera view.",
+      ].join("\n");
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+      let lastErr: unknown = null;
+      for (const modelName of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inlineData: { mimeType, data: imageBase64 } },
+                  { text: promptText },
+                ],
+              },
+            ],
+            config: {
+              systemInstruction:
+                "You are MYRAA VISION, an accurate, concise visual assistant. Only describe what is genuinely visible in the frame. Output clean JSON only.",
+              temperature: 0.3,
+              maxOutputTokens: 900,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  answer: { type: Type.STRING },
+                  extractedText: { type: Type.STRING },
+                  detectedItems: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        detail: { type: Type.STRING },
+                        category: { type: Type.STRING },
+                        box: {
+                          type: Type.ARRAY,
+                          items: { type: Type.NUMBER },
+                        },
+                      },
+                      required: ["label", "detail"],
+                    },
+                  },
+                },
+                required: ["summary", "answer", "detectedItems"],
+              },
+            },
+          });
+
+          const rawText = (response.text || "").trim();
+          if (!rawText) continue;
+          let analysis: unknown = null;
+          try {
+            analysis = JSON.parse(rawText);
+          } catch {
+            analysis = { summary: rawText.slice(0, 140), answer: rawText, detectedItems: [] };
+          }
+          return res.json({ ok: true, model: modelName, rawText, analysis });
+        } catch (err: any) {
+          lastErr = err;
+          const status = Number(err?.status || err?.code || 0);
+          if (status === 401 || status === 403 || status === 429) {
+            throw err;
+          }
+        }
+      }
+
+      const msg = (lastErr as any)?.message || "Vision analysis could not complete.";
+      return res.status(502).json({ error: msg });
+    } catch (err: any) {
+      const status = Number(err?.status || 0);
+      const code = status >= 400 && status < 600 ? status : 500;
+      const friendly = describeGoogleAuthError(err?.message || String(err)) || err?.message || "Vision analysis failed.";
+      res.status(code).json({ error: friendly });
+    }
+  });
+
   /**
    * Pick the most recently-registered screen-vision pipeline. The map keeps
    * insertion order, so the last entry is the freshest live connection.

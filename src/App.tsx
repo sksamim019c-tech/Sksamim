@@ -20,8 +20,14 @@ import {
   Square,
   RefreshCw,
   Settings as SettingsIcon,
-  Send
+  Send,
+  Camera,
+  ScanFace,
 } from "lucide-react";
+import { LiveTalkingAvatar } from "./components/avatar/LiveTalkingAvatar";
+import { FaceScannerModal } from "./components/avatar/FaceScannerModal";
+import { MyraaVisionPortal } from "./components/vision/MyraaVisionPortal";
+import { loadSavedAvatar, updateAvatarStagePreference, type SavedUserAvatar } from "./lib/avatarStore";
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from "motion/react";
 import { Memory, MemoryCategory } from "./lib/memoryTypes";
 import { MemoryDashboard } from "./components/MemoryDashboard";
@@ -332,6 +338,9 @@ export default function App() {
   // Which character MYRAA appears as (built-in or locally imported), and the studio.
   const [activeCharacterId, setActiveCharacterId] = useState<string | undefined>(undefined);
   const [showStudio, setShowStudio] = useState(false);
+  const [savedAvatar, setSavedAvatar] = useState<SavedUserAvatar | null>(() => loadSavedAvatar());
+  const [showFaceScanner, setShowFaceScanner] = useState(false);
+  const [showVisionPortal, setShowVisionPortal] = useState(false);
 
   // Server-side settings (agent, presence, companion, onboarding…) and live runtime events.
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -776,18 +785,33 @@ export default function App() {
       {/* Decorative grid pattern background */}
       <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.012)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.012)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-40" />
 
-      {/* FULL VIEWPORT HOLOGRAPHIC STAGE: Myraa materializes across the entire screen */}
+      {/* FULL VIEWPORT HOLOGRAPHIC STAGE: Personalized Live Talking Avatar or Holographic Core */}
       <div className="absolute inset-0 z-0 pointer-events-auto select-none">
-        <MyraaCoreVisualizer
-          session={audioSession}
-          state={state}
-          themeColor={themeColor}
-          activeEmotion={activeEmotion}
-          characterState={characterState}
-          reflectionStrength={settings.characterShine / 50}
-          characterId={activeCharacterId}
-          animateBackground={uiMotion}
-        />
+        {savedAvatar && savedAvatar.useOnMainStage ? (
+          <LiveTalkingAvatar
+            avatar={savedAvatar}
+            session={audioSession}
+            state={state}
+            characterState={characterState}
+            localSpeaking={localSpeaking}
+            activeEmotion={activeEmotion}
+            isDarkMode={true}
+            animateBackground={uiMotion}
+            onSwitchToOrb={() => setSavedAvatar(updateAvatarStagePreference(false))}
+            onRescanAvatar={() => setShowFaceScanner(true)}
+          />
+        ) : (
+          <MyraaCoreVisualizer
+            session={audioSession}
+            state={state}
+            themeColor={themeColor}
+            activeEmotion={activeEmotion}
+            characterState={characterState}
+            reflectionStrength={settings.characterShine / 50}
+            characterId={activeCharacterId}
+            animateBackground={uiMotion}
+          />
+        )}
       </div>
 
       {/* HEADER SECTION - Minimalist typography */}
@@ -832,6 +856,26 @@ export default function App() {
           >
             <Sparkles size={14} />
             <span className="hidden sm:inline">CHARACTER</span>
+          </button>
+
+          <button
+            onClick={() => setShowFaceScanner(true)}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            aria-label="360 AI Avatar Scan"
+            title="Scan 360° Face to Build Personalized AI Avatar"
+          >
+            <ScanFace size={14} />
+            <span className="hidden sm:inline">AVATAR</span>
+          </button>
+
+          <button
+            onClick={() => setShowVisionPortal(true)}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
+            aria-label="MYRAA VISION"
+            title="MYRAA VISION — Live Camera Analysis"
+          >
+            <Camera size={14} />
+            <span className="hidden sm:inline">VISION</span>
           </button>
 
           {/* Real-time screen sharing toggler button */}
@@ -1279,6 +1323,31 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+      <FaceScannerModal
+        isOpen={showFaceScanner}
+        onClose={() => setShowFaceScanner(false)}
+        onAvatarSaved={(avatar) => setSavedAvatar(avatar)}
+      />
+
+      <MyraaVisionPortal
+        isOpen={showVisionPortal}
+        onClose={() => setShowVisionPortal(false)}
+        onSpeakText={(txt) => {
+          stopLocalSpeech.current();
+          stopLocalSpeech.current = speakLocally(
+            txt,
+            () => {
+              setLocalSpeaking(true);
+              setCharacterState('talking');
+            },
+            () => {
+              setLocalSpeaking(false);
+              setCharacterState('idle');
+            },
+            (msg) => setErrorText(msg),
+          );
+        }}
+      />
     </div>
     </MotionConfig>
   );
