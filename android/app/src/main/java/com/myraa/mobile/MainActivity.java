@@ -1016,7 +1016,12 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void queryLocationService(final String requestId, final String payloadJson) {
       if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
       locationNetwork.execute(() -> {
-        String key = KeyVault.readKey(prefs);
+        String key = "";
+        try {
+          key = KeyVault.readKey(prefs);
+        } catch (Exception ignored) {
+          key = "";
+        }
         JSONObject result = LocationAccess.handleQuery(requestId, payloadJson, key, provider);
         try { result.put("type", "location-event"); } catch (JSONException ignored) {}
         emit(result);
