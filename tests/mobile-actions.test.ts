@@ -198,42 +198,42 @@ test('enforces strict HTTPS channel and external URL allowlists', () => {
   assert.equal(isAllowedExternalUrl('https://evil.example.com'), false);
 });
 
-test('consolidates VIP Auto-Chat, AI Voice System, and 9-Permission telemetry cleanly', async () => {
+test('restores pre-VIP Voice, Permissions, Auto-Reply sections, Owners & Developers YouTube channels, and disables Auto Voice', async () => {
   const fs = await import('node:fs/promises');
   const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
   const fgJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyForegroundService.java', 'utf8');
-  const vipTsx = await fs.readFile('src/mobile/MobileVipSettings.tsx', 'utf8');
   const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
+  const mobileTypesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+
+  await assert.rejects(fs.access('src/mobile/MobileVipSettings.tsx'));
 
   assert.match(brainJava, /KEY_NOTIFICATION_REPLY_ENABLED/);
   assert.match(brainJava, /KEY_AUTO_DETECT_ENABLED/);
   assert.match(brainJava, /KEY_DUPLICATE_PROTECTION_ENABLED/);
   assert.match(brainJava, /KEY_BACKGROUND_SERVICE_ENABLED/);
-  assert.match(brainJava, /isNotificationReplyEnabled/);
-  assert.match(brainJava, /isAutoDetectEnabled/);
-  assert.match(brainJava, /isDuplicateProtectionEnabled/);
-  assert.match(brainJava, /isBackgroundServiceEnabled/);
   assert.match(fgJava, /isBackgroundServiceEnabled/);
 
   assert.match(mainJava, /openSpeechRecognitionSettings/);
   assert.match(mainJava, /testAiVoice/);
   assert.match(mainJava, /voiceSpeed/);
-  assert.match(mainJava, /replyOutputMode/);
-  assert.match(mainJava, /textReplyEnabled/);
   assert.match(mainJava, /incomingVoiceRecognition/);
-  assert.match(mainJava, /autoVoiceResponse/);
   assert.match(mainJava, /internetAccess/);
   assert.match(mainJava, /isInternetConnected/);
 
-  assert.match(vipTsx, /Test AI Voice/);
-  assert.match(vipTsx, /Voice-Only/);
-  assert.match(vipTsx, /Text \+ Voice/);
-  assert.match(vipTsx, /Duplicate Reply Protection/);
-  assert.match(vipTsx, /internetAccess/);
-  assert.match(vipTsx, /speechRecognition/);
+  assert.doesNotMatch(mainJava, /autoVoiceResponse|replyOutputMode|textReplyEnabled/);
+  assert.doesNotMatch(mobileTypesTs, /autoVoiceResponse|replyOutputMode|textReplyEnabled/);
+  assert.doesNotMatch(mobileAppTsx, /autoVoiceResponse|replyOutputMode|MobileVipSettings|openVipSettings/);
+  assert.match(mobileTypesTs, /spokenReplies:\s*false/);
 
-  assert.match(settingsTsx, /id:\s*'vip',\s*label:\s*'VIP Settings'/);
-  assert.doesNotMatch(settingsTsx, /id:\s*'voice'/);
-  assert.doesNotMatch(settingsTsx, /id:\s*'permissions'/);
+  assert.doesNotMatch(settingsTsx, /id:\s*'vip'/);
+  assert.match(settingsTsx, /id:\s*'voice'/);
+  assert.match(settingsTsx, /id:\s*'agent'/);
+  assert.match(settingsTsx, /id:\s*'permissions'/);
+  assert.match(settingsTsx, /id:\s*'owners'/);
+  assert.match(settingsTsx, /WhatsApp Auto-Reply/);
+  assert.match(settingsTsx, /Owners & Developers/);
+  assert.match(settingsTsx, /FOUNDER_YOUTUBE_URL/);
+  assert.match(settingsTsx, /YOUTUBE_CHANNEL_URL/);
 });

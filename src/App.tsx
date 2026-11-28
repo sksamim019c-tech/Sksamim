@@ -989,21 +989,12 @@ export default function App() {
 
       </main>
 
-      {/* DARK MASK AI developer & official channels bar */}
-      <section className="relative z-30 w-full max-w-3xl mx-auto mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 backdrop-blur-xl" aria-label="Developers and official channels">
+      {/* DARK MASK AI owners, developers & official channels bar */}
+      <section className="relative z-30 w-full max-w-3xl mx-auto mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 backdrop-blur-xl" aria-label="Owners, developers and official channels">
         <div className="text-[11px] text-slate-400">
-          Developed by <span className="font-semibold text-slate-100">{DEVELOPER_CREDIT}</span>
+          Owners &amp; Developers: <span className="font-semibold text-slate-100">{DEVELOPER_CREDIT}</span> &amp; <span className="font-semibold text-slate-100">HACKINGCYBER</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={YOUTUBE_CHANNEL_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
-          >
-            <YouTubeBrandIcon size={14} />
-            <span>Official YouTube</span>
-          </a>
           <a
             href={FOUNDER_YOUTUBE_URL}
             target="_blank"
@@ -1011,7 +1002,16 @@ export default function App() {
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
           >
             <YouTubeBrandIcon size={14} />
-            <span>{DEVELOPER_CREDIT}</span>
+            <span>{DEVELOPER_CREDIT} YouTube</span>
+          </a>
+          <a
+            href={YOUTUBE_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/10 whitespace-nowrap transition"
+          >
+            <YouTubeBrandIcon size={14} />
+            <span>HACKINGCYBER YouTube</span>
           </a>
           <a
             href={WHATSAPP_GROUP_1_URL}

@@ -23,7 +23,10 @@ import {
   Cloud,
   Trash2,
   ExternalLink,
-  Crown,
+  Users,
+  CheckCircle2,
+  ShieldAlert,
+  Play,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -47,26 +50,29 @@ import {
 import {
   MOBILE_MODELS,
   PERMISSION_METADATA,
+  VOICES,
   getMobileBridge,
   getModelAvailability,
   openExternalUrl,
+  type AutoReplyPatch,
   type BackgroundStatus,
   type MobileExtendedSettings,
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
-import { MobileVipSettings, type AutoReplyPatch, type VipSubTab } from './MobileVipSettings';
 
 export type MobileSettingsSection =
-  | 'vip'
   | 'general'
   | 'ai'
+  | 'voice'
   | 'agent'
+  | 'permissions'
   | 'privacy'
   | 'presence'
   | 'character'
   | 'system'
+  | 'owners'
   | 'about';
 
 interface MobileSettingsPanelProps {
@@ -87,7 +93,6 @@ interface MobileSettingsPanelProps {
   modelTestResult: { ok: boolean; text: string } | null;
   availabilityMessage: { ok: boolean; text: string } | null;
   initialSection?: MobileSettingsSection;
-  initialVipSubTab?: VipSubTab;
   onOpenStudio: () => void;
   onRestartOnboarding: () => void;
   diagnosticsJson: string;
@@ -104,15 +109,17 @@ interface MobileSettingsPanelProps {
   onTestAiVoice: (sampleText: string) => void;
 }
 
-const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power; vip?: boolean }[] = [
-  { id: 'vip', label: 'VIP Settings', icon: Crown, vip: true },
+const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
   { id: 'general', label: 'General', icon: Power },
   { id: 'ai', label: 'AI models & keys', icon: Brain },
-  { id: 'agent', label: 'Safety & actions', icon: ShieldCheck },
+  { id: 'voice', label: 'Voice', icon: Mic },
+  { id: 'agent', label: 'PC control & safety', icon: ShieldCheck },
+  { id: 'permissions', label: 'Permissions', icon: KeyRound },
   { id: 'privacy', label: 'Privacy', icon: Lock },
   { id: 'presence', label: 'Presence', icon: Bell },
   { id: 'character', label: 'Character & companion', icon: Sparkles },
   { id: 'system', label: 'System', icon: Cpu },
+  { id: 'owners', label: 'Owners & Developers', icon: Users },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -329,7 +336,6 @@ export function MobileSettingsPanel({
   modelTestResult,
   availabilityMessage,
   initialSection = 'general',
-  initialVipSubTab = 'dashboard',
   onOpenStudio,
   onRestartOnboarding,
   diagnosticsJson,
@@ -347,7 +353,6 @@ export function MobileSettingsPanel({
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
-  const [vipSubTab, setVipSubTab] = useState<VipSubTab>(initialVipSubTab);
   const [role, setRole] = useState<'brain' | 'live' | 'background'>('brain');
   const [keyDraft, setKeyDraft] = useState('');
   const [modelDraft, setModelDraft] = useState(nativeState.model);
@@ -356,6 +361,9 @@ export function MobileSettingsPanel({
   const [languageDraft, setLanguageDraft] = useState<NativeState['language']>(nativeState.language);
   const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
   const [actionHint, setActionHint] = useState<string | null>(null);
+  const [contactsDraft, setContactsDraft] = useState((autoReplyState.selectedConversations || []).join(', '));
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [channelUrlDraft, setChannelUrlDraft] = useState(ext.whatsappChannelUrl || '');
   const [channelUrlError, setChannelUrlError] = useState<string | null>(null);
 
@@ -369,9 +377,20 @@ export function MobileSettingsPanel({
   useEffect(() => {
     if (isOpen) {
       setSection(initialSection);
-      setVipSubTab(initialVipSubTab);
     }
-  }, [isOpen, initialSection, initialVipSubTab]);
+  }, [isOpen, initialSection]);
+
+  useEffect(() => {
+    setContactsDraft((autoReplyState.selectedConversations || []).join(', '));
+  }, [autoReplyState.selectedConversations]);
+
+  useEffect(() => {
+    if (section !== 'voice' || !navigator.mediaDevices?.enumerateDevices) return;
+    void navigator.mediaDevices
+      .enumerateDevices()
+      .then((list) => setMics(list.filter((d) => d.kind === 'audioinput')))
+      .catch(() => undefined);
+  }, [section]);
 
   useEffect(() => {
     setChannelUrlDraft(ext.whatsappChannelUrl || '');
@@ -414,11 +433,8 @@ export function MobileSettingsPanel({
       quality: qualityVal,
       language: languageVal,
       spokenReplies: spokenVal,
-      textReplyEnabled: nativeState.textReplyEnabled !== false,
-      replyOutputMode: nativeState.replyOutputMode || (spokenVal ? 'text_and_voice' : 'text_only'),
       voiceSpeed: nativeState.voiceSpeed ?? 1.0,
       incomingVoiceRecognition: nativeState.incomingVoiceRecognition !== false,
-      autoVoiceResponse: nativeState.autoVoiceResponse !== false,
       voiceName: nativeState.voiceName || 'Aoede',
       speakingStyle: nativeState.speakingStyle || 'anime',
       voicePitch: nativeState.voicePitch ?? 0,
@@ -510,7 +526,7 @@ export function MobileSettingsPanel({
         }`}
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-4 py-3.5 sm:px-6 sm:py-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-4 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3 min-w-0">
             <Settings size={18} className={accent} />
             <div className="min-w-0">
@@ -518,31 +534,14 @@ export function MobileSettingsPanel({
               <p className="text-[11px] text-slate-500">Changes save automatically</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                onRefreshBackgroundStatus();
-                setSection('vip');
-              }}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-mono font-bold tracking-wider uppercase transition cursor-pointer ${
-                section === 'vip'
-                  ? 'border-amber-400 bg-gradient-to-r from-amber-500/25 to-cyan-500/25 text-amber-700 dark:text-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.28)]'
-                  : 'border-amber-400/50 bg-gradient-to-r from-amber-500/15 to-cyan-500/15 text-amber-700 dark:text-amber-300 hover:brightness-110'
-              }`}
-            >
-              <Crown size={13} className="text-amber-500 dark:text-amber-300" />
-              <span>VIP</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close settings"
-              className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-            >
-              <X size={18} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         {/* Hidden DOM compatibility hooks when active tab does not render those controls visibly */}
@@ -589,7 +588,7 @@ export function MobileSettingsPanel({
               <option value="high">High</option>
             </select>
           )}
-          {!(section === 'vip' && vipSubTab === 'voice') && (
+          {section !== 'voice' && (
             <>
               <select
                 id="language"
@@ -614,96 +613,38 @@ export function MobileSettingsPanel({
           )}
         </div>
 
-        {/* Two-column body matching screenshots on both mobile & desktop */}
+        {/* Two-column body matching screenshots */}
         <div className="flex min-h-0 flex-1 flex-row">
           <nav
             aria-label="Settings sections"
-            className="flex w-[134px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 sm:w-52 sm:p-3"
+            className="flex w-[140px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 sm:w-52 sm:p-3"
           >
-            {SECTIONS.map(({ id, label, icon: Icon, vip }) => (
+            {SECTIONS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => {
-                  if (id === 'vip') onRefreshBackgroundStatus();
+                  if (id === 'permissions' || id === 'agent' || id === 'system') {
+                    onRefreshBackgroundStatus();
+                  }
                   setSection(id);
                 }}
                 aria-current={section === id ? 'page' : undefined}
-                className={`flex min-h-[42px] items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
-                  vip
-                    ? section === 'vip'
-                      ? 'border border-amber-400/60 bg-gradient-to-r from-amber-500/20 to-cyan-500/20 text-amber-800 dark:text-amber-100 font-semibold shadow'
-                      : 'border border-amber-400/35 bg-gradient-to-r from-amber-500/10 to-cyan-500/10 text-amber-700 dark:text-amber-200 font-medium hover:brightness-110'
-                    : section === id
-                      ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
+                className={`flex min-h-[42px] items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
+                  section === id
+                    ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Icon size={13} className={`shrink-0 ${vip ? 'text-amber-500 dark:text-amber-300' : section === id ? accent : ''}`} />
-                  <span className="leading-tight truncate">{label}</span>
-                </span>
-                {vip && (
-                  <span className="rounded border border-amber-400/50 bg-amber-400/20 px-1 py-0.5 text-[8px] font-mono font-bold uppercase text-amber-700 dark:text-amber-200">
-                    PRO
-                  </span>
-                )}
+                <Icon size={13} className={`shrink-0 ${section === id ? accent : ''}`} />
+                <span className="leading-snug">{label}</span>
               </button>
             ))}
           </nav>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5 sm:p-6">
-            {section === 'vip' && (
-              <MobileVipSettings
-                nativeState={nativeState}
-                ext={ext}
-                onExtChange={onExtChange}
-                onPatchNative={patchNative}
-                autoReplyState={autoReplyState}
-                backgroundStatus={backgroundStatus}
-                permissionStatus={permissionStatus}
-                onConfigureAutoReply={onConfigureAutoReply}
-                onClearAutoReplyLog={onClearAutoReplyLog}
-                onMinimizeToBackground={onMinimizeToBackground}
-                onRefreshBackgroundStatus={onRefreshBackgroundStatus}
-                onGrantFullPermissions={onGrantFullPermissions}
-                onTestAiVoice={onTestAiVoice}
-                languageDraft={languageDraft}
-                setLanguageDraft={setLanguageDraft}
-                spokenDraft={spokenDraft}
-                setSpokenDraft={setSpokenDraft}
-                languageSelectRef={languageSelectRef}
-                spokenCheckRef={spokenCheckRef}
-                activeSubTab={vipSubTab}
-                onSubTabChange={setVipSubTab}
-              />
-            )}
-
             {section === 'general' && (
               <div className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-500/12 via-cyan-500/10 to-slate-900/5 dark:from-amber-500/15 dark:to-cyan-500/15 p-3.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Crown size={18} className="shrink-0 text-amber-500 dark:text-amber-300" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                        VIP Settings &amp; Auto Chat Control
-                      </div>
-                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Manage WhatsApp Auto-Reply, AI Voice System, Live Status Dashboard &amp; Permissions in one place.
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRefreshBackgroundStatus();
-                      setSection('vip');
-                    }}
-                    className="min-h-[40px] shrink-0 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-mono font-bold uppercase text-amber-800 dark:text-amber-200 hover:brightness-110 cursor-pointer"
-                  >
-                    Open VIP Settings
-                  </button>
-                </div>
                 <Group title="Startup & appearance">
                   <Row
                     label="Theme mode"
@@ -1088,6 +1029,197 @@ export function MobileSettingsPanel({
               </div>
             )}
 
+            {section === 'voice' && (
+              <div className="space-y-5">
+                <Group
+                  title="Language & speech"
+                  hint="Live Voice calls always stream natural Gemini native audio. Spoken TTS replies below stay OFF unless you turn them on manually."
+                >
+                  <Row label="Language" description="Primary language for understanding and spoken output.">
+                    <select
+                      id="language"
+                      ref={languageSelectRef}
+                      aria-label="Language"
+                      value={languageDraft}
+                      onChange={(e) => {
+                        const val = e.target.value as NativeState['language'];
+                        setLanguageDraft(val);
+                        patchNative({ language: val });
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
+                    >
+                      <option value="hi-IN">Hindi / Hinglish (Default)</option>
+                      <option value="bn-IN">Bengali (Romanized / বাংলা)</option>
+                      <option value="en-IN">English (India)</option>
+                      <option value="en-US">English</option>
+                      <option value="auto">Auto-detect (Hindi default)</option>
+                    </select>
+                  </Row>
+
+                  <Row
+                    label="Speak replies aloud"
+                    description="Uses Android speech engine after text messages only when switched ON here (disabled by default)."
+                  >
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        id="spoken"
+                        ref={spokenCheckRef}
+                        type="checkbox"
+                        checked={spokenDraft}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setSpokenDraft(next);
+                          patchNative({ spokenReplies: next });
+                        }}
+                        aria-label="Speak replies aloud"
+                        className="sr-only"
+                      />
+                      <Switch
+                        checked={spokenDraft}
+                        onChange={(next) => {
+                          setSpokenDraft(next);
+                          if (spokenCheckRef.current) spokenCheckRef.current.checked = next;
+                          patchNative({ spokenReplies: next });
+                        }}
+                        label="Speak replies aloud"
+                      />
+                    </label>
+                  </Row>
+
+                  <Row label="Voice" description="Natural Gemini Live voice personality.">
+                    <select
+                      aria-label="Voice"
+                      value={nativeState.voiceName || 'Aoede'}
+                      onChange={(e) => patchNative({ voiceName: e.target.value })}
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
+                    >
+                      {VOICES.map(([v, note]) => (
+                        <option key={v} value={v}>
+                          {note ? `${v} — ${note}` : v}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+
+                  <Row label="Speaking style" description="Warm expressive anime delivery or calm everyday tone.">
+                    <Choice
+                      label="Speaking style"
+                      value={nativeState.speakingStyle || 'anime'}
+                      options={[
+                        ['natural', 'Natural'],
+                        ['anime', 'Anime'],
+                      ]}
+                      onChange={(v) => patchNative({ speakingStyle: v })}
+                    />
+                  </Row>
+
+                  <Row label="Voice pitch" description="Brightness adjustment for voice playback.">
+                    <select
+                      aria-label="Voice pitch"
+                      value={String(nativeState.voicePitch ?? 0)}
+                      onChange={(e) => patchNative({ voicePitch: Number(e.target.value) })}
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
+                    >
+                      {[
+                        [0, 'Natural (0)'],
+                        [1, '+1'],
+                        [2, '+2'],
+                        [3, '+3'],
+                        [4, '+4'],
+                        [5, '+5'],
+                      ].map(([val, label]) => (
+                        <option key={val} value={val}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+
+                  <Row label="Spoken task updates" description="Announcements when opening apps or setting alarms.">
+                    <Choice
+                      label="Spoken task updates"
+                      value={ext.speakTaskUpdates}
+                      options={[
+                        ['all', 'All'],
+                        ['important', 'Important'],
+                        ['none', 'Silent'],
+                      ]}
+                      onChange={(v) => onExtChange({ speakTaskUpdates: v })}
+                    />
+                  </Row>
+
+                  <Row label="Test voice sample" description="Plays a short phrase only when you tap Test.">
+                    <button
+                      type="button"
+                      disabled={testingVoice}
+                      onClick={() => {
+                        if (nativeState.dndManual) {
+                          setActionHint('Do Not Disturb is ON — disable DND in General to test voice.');
+                          return;
+                        }
+                        setTestingVoice(true);
+                        const sample =
+                          languageDraft === 'bn-IN'
+                            ? `Ami ${BRAND_NAME}. Voice test ready ache.`
+                            : languageDraft === 'en-IN' || languageDraft === 'en-US'
+                              ? `I am ${BRAND_NAME}. Your voice is ready.`
+                              : `Main ${BRAND_NAME} hoon. Voice bilkul clear hai.`;
+                        onTestAiVoice(sample);
+                        setTimeout(() => setTestingVoice(false), 1200);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      {testingVoice ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                      <span>Test voice</span>
+                    </button>
+                  </Row>
+                </Group>
+
+                <Group title="Wake word & microphone">
+                  <ToggleRow
+                    label="Wake word"
+                    description={`Listen hands-free for "${ext.wakePhrase}" while ${BRAND_NAME} is active.`}
+                    checked={ext.wakeWordEnabled}
+                    onChange={(v) => onExtChange({ wakeWordEnabled: v })}
+                  />
+                  <Row label="Wake phrase">
+                    <input
+                      type="text"
+                      aria-label="Wake phrase"
+                      value={ext.wakePhrase}
+                      onChange={(e) => onExtChange({ wakePhrase: e.target.value })}
+                      placeholder="hey dark mask"
+                      className="w-40 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
+                    />
+                  </Row>
+                  <Row label="Microphone" description={mics.length ? `${mics.length} device(s) found` : 'System default microphone'}>
+                    <select
+                      aria-label="Microphone"
+                      value={ext.micDeviceId}
+                      onChange={(e) => onExtChange({ micDeviceId: e.target.value })}
+                      className="max-w-[11rem] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
+                    >
+                      <option value="">System default</option>
+                      {mics.map((m, i) => (
+                        <option key={m.deviceId || i} value={m.deviceId}>
+                          {m.label || `Microphone ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                  <SliderRow
+                    label="Sensitivity"
+                    value={ext.sensitivity}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(v) => onExtChange({ sensitivity: v })}
+                  />
+                </Group>
+                {actionHint && <Note>{actionHint}</Note>}
+              </div>
+            )}
+
             {section === 'agent' && (
               <div className="space-y-5">
                 <Group title={`While ${BRAND_NAME} works`}>
@@ -1212,20 +1344,424 @@ export function MobileSettingsPanel({
                     </Row>
                   )}
                 </Group>
-                <Note>
-                  WhatsApp Auto-Reply &amp; Android Permission Center live exclusively inside{' '}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRefreshBackgroundStatus();
-                      setSection('vip');
-                    }}
-                    className="font-semibold text-amber-700 dark:text-amber-300 underline cursor-pointer"
+                <Group
+                  title="WhatsApp Auto-Reply"
+                  hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
+                >
+                  <Row
+                    label={
+                      !autoReplyState.enabled
+                        ? 'Auto-Reply is switched OFF.'
+                        : autoReplyState.paused
+                          ? autoReplyState.pausedUntil && autoReplyState.pausedUntil > 0
+                            ? `Auto-Reply paused until ${new Date(autoReplyState.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+                            : 'Auto-Reply is PAUSED.'
+                          : bridge && !nativeState.keyConfigured
+                            ? 'Add Gemini key to activate.'
+                            : 'Auto-Reply is ACTIVE.'
+                    }
                   >
-                    VIP Settings
-                  </button>
-                  .
-                </Note>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase ${
+                        !autoReplyState.enabled
+                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : autoReplyState.paused
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {!autoReplyState.enabled ? 'OFF' : autoReplyState.paused ? 'PAUSED' : 'ACTIVE'}
+                    </span>
+                  </Row>
+
+                  <ToggleRow
+                    label="Enable WhatsApp Auto-Reply"
+                    description={
+                      autoReplyState.enabled
+                        ? 'Automatically reads incoming WhatsApp messages and sends AI replies.'
+                        : 'Never reads incoming messages while turned off.'
+                    }
+                    checked={autoReplyState.enabled}
+                    onChange={(enabled) => onConfigureAutoReply({ enabled })}
+                  />
+
+                  {autoReplyState.enabled && (
+                    <Row label="Pause Auto-Reply" description="Temporarily pause without turning off your settings.">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            [0, 'Active'],
+                            [15, '15m'],
+                            [60, '1h'],
+                            [-1, 'Pause'],
+                          ] as const
+                        ).map(([mins, label]) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => onConfigureAutoReply({ pauseMinutes: mins })}
+                            className={`rounded-md border px-2 py-1 text-[10px] font-mono cursor-pointer ${
+                              (mins === 0 && !autoReplyState.paused) ||
+                              (mins === -1 && autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0))
+                                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                                : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </Row>
+                  )}
+
+                  <Row
+                    label="Notification access (Background replies)"
+                    description={
+                      autoReplyState.notificationAccessGranted
+                        ? 'Granted — replies when WhatsApp is in the background.'
+                        : 'Grant Notification Access so WhatsApp notifications can receive replies.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openNotificationAccessSettings) {
+                          setActionHint('Notification Access opens in Android Settings inside the APK.');
+                          return;
+                        }
+                        bridge.openNotificationAccessSettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                        autoReplyState.notificationAccessGranted
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      {autoReplyState.notificationAccessGranted ? 'Granted' : 'Enable'}
+                    </button>
+                  </Row>
+
+                  <ToggleRow
+                    label="Direct In-Chat Auto-Reply (Open WhatsApp)"
+                    description="Also reply automatically when you have a WhatsApp chat open on screen."
+                    checked={autoReplyState.directReplyEnabled !== false}
+                    onChange={(directReplyEnabled) => onConfigureAutoReply({ directReplyEnabled })}
+                  />
+
+                  <Row
+                    label="Accessibility access (Open-chat reply)"
+                    description={
+                      autoReplyState.directReplyAccessGranted
+                        ? 'Granted & connected — detects new incoming messages inside open WhatsApp chats.'
+                        : 'Enable Accessibility Service to detect and answer inside open WhatsApp chats.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bridge?.openAccessibilitySettings) {
+                          setActionHint('Accessibility Service opens in Android Settings inside the APK.');
+                          return;
+                        }
+                        bridge.openAccessibilitySettings();
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                        autoReplyState.directReplyAccessGranted
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      {autoReplyState.directReplyAccessGranted ? 'Granted' : 'Enable'}
+                    </button>
+                  </Row>
+
+                  <ToggleRow
+                    label="Auto-send via WhatsApp notification & chat"
+                    description="Sends directly when enabled; otherwise saves draft in notification or chat box."
+                    checked={autoReplyState.autoSend}
+                    onChange={(autoSend) => onConfigureAutoReply({ autoSend })}
+                  />
+
+                  <ToggleRow
+                    label="Reply in group chats"
+                    description="Leave off to auto-reply only to direct 1-on-1 messages."
+                    checked={autoReplyState.includeGroups}
+                    onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
+                  />
+
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2.5">
+                    <div>
+                      <div className="text-xs text-slate-900 dark:text-slate-100">Conversation filter</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">
+                        Choose whether {BRAND_NAME} replies to all chats, only selected contacts, or ignores muted chats.
+                      </div>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Conversation filter"
+                      className="inline-flex rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-0.5"
+                    >
+                      {(
+                        [
+                          ['all', 'All chats'],
+                          ['only_selected', 'Only selected'],
+                          ['except_selected', 'Except'],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={(autoReplyState.conversationRuleMode || 'all') === mode}
+                          onClick={() => onConfigureAutoReply({ ruleMode: mode })}
+                          className={`rounded-md px-2.5 py-1 text-[11px] transition cursor-pointer ${
+                            (autoReplyState.conversationRuleMode || 'all') === mode
+                              ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {(autoReplyState.conversationRuleMode === 'only_selected' ||
+                      autoReplyState.conversationRuleMode === 'except_selected') && (
+                      <div className="flex gap-2 pt-1">
+                        <input
+                          type="text"
+                          aria-label="Conversation filter contacts"
+                          value={contactsDraft}
+                          onChange={(e) => setContactsDraft(e.target.value)}
+                          placeholder="Rahul, Maa, Office Group"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list = contactsDraft
+                              .split(/[,\n]+/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            onConfigureAutoReply({ selectedConversations: list });
+                            setActionHint(list.length ? `Saved ${list.length} filter entry(s).` : 'Filter list cleared.');
+                          }}
+                          className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-slate-900 dark:text-slate-100">
+                        Recent auto-replies ({autoReplyState.logs.length})
+                      </span>
+                      {autoReplyState.logs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearAutoReplyLog}
+                          className="text-[10px] font-mono uppercase text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          CLEAR LOG
+                        </button>
+                      )}
+                    </div>
+                    {autoReplyState.logs.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        No auto-replies logged yet.
+                      </p>
+                    ) : (
+                      <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+                        {autoReplyState.logs.slice(0, 10).map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/35 px-3 py-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-slate-900 dark:text-slate-100">{item.sender}</span>
+                              <span
+                                className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-mono uppercase ${
+                                  item.status === 'sent'
+                                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : item.status === 'prepared'
+                                      ? 'border-cyan-500/35 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                                      : 'border-rose-500/35 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                }`}
+                              >
+                                {item.status}
+                              </span>
+                            </div>
+                            <p className="mt-1 truncate text-slate-600 dark:text-slate-400">In: {item.incoming}</p>
+                            {item.reply && <p className="mt-0.5 truncate text-emerald-700 dark:text-emerald-300">Reply: {item.reply}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </Group>
+                {actionHint && <Note>{actionHint}</Note>}
+              </div>
+            )}
+
+            {section === 'permissions' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] p-3.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">Android System Permissions</div>
+                    <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                      Live permission states checked from Android. Special system toggles open Android Settings.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRefreshBackgroundStatus();
+                        setActionHint('Refreshed Android permission status.');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <RefreshCw size={11} /> Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onGrantFullPermissions();
+                        setActionHint(
+                          bridge
+                            ? 'Requested all runtime Android permissions.'
+                            : 'Android permission dialogs open inside the installed APK.',
+                        );
+                      }}
+                      className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    >
+                      Grant Runtime All
+                    </button>
+                  </div>
+                </div>
+
+                <Group title="Required & optional permissions">
+                  {[
+                    {
+                      id: 'microphone',
+                      title: 'Microphone',
+                      granted: Boolean(permissionStatus?.microphone ?? backgroundStatus?.micPermissionGranted),
+                      desc: 'Required for Live Voice calls and voice commands.',
+                      onAction: () =>
+                        bridge?.requestFullPermissions
+                          ? bridge.requestFullPermissions()
+                          : setActionHint('Microphone permission prompt opens inside the Android APK.'),
+                    },
+                    {
+                      id: 'contacts',
+                      title: 'Contacts',
+                      granted: Boolean(permissionStatus?.contacts),
+                      desc: 'Look up contact names when sending WhatsApp drafts.',
+                      onAction: () =>
+                        bridge?.requestFullPermissions
+                          ? bridge.requestFullPermissions()
+                          : setActionHint('Contacts permission prompt opens inside the Android APK.'),
+                    },
+                    {
+                      id: 'notifications',
+                      title: 'Notifications (Android 13+)',
+                      granted: Boolean(permissionStatus?.notifications),
+                      desc: 'Shows persistent Auto-Reply service and draft alerts.',
+                      onAction: () =>
+                        bridge?.requestFullPermissions
+                          ? bridge.requestFullPermissions()
+                          : setActionHint('Notification permission opens inside the Android APK.'),
+                    },
+                    {
+                      id: 'notificationAccess',
+                      title: 'Notification Access',
+                      granted: Boolean(permissionStatus?.notificationAccess ?? autoReplyState.notificationAccessGranted),
+                      desc: 'Lets Auto-Reply answer incoming WhatsApp notifications in background.',
+                      onAction: () =>
+                        bridge?.openNotificationAccessSettings
+                          ? bridge.openNotificationAccessSettings()
+                          : setActionHint('Notification Access opens in Android Settings inside the APK.'),
+                    },
+                    {
+                      id: 'accessibilityAccess',
+                      title: 'Accessibility Service',
+                      granted: Boolean(permissionStatus?.accessibilityAccess ?? autoReplyState.directReplyAccessGranted),
+                      desc: 'Detects and replies directly inside open WhatsApp chats.',
+                      onAction: () =>
+                        bridge?.openAccessibilitySettings
+                          ? bridge.openAccessibilitySettings()
+                          : setActionHint('Accessibility Service opens in Android Settings inside the APK.'),
+                    },
+                    {
+                      id: 'overlay',
+                      title: 'Display Over Other Apps',
+                      granted: Boolean(permissionStatus?.overlay ?? nativeState.floatingControlsAllowed),
+                      desc: 'Allows floating live voice controls while using other apps.',
+                      onAction: () =>
+                        bridge?.openFloatingSettings
+                          ? bridge.openFloatingSettings()
+                          : setActionHint('Overlay permission opens inside the Android APK.'),
+                    },
+                    {
+                      id: 'batteryUnrestricted',
+                      title: 'Battery Optimization Exemption',
+                      granted: Boolean(permissionStatus?.batteryUnrestricted ?? backgroundStatus?.batteryOptimizationIgnored),
+                      desc: 'Prevents Android Doze from pausing Auto-Reply in background.',
+                      onAction: () =>
+                        bridge?.openBatteryOptimizationSettings
+                          ? bridge.openBatteryOptimizationSettings()
+                          : setActionHint('Battery optimization settings open inside the Android APK.'),
+                    },
+                    {
+                      id: 'speechRecognition',
+                      title: 'Speech Recognition',
+                      granted: Boolean(permissionStatus?.speechRecognition ?? backgroundStatus?.speechRecognizerAvailable),
+                      desc: 'Android speech-to-text recognition for Hindi, Bengali, and English.',
+                      onAction: () =>
+                        bridge?.openSpeechRecognitionSettings
+                          ? bridge.openSpeechRecognitionSettings()
+                          : setActionHint('Speech recognition settings open inside the Android APK.'),
+                    },
+                    {
+                      id: 'internetAccess',
+                      title: 'Internet Access',
+                      granted: Boolean(
+                        permissionStatus?.internetAccess ??
+                          backgroundStatus?.internetConnected ??
+                          (typeof navigator !== 'undefined' && navigator.onLine),
+                      ),
+                      desc: 'Required for Gemini replies and live audio.',
+                      onAction: () =>
+                        bridge?.openSettings
+                          ? bridge.openSettings()
+                          : onRefreshBackgroundStatus(),
+                    },
+                  ].map((perm) => (
+                    <Row key={perm.id} label={perm.title} description={perm.desc}>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9px] font-mono uppercase ${
+                            perm.granted
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {perm.granted ? <CheckCircle2 size={10} /> : <ShieldAlert size={10} />}
+                          {perm.granted ? 'Granted' : 'Required'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={perm.onAction}
+                          className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          {perm.granted ? 'Manage' : 'Enable'}
+                        </button>
+                      </div>
+                    </Row>
+                  ))}
+                </Group>
                 {actionHint && <Note>{actionHint}</Note>}
               </div>
             )}
@@ -1569,7 +2105,7 @@ export function MobileSettingsPanel({
                 </Group>
                 <Group
                   title="Runtime services & telemetry"
-                  hint="Live Android service state. Auto-Reply, AI Voice & System Permissions are managed centrally in VIP Settings."
+                  hint="Live Android service state for Live Voice and WhatsApp Auto-Reply."
                 >
                   <Row
                     label="Live voice foreground service"
@@ -1584,18 +2120,22 @@ export function MobileSettingsPanel({
                     </span>
                   </Row>
                   <Row
-                    label="VIP Automation Dashboard"
-                    description="Open VIP Settings for Auto Chat, Notification/Accessibility status, AI Voice, and 9 Android Permissions."
+                    label="WhatsApp Auto-Reply service"
+                    description={
+                      backgroundStatus?.foregroundServiceRunning
+                        ? 'Active foreground service protecting background auto-replies.'
+                        : 'Enable Auto-Reply in PC control & safety to start background protection.'
+                    }
                   >
                     <button
                       type="button"
                       onClick={() => {
                         onRefreshBackgroundStatus();
-                        setSection('vip');
+                        setSection('agent');
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:brightness-110 cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
-                      <Crown size={12} /> Open VIP
+                      Configure
                     </button>
                   </Row>
                 </Group>
@@ -1641,6 +2181,121 @@ export function MobileSettingsPanel({
               </div>
             )}
 
+            {section === 'owners' && (
+              <div className="space-y-5">
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] p-4">
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={darkMaskLogo}
+                      alt={BRAND_NAME}
+                      className="h-11 w-11 shrink-0 rounded-xl object-cover ring-1 ring-cyan-500/40"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="font-display text-sm font-bold tracking-wider uppercase text-slate-900 dark:text-white">
+                        Owners &amp; Developers
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                        Official YouTube channels and community links for both {BRAND_NAME} creators.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Equal side-by-side profile & YouTube cards for both Owner & Co-Developer */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <article className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white/95 dark:bg-white/[0.03] p-4 shadow-sm">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider text-cyan-800 dark:text-cyan-300">
+                          Official Owner
+                        </span>
+                        <YouTubeBrandIcon size={18} />
+                      </div>
+                      <div>
+                        <h4 className="font-display text-sm font-bold tracking-wide text-slate-900 dark:text-white">
+                          SK SEFA OFFICIAL
+                        </h4>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-400">
+                          Official Owner &amp; Lead Developer YouTube Channel.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
+                        className="flex w-full min-h-[40px] items-center justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] font-semibold text-red-700 dark:text-red-200 hover:bg-red-500/20 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <YouTubeBrandIcon size={15} className="shrink-0" />
+                          <span className="truncate">SK SEFA OFFICIAL YouTube</span>
+                        </span>
+                        <ExternalLink size={12} className="shrink-0" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(WHATSAPP_GROUP_1_URL)}
+                        className="flex w-full min-h-[38px] items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <WhatsAppBrandIcon size={14} className="shrink-0" />
+                          <span className="truncate">WhatsApp Group 1</span>
+                        </span>
+                        <ExternalLink size={11} className="shrink-0" />
+                      </button>
+                    </div>
+                  </article>
+
+                  <article className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white/95 dark:bg-white/[0.03] p-4 shadow-sm">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider text-cyan-800 dark:text-cyan-300">
+                          Official Co-Developer
+                        </span>
+                        <YouTubeBrandIcon size={18} />
+                      </div>
+                      <div>
+                        <h4 className="font-display text-sm font-bold tracking-wide text-slate-900 dark:text-white">
+                          HACKINGCYBER
+                        </h4>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-400">
+                          Official Co-Developer YouTube Channel.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(YOUTUBE_CHANNEL_URL)}
+                        className="flex w-full min-h-[40px] items-center justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] font-semibold text-red-700 dark:text-red-200 hover:bg-red-500/20 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <YouTubeBrandIcon size={15} className="shrink-0" />
+                          <span className="truncate">HACKINGCYBER YouTube</span>
+                        </span>
+                        <ExternalLink size={12} className="shrink-0" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(WHATSAPP_GROUP_2_URL)}
+                        className="flex w-full min-h-[38px] items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <WhatsAppBrandIcon size={14} className="shrink-0" />
+                          <span className="truncate">WhatsApp Group 2</span>
+                        </span>
+                        <ExternalLink size={11} className="shrink-0" />
+                      </button>
+                    </div>
+                  </article>
+                </div>
+
+                <Note tone="info">
+                  Official owner and developer links are locked to their verified channels.
+                </Note>
+              </div>
+            )}
+
             {section === 'about' && (
               <div className="space-y-5">
                 <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] p-4">
@@ -1654,7 +2309,7 @@ export function MobileSettingsPanel({
                       {BRAND_NAME}
                     </h3>
                     <p className="text-[11px] font-mono uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
-                      Developed by {DEVELOPER_CREDIT}
+                      Developed by {DEVELOPER_CREDIT} &amp; HACKINGCYBER
                     </p>
                   </div>
                 </div>
@@ -1671,28 +2326,38 @@ export function MobileSettingsPanel({
                   <Row label="Device control">
                     <span className="text-[11px] text-slate-700 dark:text-slate-300">Android intents &amp; drafts, permission-checked</span>
                   </Row>
+                  <Row label="Owners & Developers" description="Official creator YouTube channels & WhatsApp groups.">
+                    <button
+                      type="button"
+                      onClick={() => setSection('owners')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                    >
+                      <Users size={12} /> Open
+                    </button>
+                  </Row>
                 </Group>
 
-                <Group title="Official Channels & Community" hint="Direct links to official YouTube and WhatsApp channels.">
-                  <Row label="Official YouTube Channel" description="Subscribe for updates, tutorials, and cybersecurity tools.">
+                <Group title="Official Channels & Community" hint="Direct links to both official YouTube channels and WhatsApp groups.">
+                  <Row label="SK SEFA OFFICIAL" description="Official Owner YouTube Channel">
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-[11px] font-medium text-red-700 dark:text-red-300 hover:bg-red-500/20 cursor-pointer"
+                    >
+                      <YouTubeBrandIcon size={15} />
+                      <span>YouTube</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </Row>
+                  <Row label="HACKINGCYBER" description="Official Co-Developer YouTube Channel">
                     <button
                       type="button"
                       onClick={() => openExternalUrl(YOUTUBE_CHANNEL_URL)}
                       className="inline-flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-[11px] font-medium text-red-700 dark:text-red-300 hover:bg-red-500/20 cursor-pointer"
                     >
                       <YouTubeBrandIcon size={15} />
-                      <span>Open Channel</span>
-                      <ExternalLink size={11} />
-                    </button>
-                  </Row>
-                  <Row label="Creator YouTube" description={DEVELOPER_CREDIT}>
-                    <button
-                      type="button"
-                      onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
-                      className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
-                    >
-                      <YouTubeBrandIcon size={14} />
                       <span>YouTube</span>
+                      <ExternalLink size={11} />
                     </button>
                   </Row>
                   <div className="px-3.5 py-3 sm:px-4 space-y-2">

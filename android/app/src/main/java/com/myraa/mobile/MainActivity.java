@@ -324,18 +324,6 @@ public class MainActivity extends Activity {
     return Math.max(0.65f, Math.min(1.60f, raw));
   }
 
-  private String resolveReplyOutputMode() {
-    String saved = prefs.getString("replyOutputMode", "");
-    if ("voice_only".equals(saved) || "text_only".equals(saved) || "text_and_voice".equals(saved)) {
-      return saved;
-    }
-    boolean spoken = prefs.getBoolean("spokenReplies", false);
-    boolean textEnabled = prefs.getBoolean("textReplyEnabled", true);
-    if (spoken && !textEnabled) return "voice_only";
-    if (spoken) return "text_and_voice";
-    return "text_only";
-  }
-
   private void requestNotificationListenerRebindIfEnabled() {
     if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || !AutoReplyBrain.isNotificationReplyEnabled(prefs)) return;
     if (Build.VERSION.SDK_INT >= 24 && WhatsAppAutoReplyService.isNotificationAccessEnabled(this)) {
@@ -434,11 +422,8 @@ public class MainActivity extends Activity {
       "quality", prefs.getString("quality", "low"),
       "language", prefs.getString("language", "hi-IN"),
       "spokenReplies", prefs.getBoolean("spokenReplies", false),
-      "textReplyEnabled", prefs.getBoolean("textReplyEnabled", true),
-      "replyOutputMode", resolveReplyOutputMode(),
       "voiceSpeed", Math.round(getConfiguredVoiceSpeed() * 100.0) / 100.0,
       "incomingVoiceRecognition", prefs.getBoolean("incomingVoiceRecognition", true),
-      "autoVoiceResponse", prefs.getBoolean("autoVoiceResponse", true),
       "keyConfigured", prefs.contains("keyCipher"),
       "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(prefs.getString("model", "gemini-3.5-flash")),
       "providerErrorCode", prefs.getString("providerErrorCode", ""),
@@ -538,13 +523,7 @@ public class MainActivity extends Activity {
         final boolean dndManual = input.optBoolean("dndManual", prefs.getBoolean("dndManual", false));
         final boolean fallbackAllowed = input.optBoolean("fallbackAllowed", prefs.getBoolean("fallbackAllowed", true));
         final boolean spokenReplies = input.optBoolean("spokenReplies", prefs.getBoolean("spokenReplies", false));
-        final boolean textReplyEnabled = input.optBoolean("textReplyEnabled", prefs.getBoolean("textReplyEnabled", true));
-        final String rawOutputMode = input.optString("replyOutputMode", resolveReplyOutputMode());
-        final String replyOutputMode = ("voice_only".equals(rawOutputMode) || "text_only".equals(rawOutputMode) || "text_and_voice".equals(rawOutputMode))
-          ? rawOutputMode
-          : resolveReplyOutputMode();
         final boolean incomingVoiceRecognition = input.optBoolean("incomingVoiceRecognition", prefs.getBoolean("incomingVoiceRecognition", true));
-        final boolean autoVoiceResponse = input.optBoolean("autoVoiceResponse", prefs.getBoolean("autoVoiceResponse", true));
         final String key = input.optString("key", "").trim();
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking Google key and model access…" : key.isEmpty() ? "Saving settings…" : "Checking the new key before saving…"));
@@ -565,11 +544,8 @@ public class MainActivity extends Activity {
                 if (!key.isEmpty()) KeyVault.writeKey(edit, key);
                 edit.putString("model", model).putString("quality", quality).putString("language", language)
                   .putBoolean("spokenReplies", spokenReplies)
-                  .putBoolean("textReplyEnabled", textReplyEnabled)
-                  .putString("replyOutputMode", replyOutputMode)
                   .putFloat("voiceSpeed", voiceSpeed)
                   .putBoolean("incomingVoiceRecognition", incomingVoiceRecognition)
-                  .putBoolean("autoVoiceResponse", autoVoiceResponse)
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
                   .putString("speakingStyle", speakingStyle)
@@ -1150,9 +1126,7 @@ public class MainActivity extends Activity {
         }
         if (generation.get() != token) return;
         emit(json("type", "reply", "id", id, "text", reply));
-        boolean shouldSpeak = (prefs.getBoolean("spokenReplies", false) || "voice_only".equals(resolveReplyOutputMode()))
-          && !prefs.getBoolean("dndManual", false);
-        if (shouldSpeak) {
+        if (prefs.getBoolean("spokenReplies", false) && !prefs.getBoolean("dndManual", false)) {
           runOnUiThread(() -> { if (generation.get() == token) speakText(reply); });
         }
       } catch (Exception e) {

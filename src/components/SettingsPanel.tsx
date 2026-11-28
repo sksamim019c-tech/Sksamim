@@ -718,7 +718,7 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                       />
                       <div>
                         <div className="text-sm font-semibold tracking-wide text-white">{BRAND_NAME}</div>
-                        <div className="text-[11px] text-slate-400">Developed by {DEVELOPER_CREDIT}</div>
+                        <div className="text-[11px] text-slate-400">Developed by {DEVELOPER_CREDIT} &amp; HACKINGCYBER</div>
                       </div>
                     </div>
                     <Group title={BRAND_NAME}>
@@ -726,10 +726,10 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                       <Row label="AI"><span className="text-[11px] text-slate-300">Google Gemini, with your own key</span></Row>
                       <Row label="PC control"><span className="text-[11px] text-slate-300">Local desktop agent, permission-checked</span></Row>
                     </Group>
-                    <Group title="Official channels & community" hint="Verified links for updates, support and community groups.">
-                      <Row label="Official YouTube Channel" description="HACKING CYBER — tutorials, updates & releases">
+                    <Group title="Owners &amp; Developers — Official channels" hint="Verified fixed links for updates, support and community groups.">
+                      <Row label={DEVELOPER_CREDIT} description="Official Owner &amp; Lead Developer YouTube">
                         <a
-                          href={YOUTUBE_CHANNEL_URL}
+                          href={FOUNDER_YOUTUBE_URL}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-white hover:bg-white/10 whitespace-nowrap"
@@ -739,9 +739,9 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                           <ExternalLink size={12} className="text-slate-400" />
                         </a>
                       </Row>
-                      <Row label="Developer YouTube" description={DEVELOPER_CREDIT}>
+                      <Row label="HACKINGCYBER" description="Official Co-Developer YouTube">
                         <a
-                          href={FOUNDER_YOUTUBE_URL}
+                          href={YOUTUBE_CHANNEL_URL}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-white hover:bg-white/10 whitespace-nowrap"

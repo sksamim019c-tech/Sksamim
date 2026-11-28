@@ -59,7 +59,6 @@ import { parseCharacterCommand } from '../../shared/character/commands';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction, type MobileAction } from './actions';
 import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSettingsPanel';
-import { type AutoReplyPatch, type VipSubTab } from './MobileVipSettings';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -68,6 +67,7 @@ import {
   openExternalUrl,
   saveExtendedSettings,
   savePreviewNativeState,
+  type AutoReplyPatch,
   type BackgroundStatus,
   type DeviceSnapshot,
   type MobileBridge,
@@ -298,7 +298,6 @@ export default function MobileApp() {
   const [showMemoryDashboard, setShowMemoryDashboard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<MobileSettingsSection>('general');
-  const [vipSubTab, setVipSubTab] = useState<VipSubTab>('dashboard');
   const [showModelPopover, setShowModelPopover] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
@@ -464,16 +463,6 @@ export default function MobileApp() {
     setPermissionStatus(loadPermissionStatus(bridge));
     refreshDeviceSnapshot();
   }, [bridge, refreshDeviceSnapshot]);
-
-  const openVipSettings = useCallback(
-    (subTab: VipSubTab = 'dashboard') => {
-      refreshBackgroundStatus();
-      setSettingsSection('vip');
-      setVipSubTab(subTab);
-      setShowSettings(true);
-    },
-    [refreshBackgroundStatus],
-  );
 
   const handleGrantFullPermissions = useCallback(() => {
     updateExt({
@@ -955,7 +944,6 @@ export default function MobileApp() {
       if (event.type === 'reply' && event.id === requestIdRef.current) {
         setTextBusy(false);
         const replyText = String(event.text || '');
-        const wasVoicePrompt = voiceOriginatedRef.current;
         voiceOriginatedRef.current = false;
         lastReplyRef.current = replyText;
         pendingTextRef.current = '';
@@ -968,22 +956,8 @@ export default function MobileApp() {
         avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'happy' });
         if (bridge) {
           setNativeState(loadNativeState());
-          const autoVoice = nativeStateRef.current.autoVoiceResponse !== false;
-          const nativeAlreadySpoke =
-            nativeStateRef.current.spokenReplies || nativeStateRef.current.replyOutputMode === 'voice_only';
-          if (wasVoicePrompt && autoVoice && !nativeAlreadySpoke && !nativeStateRef.current.dndManual) {
-            bridge.speak(replyText);
-          }
-        } else {
-          const autoVoice = nativeStateRef.current.autoVoiceResponse !== false;
-          const shouldSpeakPreview =
-            ((wasVoicePrompt && autoVoice) ||
-              nativeStateRef.current.spokenReplies ||
-              nativeStateRef.current.replyOutputMode === 'voice_only') &&
-            !nativeStateRef.current.dndManual;
-          if (shouldSpeakPreview) {
-            speakWithAssistantVoice(replyText);
-          }
+        } else if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(replyText);
         }
         return;
       }
@@ -1150,12 +1124,6 @@ export default function MobileApp() {
           language: (payload.language as NativeState['language']) || nativeStateRef.current.language,
           spokenReplies:
             typeof payload.spokenReplies === 'boolean' ? payload.spokenReplies : nativeStateRef.current.spokenReplies,
-          textReplyEnabled:
-            typeof payload.textReplyEnabled === 'boolean'
-              ? payload.textReplyEnabled
-              : nativeStateRef.current.textReplyEnabled,
-          replyOutputMode:
-            (payload.replyOutputMode as NativeState['replyOutputMode']) || nativeStateRef.current.replyOutputMode,
           voiceName: typeof payload.voiceName === 'string' ? payload.voiceName : nativeStateRef.current.voiceName,
           speakingStyle:
             (payload.speakingStyle as NativeState['speakingStyle']) || nativeStateRef.current.speakingStyle,
@@ -1167,10 +1135,6 @@ export default function MobileApp() {
             typeof payload.incomingVoiceRecognition === 'boolean'
               ? payload.incomingVoiceRecognition
               : nativeStateRef.current.incomingVoiceRecognition,
-          autoVoiceResponse:
-            typeof payload.autoVoiceResponse === 'boolean'
-              ? payload.autoVoiceResponse
-              : nativeStateRef.current.autoVoiceResponse,
           dndManual: typeof payload.dndManual === 'boolean' ? payload.dndManual : nativeStateRef.current.dndManual,
           fallbackAllowed:
             typeof payload.fallbackAllowed === 'boolean'
@@ -1378,7 +1342,7 @@ export default function MobileApp() {
       return;
     }
     if (nativeStateRef.current.incomingVoiceRecognition === false) {
-      setNoticeText('Incoming voice recognition is OFF. Enable it in VIP Settings → Voice Reply.');
+      setNoticeText('Incoming voice recognition is OFF. Enable it in Settings → Voice.');
       return;
     }
 
@@ -1462,9 +1426,6 @@ export default function MobileApp() {
         setModelCaption(result.message || 'Done.');
         setNoticeText(result.message || '');
         appendMessageLog('model', result.message || 'Done.');
-        if (fromVoice && result?.message && extRef.current.speakTaskUpdates === 'none') {
-          speakWithAssistantVoice(result.message);
-        }
         return;
       }
 
@@ -1483,7 +1444,9 @@ export default function MobileApp() {
         setThemeColor(chosen);
         const msg = `Shifted aesthetic atmosphere to ${chosen}.`;
         setModelCaption(msg);
-        if (fromVoice) speakWithAssistantVoice(msg);
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(msg);
+        }
         return;
       }
 
@@ -1507,7 +1470,9 @@ export default function MobileApp() {
         const msg = `Requested: ${command.action.replace('_', ' ')}.`;
         setModelCaption(msg);
         setNoticeText(msg);
-        if (fromVoice) speakWithAssistantVoice(msg);
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(msg);
+        }
         return;
       }
 
@@ -1805,7 +1770,7 @@ export default function MobileApp() {
             !(next.notificationReplyEnabled !== false && next.notificationAccessGranted) &&
             !(next.directReplyEnabled !== false && next.directReplyAccessGranted)
           ) {
-            setNoticeText('Auto-Reply ON — open VIP Settings → Permissions to enable Notification or Accessibility access.');
+            setNoticeText('Auto-Reply ON — open Settings → Permissions to enable Notification or Accessibility access.');
           }
         }
       } else {
@@ -1972,13 +1937,9 @@ export default function MobileApp() {
               type="button"
               onClick={() => {
                 if (autoReplyNeedsSetup) {
-                  if (nativeState.keyConfigured) {
-                    openVipSettings('permissions');
-                  } else {
-                    refreshBackgroundStatus();
-                    setSettingsSection('ai');
-                    setShowSettings(true);
-                  }
+                  refreshBackgroundStatus();
+                  setSettingsSection(nativeState.keyConfigured ? 'permissions' : 'ai');
+                  setShowSettings(true);
                   return;
                 }
                 if (autoReplyPaused) {
@@ -2200,19 +2161,11 @@ export default function MobileApp() {
                 transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
                 className="flex flex-col items-center justify-center w-full"
               >
-                {activeTextType === 'model' &&
-                  (nativeState.textReplyEnabled === false || nativeState.replyOutputMode === 'voice_only' ? (
-                    <span className="inline-flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-white/85 dark:bg-slate-950/80 px-3.5 py-2 text-xs font-mono text-cyan-700 dark:text-cyan-200 shadow-lg backdrop-blur-md">
-                      <Volume2 size={14} className="shrink-0" />
-                      <span>
-                        {localSpeaking ? 'Speaking AI voice reply…' : 'Voice reply ready (Text display OFF)'}
-                      </span>
-                    </span>
-                  ) : (
-                    <h2 className="rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/80 dark:bg-slate-950/75 px-3.5 py-2 text-sm sm:text-lg font-normal text-slate-900 dark:text-white leading-snug font-display shadow-lg backdrop-blur-md">
-                      {activeSubtitle}
-                    </h2>
-                  ))}
+                {activeTextType === 'model' && (
+                  <h2 className="rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/80 dark:bg-slate-950/75 px-3.5 py-2 text-sm sm:text-lg font-normal text-slate-900 dark:text-white leading-snug font-display shadow-lg backdrop-blur-md">
+                    {activeSubtitle}
+                  </h2>
+                )}
                 {activeTextType === 'user' && (
                   <p className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-800 dark:text-cyan-200 font-mono text-xs sm:text-sm font-medium backdrop-blur">
                     &ldquo;{activeSubtitle}&rdquo;
@@ -2631,11 +2584,13 @@ export default function MobileApp() {
                     type="button"
                     onClick={() => {
                       setShowDeviceDeck(false);
-                      openVipSettings('autochat');
+                      refreshBackgroundStatus();
+                      setSettingsSection('agent');
+                      setShowSettings(true);
                     }}
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-left font-medium text-amber-800 dark:text-amber-200 cursor-pointer"
+                    className="rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 text-left font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
                   >
-                    VIP Auto-Chat
+                    WhatsApp Auto-Reply
                   </button>
                 </div>
               </div>
@@ -2753,56 +2708,43 @@ export default function MobileApp() {
                 </div>
               </div>
 
-              {/* Official YouTube, WhatsApp Channel & Developer Hub */}
+              {/* Owners & Developers — Official YouTube & WhatsApp Channels */}
               <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] p-3 space-y-2.5">
                 <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <span>Developed by {DEVELOPER_CREDIT}</span>
+                  <span>Owners &amp; Developers</span>
                   <span className="text-cyan-600 dark:text-cyan-400">{BRAND_NAME}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/5 dark:bg-red-500/10 px-3 py-2.5 text-left cursor-pointer hover:border-red-500/50"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <YouTubeBrandIcon size={16} className="shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block font-semibold truncate">{DEVELOPER_CREDIT}</span>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">Official Owner</span>
+                      </span>
+                    </span>
+                    <ExternalLink size={12} className="shrink-0 text-red-600 dark:text-red-400" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => openExternalUrl(YOUTUBE_CHANNEL_URL)}
                     className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/5 dark:bg-red-500/10 px-3 py-2.5 text-left cursor-pointer hover:border-red-500/50"
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <YouTubeBrandIcon size={18} className="shrink-0" />
-                      <span className="font-semibold truncate">Official YouTube Channel</span>
+                      <YouTubeBrandIcon size={16} className="shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block font-semibold truncate">HACKINGCYBER</span>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">Official Co-Developer</span>
+                      </span>
                     </span>
                     <ExternalLink size={12} className="shrink-0 text-red-600 dark:text-red-400" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const url = ext.whatsappChannelUrl?.trim() || '';
-                      if (url && isValidWhatsAppChannelUrl(url)) {
-                        openExternalUrl(url);
-                      } else {
-                        setShowDeviceDeck(false);
-                        setSettingsSection('about');
-                        setShowSettings(true);
-                        setNoticeText('Set your official WhatsApp Channel URL in Settings → About.');
-                      }
-                    }}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/10 px-3 py-2.5 text-left cursor-pointer hover:border-emerald-500/50"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <WhatsAppBrandIcon size={18} className="shrink-0" />
-                      <span className="font-semibold truncate">
-                        {ext.whatsappChannelUrl ? 'Official WhatsApp Channel' : 'Set WhatsApp Channel'}
-                      </span>
-                    </span>
-                    <ExternalLink size={12} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  </button>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-                  <button
-                    type="button"
-                    onClick={() => openExternalUrl(FOUNDER_YOUTUBE_URL)}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1.5 text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    <YouTubeBrandIcon size={12} /> Creator
-                  </button>
                   <button
                     type="button"
                     onClick={() => openExternalUrl(WHATSAPP_GROUP_1_URL)}
@@ -2816,6 +2758,23 @@ export default function MobileApp() {
                     className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-emerald-700 dark:text-emerald-300 cursor-pointer"
                   >
                     <WhatsAppBrandIcon size={12} /> Group 02
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = ext.whatsappChannelUrl?.trim() || '';
+                      if (url && isValidWhatsAppChannelUrl(url)) {
+                        openExternalUrl(url);
+                      } else {
+                        setShowDeviceDeck(false);
+                        setSettingsSection('owners');
+                        setShowSettings(true);
+                        setNoticeText('Opened Owners & Developers in Settings.');
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1.5 text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <WhatsAppBrandIcon size={12} /> {ext.whatsappChannelUrl ? 'Channel' : 'Owners'}
                   </button>
                 </div>
               </div>
@@ -2954,7 +2913,7 @@ export default function MobileApp() {
           </div>
         )}
 
-        {/* Settings Panel (VIP-consolidated drawer) */}
+        {/* Settings Panel */}
         <MobileSettingsPanel
           isOpen={showSettings}
           onClose={() => setShowSettings(false)}
@@ -2973,7 +2932,6 @@ export default function MobileApp() {
           modelTestResult={modelTestResult}
           availabilityMessage={availabilityMessage}
           initialSection={settingsSection}
-          initialVipSubTab={vipSubTab}
           onOpenStudio={() => {
             setShowSettings(false);
             setShowStudio(true);

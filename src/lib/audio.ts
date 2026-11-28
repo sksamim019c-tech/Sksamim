@@ -183,12 +183,13 @@ export class MyraaAudioSession {
   private voiceFrames = 0;
   private lastVoiceAt = 0;
   private outputSpeechStartedAt = 0;
+  private interruptedIgnoreUntil = 0;
   private readonly voiceThreshold = 0.02;
   private readonly voiceStartFrames = 2;
-  private readonly voiceStopDelayMs = 500;
-  private readonly bargeInGuardMs = 700;
-  private readonly bargeInStartFrames = 4;
-  private readonly bargeInVoiceThreshold = 0.045;
+  private readonly voiceStopDelayMs = 450;
+  private readonly bargeInGuardMs = 350;
+  private readonly bargeInStartFrames = 2;
+  private readonly bargeInVoiceThreshold = 0.035;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
@@ -318,13 +319,13 @@ export class MyraaAudioSession {
             await this.outputAudioCtx.resume().catch(() => {});
           }
           
-          // Setup custom output Analyser & Volume Gains with soft dynamics compression so replies are loud and clear
+          // Balanced output headroom & gentle leveling so natural Live voices stay warm and unclipped
           this.outputGainNode = this.outputAudioCtx.createGain();
-          this.outputGainNode.gain.value = 1.4;
+          this.outputGainNode.gain.value = 1.1;
           const compressor = this.outputAudioCtx.createDynamicsCompressor();
-          compressor.threshold.value = -14;
-          compressor.knee.value = 18;
-          compressor.ratio.value = 4;
+          compressor.threshold.value = -10;
+          compressor.knee.value = 12;
+          compressor.ratio.value = 2.5;
           compressor.attack.value = 0.005;
           compressor.release.value = 0.15;
           this.outputAnalyser = this.outputAudioCtx.createAnalyser();
@@ -456,9 +457,11 @@ export class MyraaAudioSession {
             return;
           }
 
-          // Handle audio payload (24kHzPCM model response)
+          // Handle audio payload (24kHz PCM model response)
           if (data.type === "audio" && data.audio) {
-            this.playAudioPCMChunk(data.audio);
+            if (performance.now() >= this.interruptedIgnoreUntil) {
+              this.playAudioPCMChunk(data.audio);
+            }
           }
 
           // Handle interruption signal (e.g. user talked over Myraa)
@@ -468,12 +471,13 @@ export class MyraaAudioSession {
 
           // Turn complete
           if (data.type === "turnComplete") {
+            this.interruptedIgnoreUntil = 0;
             // Once Myraa completes speaking, change visual state back to listening
             setTimeout(() => {
               if (this.activeSources.length === 0 && this.currentState === "speaking") {
                 this.setState("listening");
               }
-            }, 100);
+            }, 80);
           }
 
           // Handle live captions transcription
@@ -540,6 +544,7 @@ export class MyraaAudioSession {
   // Interruption triggers: stops all active audio players immediately
   private handleInterruption() {
     console.log("[Audio] Interruption signal received; flushing play logs.");
+    this.interruptedIgnoreUntil = performance.now() + 320;
     
     // Stop all playing nodes
     this.activeSources.forEach((source) => {
@@ -656,10 +661,11 @@ export class MyraaAudioSession {
 
       const currentTime = this.outputAudioCtx.currentTime;
       
-      // Gapless scheduler sync
-      if (this.nextStartTime < currentTime) {
-        // Start fresh: 30ms ahead to bridge schedule timing
-        this.nextStartTime = currentTime + 0.03;
+      // Gapless scheduler sync without inserting 30ms stutter on micro-jitter
+      if (this.nextStartTime === 0 || currentTime - this.nextStartTime > 0.06) {
+        this.nextStartTime = currentTime + 0.02;
+      } else if (this.nextStartTime < currentTime) {
+        this.nextStartTime = currentTime + 0.008;
       }
 
       source.start(this.nextStartTime);
@@ -747,6 +753,7 @@ export class MyraaAudioSession {
     this.voiceFrames = 0;
     this.lastVoiceAt = 0;
     this.outputSpeechStartedAt = 0;
+    this.interruptedIgnoreUntil = 0;
     this.pendingTextMessages = [];
     this.inputAnalyser = null;
     this.outputAnalyser = null;

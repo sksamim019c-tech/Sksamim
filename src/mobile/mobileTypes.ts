@@ -92,7 +92,20 @@ export interface PermissionStatus {
   allSystemGranted: boolean;
 }
 
-export type ReplyOutputMode = 'text_and_voice' | 'voice_only' | 'text_only';
+export interface AutoReplyPatch {
+  enabled?: boolean;
+  autoSend?: boolean;
+  includeGroups?: boolean;
+  notificationReplyEnabled?: boolean;
+  directReplyEnabled?: boolean;
+  backgroundServiceEnabled?: boolean;
+  autoDetectEnabled?: boolean;
+  duplicateProtectionEnabled?: boolean;
+  pausedUntil?: number;
+  pauseMinutes?: number;
+  ruleMode?: 'all' | 'only_selected' | 'except_selected';
+  selectedConversations?: string[];
+}
 
 export interface NativeState {
   model: string;
@@ -100,11 +113,8 @@ export interface NativeState {
   quality: 'low' | 'balanced' | 'high';
   language: 'hi-IN' | 'bn-IN' | 'en-IN' | 'en-US' | 'auto';
   spokenReplies: boolean;
-  textReplyEnabled?: boolean;
-  replyOutputMode?: ReplyOutputMode;
   voiceSpeed?: number;
   incomingVoiceRecognition?: boolean;
-  autoVoiceResponse?: boolean;
   keyConfigured: boolean;
   keyVerified: boolean;
   providerErrorCode?: string;
@@ -404,11 +414,8 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   quality: 'low',
   language: 'hi-IN',
   spokenReplies: false,
-  textReplyEnabled: true,
-  replyOutputMode: 'text_only',
   voiceSpeed: 1.0,
   incomingVoiceRecognition: true,
-  autoVoiceResponse: true,
   keyConfigured: false,
   keyVerified: false,
   voiceName: 'Aoede',

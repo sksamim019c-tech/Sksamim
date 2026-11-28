@@ -16,6 +16,7 @@ export class MobileLiveTransport implements AudioSocket {
   private id = crypto.randomUUID();
   private timeout: ReturnType<typeof setTimeout>;
   private receiveChain = Promise.resolve();
+  private suppressTrailingTurnAudio = false;
   constructor(private bridge: MobileLiveBridge) {
     window.addEventListener('myraa:mobile-live', this.nativeEvent);
     this.timeout = setTimeout(() => this.fail('Live voice timed out while connecting. Check your connection and Live model access.'), 35000);
@@ -60,13 +61,29 @@ export class MobileLiveTransport implements AudioSocket {
           this.packet({ type: 'toolCall', callId, name: call.name, args: call.args || {} });
         }
         const content = data.serverContent;
-        if (content?.interrupted) this.packet({ type: 'interrupted' });
-        if (content?.inputTranscription?.text) this.packet({ type: 'transcription', role: 'user', text: content.inputTranscription.text });
-        if (content?.outputTranscription?.text) this.packet({ type: 'transcription', role: 'model', text: content.outputTranscription.text });
-        for (const part of content?.modelTurn?.parts || []) {
-          if (part.inlineData?.mimeType?.startsWith('audio/pcm') && part.inlineData.data) this.packet({ type: 'audio', audio: part.inlineData.data });
+        if (content?.interrupted) {
+          this.suppressTrailingTurnAudio = true;
+          this.packet({ type: 'interrupted' });
         }
-        if (content?.turnComplete) this.packet({ type: 'turnComplete' });
+        if (content?.inputTranscription?.text) {
+          this.suppressTrailingTurnAudio = false;
+          this.packet({ type: 'transcription', role: 'user', text: content.inputTranscription.text });
+        }
+        if (content?.outputTranscription?.text) {
+          this.suppressTrailingTurnAudio = false;
+          this.packet({ type: 'transcription', role: 'model', text: content.outputTranscription.text });
+        }
+        for (const part of content?.modelTurn?.parts || []) {
+          if (part.inlineData?.mimeType?.startsWith('audio/pcm') && part.inlineData.data) {
+            if (!this.suppressTrailingTurnAudio) {
+              this.packet({ type: 'audio', audio: part.inlineData.data });
+            }
+          }
+        }
+        if (content?.turnComplete) {
+          this.suppressTrailingTurnAudio = false;
+          this.packet({ type: 'turnComplete' });
+        }
         if (data.goAway) this.fail('This Live session is ending. Tap Talk to start a fresh call.');
       }).catch(() => this.fail('The Live audio connection returned an unreadable message. Reconnect to continue.'));
     };
@@ -90,7 +107,7 @@ export class MobileLiveTransport implements AudioSocket {
   }
   close() {
     if (this.readyState === 3) return;
-    this.readyState = 3; this.ready = false; clearTimeout(this.timeout);
+    this.readyState = 3; this.ready = false; this.suppressTrailingTurnAudio = false; clearTimeout(this.timeout);
     window.removeEventListener('myraa:mobile-live', this.nativeEvent);
     if (this.socket) { this.socket.onopen = null; this.socket.onmessage = null; this.socket.onclose = null; this.socket.onerror = null; this.socket.close(); this.socket = null; }
     this.bridge.endLive();
