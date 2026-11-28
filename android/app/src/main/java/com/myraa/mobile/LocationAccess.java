@@ -158,11 +158,12 @@ public final class LocationAccess {
     StringBuilder filter = new StringBuilder();
     if ("mall".equals(cat)) {
       filter.append(String.format(Locale.US, "nwr[\"shop\"~\"mall|department_store\"](around:%d,%.6f,%.6f);", r, lat, lng));
+      filter.append(String.format(Locale.US, "nwr[\"building\"=\"mall\"](around:%d,%.6f,%.6f);", r, lat, lng));
       filter.append(String.format(Locale.US, "nwr[\"amenity\"=\"marketplace\"](around:%d,%.6f,%.6f);", r, lat, lng));
     } else if ("shop".equals(cat)) {
       filter.append(String.format(Locale.US, "nwr[\"shop\"](around:%d,%.6f,%.6f);", r, lat, lng));
     } else if ("restaurant".equals(cat)) {
-      filter.append(String.format(Locale.US, "nwr[\"amenity\"~\"restaurant|cafe|fast_food\"](around:%d,%.6f,%.6f);", r, lat, lng));
+      filter.append(String.format(Locale.US, "nwr[\"amenity\"~\"restaurant|cafe|fast_food|bakery\"](around:%d,%.6f,%.6f);", r, lat, lng));
     } else if ("hospital".equals(cat)) {
       filter.append(String.format(Locale.US, "nwr[\"amenity\"~\"hospital|clinic|doctors\"](around:%d,%.6f,%.6f);", r, lat, lng));
     } else if ("pharmacy".equals(cat)) {
@@ -171,16 +172,30 @@ public final class LocationAccess {
       filter.append(String.format(Locale.US, "nwr[\"amenity\"~\"atm|bank\"](around:%d,%.6f,%.6f);", r, lat, lng));
     } else {
       filter.append(String.format(Locale.US, "nwr[\"shop\"~\"mall|supermarket|department_store|convenience|electronics|clothes\"](around:%d,%.6f,%.6f);", r, lat, lng));
+      filter.append(String.format(Locale.US, "nwr[\"building\"=\"mall\"](around:%d,%.6f,%.6f);", r, lat, lng));
       filter.append(String.format(Locale.US, "nwr[\"amenity\"~\"restaurant|cafe|hospital|clinic|pharmacy|atm|bank|marketplace\"](around:%d,%.6f,%.6f);", r, lat, lng));
     }
 
     String overpassQuery = "[out:json][timeout:14];(" + filter + ");out center 45;";
     String body = "data=" + URLEncoder.encode(overpassQuery, "UTF-8");
-    String raw;
-    try {
-      raw = httpRequest("https://overpass-api.de/api/interpreter", "POST", "application/x-www-form-urlencoded", body, 14000);
-    } catch (Exception primaryFail) {
-      raw = httpRequest("https://overpass.kumi.systems/api/interpreter", "POST", "application/x-www-form-urlencoded", body, 14000);
+    String raw = null;
+    Exception lastErr = null;
+    String[] mirrors = new String[] {
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+      "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+    };
+    for (int m = 0; m < mirrors.length; m++) {
+      try {
+        raw = httpRequest(mirrors[m], "POST", "application/x-www-form-urlencoded", body, 12000);
+        if (raw != null && raw.contains("\"elements\"")) break;
+      } catch (Exception err) {
+        lastErr = err;
+        raw = null;
+      }
+    }
+    if (raw == null) {
+      throw lastErr != null ? lastErr : new IOException("Nearby map lookup failed across all mirrors.");
     }
 
     JSONObject parsed = new JSONObject(raw);

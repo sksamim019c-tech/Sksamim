@@ -425,12 +425,32 @@ public final class GeminiAccess {
     }
     String safeMime = ("image/png".equals(mimeType) || "image/webp".equals(mimeType)) ? mimeType : "image/jpeg";
     List<String> modelsToTry = (candidateModels == null || candidateModels.isEmpty())
-      ? Arrays.asList("gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+      ? Arrays.asList("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite")
       : candidateModels;
 
     JSONArray parts = new JSONArray()
       .put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", safeMime).put("data", imageBase64)))
       .put(new JSONObject().put("text", userPrompt == null || userPrompt.trim().isEmpty() ? "Analyze this camera view carefully." : userPrompt.trim()));
+    return analyzeMultiImages(key, modelsToTry, parts, systemInstruction, maxOutputTokens, observer);
+  }
+
+  /** Analyze 1-4 camera/room images with Gemini multimodal generateContent returning structured JSON. */
+  public String analyzeMultiImages(
+      String key,
+      List<String> candidateModels,
+      JSONArray parts,
+      String systemInstruction,
+      int maxOutputTokens,
+      ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
+    }
+    if (parts == null || parts.length() == 0) {
+      throw new Failure("IMAGE_MISSING", 400, "No camera frame captured.");
+    }
+    List<String> modelsToTry = (candidateModels == null || candidateModels.isEmpty())
+      ? Arrays.asList("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash")
+      : candidateModels;
     JSONArray contents = new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts));
 
     Failure lastFailure = null;
@@ -441,7 +461,7 @@ public final class GeminiAccess {
       for (int pass = 0; pass < 2; pass++) {
         JSONObject genConfig = new JSONObject()
           .put("maxOutputTokens", Math.max(256, maxOutputTokens))
-          .put("temperature", 0.35)
+          .put("temperature", 0.3)
           .put("responseMimeType", "application/json");
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
 
@@ -524,8 +544,8 @@ public final class GeminiAccess {
 
   public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed, boolean preferFast) {
     List<String> defaults = preferFast
-      ? Arrays.asList("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
-      : Arrays.asList("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash");
+      ? Arrays.asList("gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+      : Arrays.asList("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite");
     List<String> list = new ArrayList<>();
     if ("auto".equals(configuredModel) || configuredModel == null || configuredModel.trim().isEmpty()) {
       list.addAll(defaults);

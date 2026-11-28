@@ -24,6 +24,48 @@ function floatTo16BitPCM(input: Float32Array): ArrayBuffer {
 }
 
 /**
+ * Resamples browser/WebView microphone buffers down to 16kHz linear PCM when
+ * hardware/WebView ignores { sampleRate: 16000 } and opens at 44.1kHz or 48kHz.
+ */
+export function downsampleFloatTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
+  const targetRate = 16000;
+  if (!Number.isFinite(sourceRate) || sourceRate <= 0 || Math.abs(sourceRate - targetRate) < 100) {
+    return samples;
+  }
+  if (sourceRate < targetRate) {
+    const outLength = Math.max(1, Math.round((samples.length * targetRate) / sourceRate));
+    const result = new Float32Array(outLength);
+    const ratio = (samples.length - 1) / Math.max(1, outLength - 1);
+    for (let i = 0; i < outLength; i++) {
+      const pos = i * ratio;
+      const i0 = Math.floor(pos);
+      const i1 = Math.min(samples.length - 1, i0 + 1);
+      const frac = pos - i0;
+      result[i] = samples[i0] * (1 - frac) + samples[i1] * frac;
+    }
+    return result;
+  }
+  const ratio = sourceRate / targetRate;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const result = new Float32Array(outLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < outLength) {
+    const nextOffsetBuffer = Math.min(samples.length, Math.round((offsetResult + 1) * ratio));
+    let accum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+      accum += samples[i];
+      count++;
+    }
+    result[offsetResult] = count > 0 ? accum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+}
+
+/**
  * Streaming pitch shifter that raises pitch by `ratio` without changing speed
  * (lip-sync and timing are kept). A single read head plays the delay line a
  * little faster than real time; when it catches up with the newest audio it
@@ -416,7 +458,9 @@ export class MyraaAudioSession {
             if (this.currentState === "disconnected" || this.currentState === "connecting") return;
             if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
-            const channelData = e.inputBuffer.getChannelData(0);
+            const rawChannelData = e.inputBuffer.getChannelData(0);
+            const sourceRate = this.inputAudioCtx?.sampleRate || 16000;
+            const channelData = downsampleFloatTo16kHz(rawChannelData, sourceRate);
             const wasSpeaking = this.userSpeaking;
             const shouldForwardMicrophone = this.updateVoiceActivity(channelData);
 

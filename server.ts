@@ -1322,7 +1322,7 @@ async function startServer() {
         httpOptions: { headers: { "User-Agent": "aistudio-build" } },
       });
 
-      const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+      const candidateModels = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"];
       let lastErr: unknown = null;
       for (const modelName of candidateModels) {
         try {
@@ -1339,9 +1339,9 @@ async function startServer() {
             ],
             config: {
               systemInstruction:
-                "You are MYRAA VISION, an accurate, concise visual assistant. Only describe what is genuinely visible in the frame. Output clean JSON only.",
+                "You are MYRAA VISION, an accurate, concise visual assistant. Only describe what is genuinely visible in the frame. Match the user's question language (English, Hindi, Hinglish, or Bengali). Output clean JSON only.",
               temperature: 0.3,
-              maxOutputTokens: 900,
+              maxOutputTokens: 1000,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,
@@ -1373,9 +1373,10 @@ async function startServer() {
 
           const rawText = (response.text || "").trim();
           if (!rawText) continue;
+          const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
           let analysis: unknown = null;
           try {
-            analysis = JSON.parse(rawText);
+            analysis = JSON.parse(cleaned);
           } catch {
             analysis = { summary: rawText.slice(0, 140), answer: rawText, detectedItems: [] };
           }
@@ -1396,6 +1397,230 @@ async function startServer() {
       const code = status >= 400 && status < 600 ? status : 500;
       const friendly = describeGoogleAuthError(err?.message || String(err)) || err?.message || "Vision analysis failed.";
       res.status(code).json({ error: friendly });
+    }
+  });
+
+  // POST /api/room/scan -> Analyze 1-4 room camera images to produce a structured 2D/3D architectural floorplan & object map.
+  app.post("/api/room/scan", async (req, res) => {
+    try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Add your Gemini API key in Settings before using MYRAA ROOM SCANNER." });
+      }
+      const rawImages = Array.isArray(req.body?.images) ? req.body.images.slice(0, 4) : [];
+      if (rawImages.length === 0) {
+        return res.status(400).json({ error: "Capture at least 1 room view or upload a room photo to scan." });
+      }
+
+      const imageParts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [];
+      for (let i = 0; i < rawImages.length; i++) {
+        const entry = rawImages[i];
+        const data = typeof entry?.imageBase64 === "string" ? entry.imageBase64.trim() : "";
+        if (!data || data.length > 6_000_000) continue;
+        const mime = entry?.mimeType === "image/png" || entry?.mimeType === "image/webp" ? entry.mimeType : "image/jpeg";
+        const angleLabel = typeof entry?.label === "string" && entry.label.trim() ? entry.label.trim() : `Angle ${i + 1}`;
+        imageParts.push({ text: `Room camera view (${angleLabel}):` });
+        imageParts.push({ inlineData: { mimeType: mime, data } });
+      }
+      if (imageParts.length === 0) {
+        return res.status(400).json({ error: "No valid room image frames provided." });
+      }
+
+      const userNotes = typeof req.body?.notes === "string" ? req.body.notes.trim().slice(0, 600) : "";
+      imageParts.push({
+        text: [
+          "Analyze these room views carefully as an architectural & spatial AI scanner.",
+          "Estimate room dimensions in meters honestly based on visual cues (doors ~0.9m wide, ceiling ~2.7m-3.0m, bed/desk standard scales). Always mark measurementStatus as 'estimated' since camera images do not have physical LiDAR calibration.",
+          "Place visible walls, openings (doors/windows/arches), and furniture pieces onto normalized 0..1 floorplan coordinates (xRatio: 0=west wall..1=east wall, zRatio: 0=north wall..1=south wall).",
+          userNotes ? `User note: ${userNotes}` : "",
+          "Output clean JSON only.",
+        ].filter(Boolean).join("\n"),
+      });
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      const candidateModels = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash"];
+      let lastErr: unknown = null;
+      for (const modelName of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ role: "user", parts: imageParts }],
+            config: {
+              systemInstruction:
+                "You are MYRAA ROOM SCANNER, a spatial architectural assistant. Only report structural elements, openings, and furniture genuinely visible in the provided photos. Be honest that visual image dimensions are estimated.",
+              temperature: 0.25,
+              maxOutputTokens: 1600,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  roomType: { type: Type.STRING },
+                  summary: { type: Type.STRING },
+                  lighting: { type: Type.STRING },
+                  architectureNotes: { type: Type.STRING },
+                  dimensions: {
+                    type: Type.OBJECT,
+                    properties: {
+                      widthMeters: { type: Type.NUMBER },
+                      lengthMeters: { type: Type.NUMBER },
+                      heightMeters: { type: Type.NUMBER },
+                      areaSqMeters: { type: Type.NUMBER },
+                      measurementStatus: { type: Type.STRING },
+                      confidence: { type: Type.STRING },
+                      calibrationNote: { type: Type.STRING },
+                    },
+                    required: ["widthMeters", "lengthMeters", "heightMeters", "areaSqMeters", "measurementStatus"],
+                  },
+                  walls: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        side: { type: Type.STRING },
+                        lengthMeters: { type: Type.NUMBER },
+                        heightMeters: { type: Type.NUMBER },
+                        colorHint: { type: Type.STRING },
+                      },
+                      required: ["side", "lengthMeters", "heightMeters"],
+                    },
+                  },
+                  openings: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        type: { type: Type.STRING },
+                        wall: { type: Type.STRING },
+                        offsetRatio: { type: Type.NUMBER },
+                        widthMeters: { type: Type.NUMBER },
+                        heightMeters: { type: Type.NUMBER },
+                        label: { type: Type.STRING },
+                      },
+                      required: ["type", "wall", "offsetRatio", "widthMeters"],
+                    },
+                  },
+                  furniture: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        name: { type: Type.STRING },
+                        category: { type: Type.STRING },
+                        xRatio: { type: Type.NUMBER },
+                        zRatio: { type: Type.NUMBER },
+                        widthMeters: { type: Type.NUMBER },
+                        depthMeters: { type: Type.NUMBER },
+                        heightMeters: { type: Type.NUMBER },
+                        rotationDeg: { type: Type.NUMBER },
+                        colorHex: { type: Type.STRING },
+                      },
+                      required: ["name", "category", "xRatio", "zRatio", "widthMeters", "depthMeters", "heightMeters"],
+                    },
+                  },
+                  observations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ["roomType", "summary", "dimensions", "walls", "openings", "furniture"],
+              },
+            },
+          });
+
+          const rawText = (response.text || "").trim();
+          if (!rawText) continue;
+          const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+          const scan = JSON.parse(cleaned);
+          return res.json({ ok: true, model: modelName, rawText, scan });
+        } catch (err: any) {
+          lastErr = err;
+          const status = Number(err?.status || err?.code || 0);
+          if (status === 401 || status === 403 || status === 429) throw err;
+        }
+      }
+
+      return res.status(502).json({ error: (lastErr as any)?.message || "Room scan could not complete." });
+    } catch (err: any) {
+      const status = Number(err?.status || 0);
+      const code = status >= 400 && status < 600 ? status : 500;
+      const friendly = describeGoogleAuthError(err?.message || String(err)) || err?.message || "Room scan failed.";
+      return res.status(code).json({ error: friendly });
+    }
+  });
+
+  // POST /api/room/ask -> Answer spatial or design questions grounded in the current room scan JSON.
+  app.post("/api/room/ask", async (req, res) => {
+    try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Add your Gemini API key in Settings first." });
+      }
+      const question = typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 800) : "";
+      const scan = req.body?.scan;
+      if (!question || !scan || typeof scan !== "object") {
+        return res.status(400).json({ error: "Provide a scanned room blueprint and a question." });
+      }
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+      for (const modelName of ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-3.1-flash-lite"]) {
+        try {
+          const resp = await ai.models.generateContent({
+            model: modelName,
+            contents: [{
+              role: "user",
+              parts: [{
+                text: `Scanned room spatial JSON (camera-estimated):\n${JSON.stringify(scan).slice(0, 6000)}\n\nUser Question: ${question}\n\nAnswer concisely in the user's language (English, Hindi, Hinglish, or Bengali). Mention when dimensions are camera-estimated.`,
+              }],
+            }],
+            config: { temperature: 0.3, maxOutputTokens: 380 },
+          });
+          if (resp.text?.trim()) {
+            return res.json({ ok: true, answer: resp.text.trim(), model: modelName });
+          }
+        } catch {
+          /* try next candidate */
+        }
+      }
+      return res.status(502).json({ error: "Could not answer room question right now." });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Room Q&A failed." });
+    }
+  });
+
+  // POST /api/tts -> High-quality natural Gemini TTS (WAV audio) so Web/Preview has natural AI voice playback.
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Add your Gemini API key for natural Gemini TTS." });
+      }
+      const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 1200) : "";
+      if (!text) return res.status(400).json({ error: "Text is required for speech." });
+      const allowedVoices = new Set(["Kore", "Aoede", "Puck", "Charon", "Fenrir", "Zephyr", "Leda", "Sulafat"]);
+      const requestedVoice = typeof req.body?.voiceName === "string" ? req.body.voiceName.trim() : "Aoede";
+      const voiceName = allowedVoices.has(requestedVoice) ? requestedVoice : "Aoede";
+
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+      const response = await ai.models.generateContent({
+        model: "gemini-3.8-flash-lite-tts",
+        contents: [{ role: "user", parts: [{ text }] }],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+          },
+        },
+      });
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        return res.status(502).json({ error: "Natural TTS did not return audio." });
+      }
+      return res.json({ ok: true, audioBase64: base64Audio, mimeType: "audio/wav", voiceName });
+    } catch (err: any) {
+      return res.status(502).json({ error: err?.message || "TTS generation failed." });
     }
   });
 
@@ -1544,33 +1769,113 @@ async function startServer() {
     }
 
     const overpassFilters: Record<string, string> = {
-      mall: `nwr["shop"~"^(mall|department_store)$"](around:${safeRadius},${lat},${lng});`,
-      shop: `nwr["shop"~"^(supermarket|convenience|mall|department_store|clothes|electronics|mobile_phone|bakery|greengrocer|general)$"](around:${safeRadius},${lat},${lng});`,
-      restaurant: `nwr["amenity"~"^(restaurant|cafe|fast_food)$"](around:${safeRadius},${lat},${lng});`,
+      mall: [
+        `nwr["shop"~"^(mall|department_store)$"](around:${safeRadius},${lat},${lng});`,
+        `nwr["building"="mall"](around:${safeRadius},${lat},${lng});`,
+        `nwr["amenity"="marketplace"](around:${safeRadius},${lat},${lng});`,
+      ].join("\n"),
+      shop: `nwr["shop"](around:${safeRadius},${lat},${lng});`,
+      restaurant: `nwr["amenity"~"^(restaurant|cafe|fast_food|bakery)$"](around:${safeRadius},${lat},${lng});`,
       hospital: `nwr["amenity"~"^(hospital|clinic|doctors)$"](around:${safeRadius},${lat},${lng});`,
       pharmacy: `nwr["amenity"="pharmacy"](around:${safeRadius},${lat},${lng});`,
       atm: `nwr["amenity"~"^(atm|bank)$"](around:${safeRadius},${lat},${lng});`,
       all: [
-        `nwr["shop"~"^(mall|supermarket|convenience|department_store|clothes|electronics)$"](around:${safeRadius},${lat},${lng});`,
-        `nwr["amenity"~"^(restaurant|cafe|hospital|clinic|pharmacy|atm|bank)$"](around:${safeRadius},${lat},${lng});`,
+        `nwr["shop"~"^(mall|supermarket|convenience|department_store|clothes|electronics|general|variety_store)$"](around:${safeRadius},${lat},${lng});`,
+        `nwr["building"="mall"](around:${safeRadius},${lat},${lng});`,
+        `nwr["amenity"~"^(restaurant|cafe|fast_food|hospital|clinic|pharmacy|atm|bank|marketplace)$"](around:${safeRadius},${lat},${lng});`,
       ].join("\n"),
     };
 
     const filterBlock = overpassFilters[category] || overpassFilters.all;
-    const ql = `[out:json][timeout:14];(${filterBlock});out center 35;`;
-    const ovRes = await fetch("https://overpass-api.de/api/interpreter", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-        "User-Agent": "DARK-MASK-AI/1.0",
-      },
-      body: `data=${encodeURIComponent(ql)}`,
-      signal: AbortSignal.timeout(13000),
-    });
-    if (!ovRes.ok) {
-      throw new Error(`Nearby map lookup unavailable (${ovRes.status}).`);
+    const ql = `[out:json][timeout:14];(${filterBlock});out center 45;`;
+    const overpassMirrors = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+      "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    ];
+    let ovJson: any = null;
+    let lastOvErr: unknown = null;
+    for (const mirror of overpassMirrors) {
+      try {
+        const ovRes = await fetch(mirror, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "User-Agent": "DARK-MASK-AI/1.0",
+          },
+          body: `data=${encodeURIComponent(ql)}`,
+          signal: AbortSignal.timeout(11000),
+        });
+        if (!ovRes.ok) {
+          lastOvErr = new Error(`Nearby mirror ${mirror} HTTP ${ovRes.status}`);
+          continue;
+        }
+        ovJson = await ovRes.json();
+        if (ovJson && Array.isArray(ovJson.elements)) break;
+      } catch (err) {
+        lastOvErr = err;
+      }
     }
-    const ovJson = (await ovRes.json()) as any;
+
+    if (!ovJson) {
+      // Fallback cleanly to live Nominatim bounded search when Overpass mirrors are busy
+      try {
+        const searchTerm =
+          queryText.trim() ||
+          (category === "mall"
+            ? "shopping mall"
+            : category === "hospital"
+              ? "hospital"
+              : category === "restaurant"
+                ? "restaurant"
+                : category === "pharmacy"
+                  ? "pharmacy"
+                  : category === "atm"
+                    ? "atm bank"
+                    : "shop");
+        const delta = Math.max(0.03, Math.min(0.18, safeRadius / 111000));
+        const viewbox = `${lng - delta},${lat + delta},${lng + delta},${lat - delta}`;
+        const nomSearchUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(searchTerm)}&bounded=1&viewbox=${encodeURIComponent(viewbox)}&limit=15`;
+        const nomSearchRes = await fetch(nomSearchUrl, {
+          headers: { "User-Agent": "DARK-MASK-AI/1.0 (https://localhost)" },
+          signal: AbortSignal.timeout(9000),
+        });
+        if (nomSearchRes.ok) {
+          const nomRows = (await nomSearchRes.json()) as any[];
+          const nomPlaces = (Array.isArray(nomRows) ? nomRows : [])
+            .map((row: any, idx: number) => {
+              const pLat = Number(row.lat);
+              const pLng = Number(row.lon);
+              if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) return null;
+              const dMeters = haversineMetersServer(lat, lng, pLat, pLng);
+              const display = String(row.display_name || "");
+              const shortName = String(row.name || display.split(",")[0] || "Place").trim();
+              return {
+                id: `nom-${row.place_id || idx}`,
+                name: shortName,
+                category: category === "all" ? "place" : category,
+                categoryLabel: String(row.type || category).replace(/_/g, " "),
+                address: display,
+                lat: pLat,
+                lng: pLng,
+                distanceMeters: dMeters,
+                distanceText: formatDistanceServer(dMeters),
+                openNow: null,
+                rating: null,
+                mapsUrl: `https://www.google.com/maps/search/?api=1&query=${pLat},${pLng}`,
+                directionsUrl: `https://www.google.com/maps/dir/?api=1&origin=${lat},${lng}&destination=${pLat},${pLng}`,
+              };
+            })
+            .filter(Boolean)
+            .sort((a: any, b: any) => a.distanceMeters - b.distanceMeters);
+          return { places: nomPlaces, provider: "openstreetmap-nominatim-search" };
+        }
+      } catch {
+        /* throw original Overpass error below */
+      }
+      throw lastOvErr instanceof Error ? lastOvErr : new Error("Nearby map lookup unavailable.");
+    }
+
     const elements = Array.isArray(ovJson?.elements) ? ovJson.elements : [];
 
     const qLower = queryText.trim().toLowerCase();
@@ -1586,9 +1891,9 @@ async function startServer() {
         if (seen.has(dedupKey)) return null;
         seen.add(dedupKey);
 
-        const rawTag = String(tags.shop || tags.amenity || "place").replace(/_/g, " ");
+        const rawTag = String(tags.shop || tags.amenity || tags.building || "place").replace(/_/g, " ");
         const normCat =
-          tags.shop === "mall" || tags.shop === "department_store"
+          tags.shop === "mall" || tags.shop === "department_store" || tags.building === "mall" || tags.amenity === "marketplace"
             ? "mall"
             : tags.shop
               ? "shop"
@@ -1759,26 +2064,29 @@ async function startServer() {
 
       const apiKey = getGeminiApiKey();
       if (apiKey && question && places.length > 0) {
-        try {
-          const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
-          const placeFacts = places.slice(0, 8).map((p: any) => `- ${p.name} (${p.categoryLabel}): ${p.distanceText}, ${p.address}`).join("\n");
-          const resp = await ai.models.generateContent({
-            model: "gemini-2.5-flash",
-            contents: [
-              {
-                role: "user",
-                parts: [{
-                  text: `User question: "${question}"\n${formatCurrentDateTimeContext()}\nUser's real current address: ${geo.address} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})\nVerified nearby places sorted by exact distance:\n${placeFacts}\n\nAnswer naturally in the user's language using ONLY the verified places and exact distances above. Never invent any place not in the list.`,
-                }],
-              },
-            ],
-            config: { temperature: 0.25, maxOutputTokens: 320 },
-          });
-          if (resp.text?.trim()) {
-            answer = resp.text.trim();
+        const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+        const placeFacts = places.slice(0, 8).map((p: any) => `- ${p.name} (${p.categoryLabel}): ${p.distanceText}, ${p.address}`).join("\n");
+        for (const modelName of ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-3.1-flash-lite"]) {
+          try {
+            const resp = await ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: "user",
+                  parts: [{
+                    text: `User question: "${question}"\n${formatCurrentDateTimeContext()}\nUser's real current address: ${geo.address} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})\nVerified nearby places sorted by exact distance:\n${placeFacts}\n\nAnswer naturally in the user's language using ONLY the verified places and exact distances above. Never invent any place not in the list.`,
+                  }],
+                },
+              ],
+              config: { temperature: 0.25, maxOutputTokens: 320 },
+            });
+            if (resp.text?.trim()) {
+              answer = resp.text.trim();
+              break;
+            }
+          } catch {
+            /* try fallback candidate or keep deterministic summary */
           }
-        } catch {
-          /* deterministic grounded summary above remains intact */
         }
       }
 
@@ -2446,7 +2754,7 @@ async function startServer() {
       
       // Live voice model comes from the model registry (Settings → AI / Models).
       const liveSelection = runtime.registry.getModel(runtime.registry.getSelection().live);
-      const liveModelName = liveSelection?.capabilities.liveAudio ? liveSelection.modelName : "gemini-3.1-flash-live-preview";
+      const liveModelName = liveSelection?.capabilities.liveAudio ? liveSelection.modelName : "gemini-3.8-live";
       const liveVoiceName = runtime.settings.get().voice.voiceName || String(liveSelection?.options?.voiceName || "Aoede");
       // Session resumption: Gemini Live sends GoAway before ending a session;
       // we reconnect with the latest resumption handle so long conversations
