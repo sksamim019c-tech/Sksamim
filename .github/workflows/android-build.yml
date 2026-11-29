@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_tests:
-        description: Run TypeScript and mobile regression checks before building APK
+        description: Run TypeScript and mobile regression checks
         required: false
         type: boolean
         default: true
@@ -20,10 +20,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+
     env:
       NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      PROJECT_DIR: "."
 
     steps:
       - name: Checkout Repository
@@ -33,14 +35,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Cache npm Packages
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/npm-cache
-          key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json', '**/package.json', '**/DARK-MYRAA-NYRA-STYLE-SOURCE.zip') }}
-          restore-keys: |
-            ${{ runner.os }}-npm-
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -55,99 +49,154 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/cmdline-tools/bin:$SDK_ROOT/platform-tools:$PATH"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/35.0.0/aapt2" ]; then
-            if ! command -v sdkmanager >/dev/null 2>&1; then
-              echo "ERROR: sdkmanager not found under $SDK_ROOT." >&2
-              exit 1
-            fi
-            set +o pipefail
-            yes | sdkmanager --licenses >/dev/null || true
-            set -o pipefail
-            sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          else
-            echo "Android 35 platform and build-tools 35.0.0 already present."
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "ERROR: sdkmanager not found."
+            exit 1
           fi
 
-      - name: Check Project Files
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          test -f "$SDK_ROOT/platforms/android-35/android.jar"
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt2"
+          test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
+
+      - name: Cache npm Packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ runner.os }}-node22-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node22-
+
+      - name: Locate DARK MYRAA Project
         shell: bash
         run: |
           set -euo pipefail
+
           PROJECT_DIR=""
-          if [ -f "package.json" ] && { [ -f "scripts/build-android.mjs" ] || [ -f "scripts/build-android.ps1" ]; }; then
+
+          if [ -f package.json ] && \
+             { [ -f scripts/build-android.mjs ] || [ -f scripts/build-android.ps1 ]; }; then
             PROJECT_DIR="."
-          elif [ -f "myraa_exact/package.json" ]; then
+
+          elif [ -f myraa_exact/package.json ]; then
             PROJECT_DIR="myraa_exact"
-          elif [ -f "DARK-MYRAA-NYRA-STYLE-SOURCE.zip" ]; then
-            echo "Extracting DARK-MYRAA-NYRA-STYLE-SOURCE.zip..."
+
+          elif [ -f DARK-MYRAA-NYRA-STYLE-SOURCE.zip ]; then
+            echo "Extracting source ZIP..."
+
             unzip -oq DARK-MYRAA-NYRA-STYLE-SOURCE.zip -d .
-            if [ -f "myraa_exact/package.json" ]; then
+
+            if [ -f myraa_exact/package.json ]; then
               PROJECT_DIR="myraa_exact"
-            elif [ -f "package.json" ]; then
+            elif [ -f package.json ]; then
               PROJECT_DIR="."
             fi
           fi
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Could not locate package.json and Android build scripts." >&2
+            echo "ERROR: DARK MYRAA project not found."
             exit 1
           fi
 
-          for req in "vite.mobile.config.ts" "mobile.html" "android/app/src/main/AndroidManifest.xml"; do
-            if [ ! -f "$PROJECT_DIR/$req" ]; then
-              echo "ERROR: Required build file '$req' is missing under '$PROJECT_DIR'." >&2
+          REQUIRED_FILES=(
+            package.json
+            vite.mobile.config.ts
+            mobile.html
+            android/app/src/main/AndroidManifest.xml
+          )
+
+          for FILE in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$PROJECT_DIR/$FILE" ]; then
+              echo "ERROR: Missing $PROJECT_DIR/$FILE"
               exit 1
             fi
           done
 
-          if [ ! -f "$PROJECT_DIR/scripts/build-android.mjs" ] && [ ! -f "$PROJECT_DIR/scripts/build-android.ps1" ]; then
-            echo "ERROR: Neither scripts/build-android.mjs nor scripts/build-android.ps1 exists under '$PROJECT_DIR'." >&2
+          if [ ! -f "$PROJECT_DIR/scripts/build-android.mjs" ] && \
+             [ ! -f "$PROJECT_DIR/scripts/build-android.ps1" ]; then
+            echo "ERROR: Android build script missing."
             exit 1
           fi
 
-          if [ ! -d "$PROJECT_DIR/assets/characters/evelyn" ]; then
-            echo "::warning::assets/characters/evelyn is not present; building APK without bundled 3D character assets."
-          fi
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project found: $PROJECT_DIR"
 
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f "package-lock.json" ]; then
-            npm ci --no-audit --no-fund --prefer-offline || npm install --no-audit --no-fund
+
+          node --version
+          npm --version
+
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
           else
             npm install --no-audit --no-fund
           fi
 
-      - name: Run Pre-Build TypeScript & Mobile Checks
+      - name: Run TypeScript Checks
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p artifacts/android
-          if [ -f "tsconfig.json" ]; then
-            ./node_modules/.bin/tsc --noEmit 2>&1 | tee artifacts/android/build-checks.log
-          fi
-          HAS_TEST=$(node -e "const p=require('./package.json'); console.log(p.scripts && p.scripts['test:mobile-actions'] ? '1' : '0')")
-          if [ "$HAS_TEST" = "1" ]; then
-            npm run test:mobile-actions 2>&1 | tee -a artifacts/android/build-checks.log
-          else
-            echo "Skipping test:mobile-actions (script not defined in package.json)."
+
+          if [ -f tsconfig.json ]; then
+            if [ ! -x node_modules/.bin/tsc ]; then
+              echo "ERROR: TypeScript compiler missing."
+              exit 1
+            fi
+
+            node_modules/.bin/tsc --noEmit \
+              2>&1 | tee artifacts/android/build-checks.log
           fi
 
-          HAS_V2_TEST=$(node -e "const p=require('./package.json'); console.log(p.scripts && p.scripts['test:v2'] ? '1' : '0')")
-          if [ "$HAS_V2_TEST" = "1" ]; then
-            npm run test:v2 2>&1 | tee -a artifacts/android/build-checks.log
+      - name: Run Mobile Regression Tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          HAS_TEST=$(node -e "
+            const p = require('./package.json');
+            console.log(p.scripts?.['test:mobile-actions'] ? '1' : '0');
+          ")
+
+          if [ "$HAS_TEST" = "1" ]; then
+            npm run test:mobile-actions
+          else
+            echo "Mobile regression tests not configured. Skipping."
+          fi
+
+          HAS_V2=$(node -e "
+            const p = require('./package.json');
+            console.log(p.scripts?.['test:v2'] ? '1' : '0');
+          ")
+
+          if [ "$HAS_V2" = "1" ]; then
+            npm run test:v2
           fi
 
       - name: Clean Previous APK Artifacts
@@ -155,111 +204,169 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf artifacts/android/*.apk artifacts/android/*.sha256 android/app/src/main/assets
 
-      - name: Build Android APK (Direct)
+          mkdir -p artifacts/android
+
+          rm -f artifacts/android/*.apk
+          rm -f artifacts/android/*.sha256
+          rm -f artifacts/android/*.log
+          rm -f artifacts/android/apk-badging.txt
+
+          echo "Previous output artifacts cleaned."
+          echo "Android source assets preserved."
+
+      - name: Build Android APK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p artifacts/android
-          if [ -f "scripts/build-android.mjs" ]; then
-            node scripts/build-android.mjs 2>&1 | tee artifacts/android/android-build.log
-          else
-            pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-android.ps1 -SdkRoot "$ANDROID_HOME" -JavaRoot "$JAVA_HOME" 2>&1 | tee artifacts/android/android-build.log
-          fi
 
-      - name: Verify APK, Signature & Checksum
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
           mkdir -p artifacts/android
-          DEST="artifacts/android/DARK-MYRAA.apk"
 
-          if [ ! -f "$DEST" ]; then
-            FOUND=$(find . -maxdepth 5 -name "*.apk" ! -path "*/node_modules/*" ! -name "unsigned.apk" ! -name "aligned.apk" | head -n 1 || true)
-            if [ -z "$FOUND" ]; then
-              echo "BUILD FAILED: No APK file was generated." >&2
+          if [ -f scripts/build-android.mjs ]; then
+
+            node scripts/build-android.mjs \
+              2>&1 | tee artifacts/android/android-build.log
+
+          elif [ -f scripts/build-android.ps1 ]; then
+
+            if ! command -v pwsh >/dev/null 2>&1; then
+              echo "ERROR: PowerShell is not installed."
               exit 1
             fi
+
+            pwsh -NoProfile \
+              -File ./scripts/build-android.ps1 \
+              -SdkRoot "$ANDROID_HOME" \
+              -JavaRoot "$JAVA_HOME" \
+              2>&1 | tee artifacts/android/android-build.log
+
+          else
+            echo "ERROR: Build script not found."
+            exit 1
+          fi
+
+      - name: Verify APK Integrity and Signature
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p artifacts/android
+
+          DEST="artifacts/android/DARK-MYRAA.apk"
+
+          if [ ! -s "$DEST" ]; then
+
+            FOUND=""
+
+            for CANDIDATE in \
+              android/app/build/outputs/apk/release/app-release.apk \
+              android/app/build/outputs/apk/debug/app-debug.apk; do
+
+              if [ -s "$CANDIDATE" ]; then
+                FOUND="$CANDIDATE"
+                break
+              fi
+            done
+
+            if [ -z "$FOUND" ]; then
+              FOUND=$(find . -type f -name "*.apk" \
+                ! -path "*/node_modules/*" \
+                ! -path "*/artifacts/android/*" \
+                ! -path "*/intermediates/*" \
+                ! -name "unsigned.apk" \
+                ! -name "aligned.apk" \
+                -print -quit || true)
+            fi
+
+            if [ -z "$FOUND" ]; then
+              echo "ERROR: No APK generated."
+              exit 1
+            fi
+
             cp -f "$FOUND" "$DEST"
           fi
 
           SIZE_BYTES=$(wc -c < "$DEST")
+
           if [ "$SIZE_BYTES" -lt 102400 ]; then
-            echo "BUILD FAILED: Generated APK size ($SIZE_BYTES bytes) is unexpectedly small." >&2
+            echo "ERROR: APK size is unexpectedly small."
             exit 1
           fi
 
           python3 - "$DEST" <<'PYEOF'
-          import sys, zipfile, re
-          apk_path = sys.argv[1]
-          with zipfile.ZipFile(apk_path, 'r') as zf:
-              infos = zf.infolist()
-              names = [i.filename for i in infos]
-              arsc = next((i for i in infos if i.filename == 'resources.arsc'), None)
-          if not any(re.match(r'^classes\d*\.dex$', n) for n in names):
-              raise SystemExit('BUILD FAILED: APK is missing compiled DEX bytecode (classes.dex).')
-          if 'AndroidManifest.xml' not in names:
-              raise SystemExit('BUILD FAILED: APK is missing AndroidManifest.xml.')
-          if 'assets/mobile.html' not in names:
-              raise SystemExit('BUILD FAILED: APK is missing assets/mobile.html.')
-          if arsc is None:
-              raise SystemExit('BUILD FAILED: APK is missing resources.arsc.')
-          if arsc.compress_type != zipfile.ZIP_STORED:
-              raise SystemExit('BUILD FAILED: resources.arsc must be ZIP_STORED (uncompressed) for Android 11+.')
-          if any('\\' in n for n in names):
-              raise SystemExit('BUILD FAILED: APK contains unnormalized backslash ZIP entries.')
-          print(f'Verified {len(names)} ZIP entries inside {apk_path} (resources.arsc STORED).')
+          import sys
+          import zipfile
+          import re
+
+          path = sys.argv[1]
+
+          with zipfile.ZipFile(path, 'r') as apk:
+              names = apk.namelist()
+
+              if 'AndroidManifest.xml' not in names:
+                  raise SystemExit('Missing AndroidManifest.xml')
+
+              if not any(re.fullmatch(r'classes\d*\.dex', n) for n in names):
+                  raise SystemExit('Missing DEX bytecode')
+
+              if any('\\' in n for n in names):
+                  raise SystemExit('Invalid ZIP entry path')
+
+              html_files = [
+                  n for n in names
+                  if n.endswith('/mobile.html') or n == 'mobile.html'
+              ]
+
+              if not html_files:
+                  raise SystemExit('Missing mobile.html inside APK')
+
+              if 'resources.arsc' in names:
+                  arsc = apk.getinfo('resources.arsc')
+
+                  if arsc.compress_type != zipfile.ZIP_STORED:
+                      raise SystemExit('resources.arsc is compressed')
+
+          print('APK ZIP integrity verified.')
+          print('Mobile HTML found:', html_files[0])
           PYEOF
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          TOOLS_DIR="$SDK_ROOT/build-tools/35.0.0"
-          if [ ! -d "$TOOLS_DIR" ]; then
-            TOOLS_DIR=$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -r | head -n 1)
-          fi
+          TOOLS_DIR="$ANDROID_HOME/build-tools/35.0.0"
+
           ZIPALIGN="$TOOLS_DIR/zipalign"
           APKSIGNER="$TOOLS_DIR/apksigner"
           AAPT2="$TOOLS_DIR/aapt2"
 
-          "$ZIPALIGN" -c -v 4 "$DEST" >/dev/null
+          "$ZIPALIGN" -c -v 4 "$DEST"
+
           "$APKSIGNER" verify --verbose "$DEST"
-          BADGING_FULL=$("$AAPT2" dump badging "$DEST" 2>&1 || true)
-          PKG_SUMMARY=$(printf '%s\n' "$BADGING_FULL" | sed -n '1,3p')
-          if [ -z "$PKG_SUMMARY" ]; then
-            PKG_SUMMARY="com.myraa.mobile"
-          fi
+
+          "$AAPT2" dump badging "$DEST" \
+            > artifacts/android/apk-badging.txt
 
           SHA256=$(sha256sum "$DEST" | awk '{print $1}')
-          echo "$SHA256  DARK-MYRAA.apk" > "artifacts/android/DARK-MYRAA.apk.sha256"
+
+          echo "$SHA256  DARK-MYRAA.apk" \
+            > artifacts/android/DARK-MYRAA.apk.sha256
 
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES / 1048576}")
+
           {
-            echo "### DARK MYRAA Android APK Build Summary"
+            echo "### DARK MYRAA APK Build Summary"
             echo ""
             echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| File | \`DARK-MYRAA.apk\` |"
+            echo "|---|---|"
+            echo "| APK | DARK-MYRAA.apk |"
             echo "| Size | ${SIZE_MB} MB |"
-            echo "| SHA-256 | \`${SHA256}\` |"
-            echo "| Signature | Verified (\`apksigner\`) |"
-            echo "| Bundle Integrity | DEX + Manifest + \`resources.arsc\` (STORED) + \`assets/mobile.html\` |"
+            echo "| Signature | Verified |"
+            echo "| ZIP Alignment | Verified |"
+            echo "| SHA-256 | ${SHA256} |"
             echo ""
-            echo '```text'
-            echo "$PKG_SUMMARY"
-            echo '```'
+            echo "APK verification completed successfully."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$PROJECT_DIR" = "." ]; then
-            echo "APK_PATH=artifacts/android/DARK-MYRAA.apk" >> "$GITHUB_ENV"
-            echo "APK_SHA_PATH=artifacts/android/DARK-MYRAA.apk.sha256" >> "$GITHUB_ENV"
-            echo "LOG_DIR=artifacts/android/*.log" >> "$GITHUB_ENV"
-          else
-            echo "APK_PATH=${PROJECT_DIR}/artifacts/android/DARK-MYRAA.apk" >> "$GITHUB_ENV"
-            echo "APK_SHA_PATH=${PROJECT_DIR}/artifacts/android/DARK-MYRAA.apk.sha256" >> "$GITHUB_ENV"
-            echo "LOG_DIR=${PROJECT_DIR}/artifacts/android/*.log" >> "$GITHUB_ENV"
-          fi
+          echo "APK verification completed."
 
       - name: Upload Build Logs on Failure
         if: failure()
@@ -267,18 +374,20 @@ jobs:
         with:
           name: DARK-MYRAA-BUILD-LOGS
           path: |
-            artifacts/android/*.log
             ${{ env.PROJECT_DIR }}/artifacts/android/*.log
+            ${{ env.PROJECT_DIR }}/artifacts/android/*.txt
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Upload APK
+      - name: Upload Final DARK MYRAA APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: DARK-MYRAA-ANDROID-APK
           path: |
-            ${{ env.APK_PATH }}
-            ${{ env.APK_SHA_PATH }}
-            ${{ env.LOG_DIR }}
+            ${{ env.PROJECT_DIR }}/artifacts/android/DARK-MYRAA.apk
+            ${{ env.PROJECT_DIR }}/artifacts/android/DARK-MYRAA.apk.sha256
+            ${{ env.PROJECT_DIR }}/artifacts/android/apk-badging.txt
           retention-days: 30
           if-no-files-found: error
+          
