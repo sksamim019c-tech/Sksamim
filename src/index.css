@@ -111,9 +111,10 @@ html.dark, html.dark body, html.dark #root {
 .dark-myraa-core__sphere i { margin-top: 8px; font: 500 8px/1 ui-monospace, monospace; letter-spacing: 0.34em; color: #67e8f9; font-style: normal; }
 .dark-myraa-core__orbit { position: absolute; width: 76%; height: 29%; border: 1px solid rgba(34, 211, 238, 0.36); border-radius: 50%; transform: rotate(-28deg); }
 .dark-myraa-core__orbit--two { width: 88%; height: 44%; transform: rotate(48deg); border-color: rgba(56, 189, 248, 0.34); }
-.dark-myraa-core__scanline { position: absolute; width: 100%; height: 1px; background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.65), transparent); animation: dm-scan 6s linear infinite; }
 @keyframes dm-core-pulse { 0%, 100% { transform: scale(0.96); } 50% { transform: scale(1.04); } }
-@keyframes dm-scan { 0% { transform: translateY(-110px); opacity: 0; } 20%, 80% { opacity: 0.75; } 100% { transform: translateY(110px); opacity: 0; } }
+* { -webkit-tap-highlight-color: transparent; }
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-thumb { background: rgba(14, 165, 233, 0.28); border-radius: 999px; }
 @media (prefers-reduced-motion: reduce) {
-  .dark-myraa-core__sphere, .dark-myraa-core__scanline { animation: none !important; }
+  .dark-myraa-core__sphere { animation: none !important; }
 }

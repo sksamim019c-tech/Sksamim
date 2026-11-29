@@ -136,7 +136,7 @@ export function detectLocationIntent(
   if (!lower) return null;
 
   const hasGeoCue =
-    /\b(?:near\s+me|nearby|nearest|closest|around\s+me|close\s+by|where\s+am\s+i|my\s+(?:current\s+)?location|current\s+address|how\s+far|directions?\s+to|route\s+to|kache|pashe|kothay\s+achi|paas\s+mein|nazdik|kareeb)\b/i.test(
+    /\b(?:near\s+me|nearby|nearest|closest|around\s+me|close\s+by|where\s+am\s+i|my\s+(?:current\s+)?location|current\s+address|how\s+far|directions?\s+to|route\s+to|kache|pashe|asepashe|kothay\s+achi|paas\s+mein|nazdik|kareeb|mera\s+location|meri\s+location|kahan\s+h(?:oon|u)|kitni\s+door|kitna\s+dur|koto\s+dur|rasta)\b/i.test(
       lower,
     );
   if (!hasGeoCue) return null;
@@ -144,19 +144,19 @@ export function detectLocationIntent(
   if (/\b(?:mall|malls|shopping\s+cent(?:er|re)s?|plaza)\b/i.test(lower)) {
     return { category: 'mall', query: text };
   }
-  if (/\b(?:hospital|clinic|emergency|doctor|medical\s+cent(?:er|re))\b/i.test(lower)) {
+  if (/\b(?:hospital|clinic|emergency|doctor|medical\s+cent(?:er|re)|aspatal)\b/i.test(lower)) {
     return { category: 'hospital', query: text };
   }
-  if (/\b(?:pharmacy|chemist|medicine|medical\s+store)\b/i.test(lower)) {
+  if (/\b(?:pharmacy|chemist|medicine|medical\s+store|dawai)\b/i.test(lower)) {
     return { category: 'pharmacy', query: text };
   }
   if (/\b(?:atm|bank|cash)\b/i.test(lower)) {
     return { category: 'atm', query: text };
   }
-  if (/\b(?:restaurant|food|cafe|coffee|dhaba|eat|dining|hotel)\b/i.test(lower)) {
+  if (/\b(?:restaurant|food|cafe|coffee|dhaba|eat|dining|hotel|khana)\b/i.test(lower)) {
     return { category: 'restaurant', query: text };
   }
-  if (/\b(?:shop|shops|store|market|supermarket|grocery|bazaar)\b/i.test(lower)) {
+  if (/\b(?:shop|shops|store|market|supermarket|grocery|bazaar|dukaan|dukan|dokaan)\b/i.test(lower)) {
     return { category: 'shop', query: text };
   }
   return { category: 'all', query: text };

@@ -212,9 +212,9 @@ export class MyraaAudioSession {
   private micSourceNode: MediaStreamAudioSourceNode | null = null;
   private micHighPassNode: BiquadFilterNode | null = null;
   private micProcessorNode: ScriptProcessorNode | null = null;
-  private ambientNoiseFloor = 0.008;
+  private ambientNoiseFloor = 0.003;
   private preRollChunks: string[] = [];
-  private readonly maxPreRollChunks = 5;
+  private readonly maxPreRollChunks = 8;
   
   // Visualisers
   public inputAnalyser: AnalyserNode | null = null;
@@ -230,12 +230,12 @@ export class MyraaAudioSession {
   private lastVoiceAt = 0;
   private outputSpeechStartedAt = 0;
   private interruptedIgnoreUntil = 0;
-  private readonly voiceThreshold = 0.022;
+  private readonly voiceThreshold = 0.009;
   private readonly voiceStartFrames = 2;
-  private readonly voiceStopDelayMs = 450;
-  private readonly bargeInGuardMs = 420;
+  private readonly voiceStopDelayMs = 650;
+  private readonly bargeInGuardMs = 380;
   private readonly bargeInStartFrames = 2;
-  private readonly bargeInVoiceThreshold = 0.038;
+  private readonly bargeInVoiceThreshold = 0.036;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
@@ -252,6 +252,7 @@ export class MyraaAudioSession {
   private useMicrophone = true;
   private liveReady = false;
   private outputReady = false;
+  private micReady = false;
   private pendingTextMessages: string[] = [];
 
   constructor(handlers: {
@@ -325,6 +326,15 @@ export class MyraaAudioSession {
     }
   }
 
+  private maybeEnterListeningState() {
+    if (!this.isActivated || !this.liveReady || !this.outputReady) return;
+    if (this.useMicrophone && !this.micReady) return;
+    if (this.currentState === "connecting") {
+      this.setState("listening");
+    }
+    this.flushPendingTextMessages();
+  }
+
   // Voice mode requests a microphone; typed mode keeps audio responses without one.
   public async connect(useMicrophone = true) {
     if (this.isActivated) return;
@@ -385,7 +395,7 @@ export class MyraaAudioSession {
           compressor.connect(this.outputAnalyser);
           this.outputAnalyser.connect(this.outputAudioCtx.destination);
           this.outputReady = true;
-          this.flushPendingTextMessages();
+          this.maybeEnterListeningState();
           // Optional pitch lift (Settings → Voice → Voice pitch).
           this.pitchShifter = null;
           if (this.connection) {
@@ -400,8 +410,7 @@ export class MyraaAudioSession {
             .catch(() => undefined);
 
           if (!this.useMicrophone) {
-            this.setState("listening");
-            this.flushPendingTextMessages();
+            this.maybeEnterListeningState();
             return;
           }
 
@@ -491,8 +500,9 @@ export class MyraaAudioSession {
             this.ws.send(JSON.stringify({ audio: base64 }));
           };
 
-          // Sound setups are fully functional
-          this.setState("listening");
+          // Microphone pipeline initialized; transition to listening once Gemini setup also completes
+          this.micReady = true;
+          this.maybeEnterListeningState();
 
         } catch (audioError: any) {
           console.error("Audio Context or Microphone Initialization Failed:", audioError);
@@ -525,8 +535,7 @@ export class MyraaAudioSession {
               // Wait for Gemini Live connection
             } else if (data.status === "connected") {
               this.liveReady = true;
-              this.setState("listening");
-              this.flushPendingTextMessages();
+              this.maybeEnterListeningState();
             } else if (data.status === "session_closed") {
               this.disconnect();
             }
@@ -667,7 +676,7 @@ export class MyraaAudioSession {
     if (!myraaOutputActive && !this.userSpeaking && rms < 0.04) {
       this.ambientNoiseFloor = this.ambientNoiseFloor * 0.96 + rms * 0.04;
     }
-    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.06, this.ambientNoiseFloor * 2.4));
+    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.045, this.ambientNoiseFloor * 2.2));
     const threshold = myraaOutputActive
       ? Math.max(
           this.bargeInVoiceThreshold,
@@ -778,6 +787,7 @@ export class MyraaAudioSession {
     this.isActivated = false;
     this.liveReady = false;
     this.outputReady = false;
+    this.micReady = false;
     this.setState("disconnected");
 
     // Close WS socket

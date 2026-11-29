@@ -348,16 +348,20 @@ public final class LocationAccess {
 
   public static JSONObject askLocationAssistant(
       double lat, double lng, String question, String category, String geminiKey, GeminiAccess gemini) throws Exception {
-    JSONObject geo = reverseGeocode(lat, lng);
+    JSONObject geo = null;
+    try {
+      geo = reverseGeocode(lat, lng);
+    } catch (Exception ignored) {}
     JSONObject nearby = fetchNearbyPlaces(lat, lng, category, 5000, "");
     JSONArray places = nearby.optJSONArray("places");
-    String address = geo.optString("address", "");
-    String city = geo.optString("city", "");
+    String coordLabel = String.format(Locale.US, "%.4f, %.4f", lat, lng);
+    String address = geo != null ? firstNonEmpty(geo.optString("address", ""), coordLabel) : coordLabel;
+    String city = geo != null ? geo.optString("city", "") : "";
     String dateTimeText = new SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new Date());
 
     JSONObject directions = null;
     if (places != null && places.length() > 0 && question != null
-        && question.toLowerCase(Locale.ROOT).matches(".*\\b(how\\s+far|distance|direction|directions|route|nearest|closest|walk|drive)\\b.*")) {
+        && question.toLowerCase(Locale.ROOT).matches(".*\\b(how\\s+far|distance|direction|directions|route|nearest|closest|walk|drive|kitni\\s+door|kitna\\s+dur|koto\\s+dur|rasta)\\b.*")) {
       JSONObject top = places.getJSONObject(0);
       try {
         directions = fetchDirections(lat, lng, top.getDouble("lat"), top.getDouble("lng"), top.getString("name"), "driving");
@@ -365,7 +369,7 @@ public final class LocationAccess {
     }
 
     StringBuilder groundedAnswer = new StringBuilder();
-    if (question != null && question.toLowerCase(Locale.ROOT).matches(".*\\b(where\\s+am\\s+i|my\\s+(?:current\\s+)?location|current\\s+address|kothay\\s+achi)\\b.*")) {
+    if (question != null && question.toLowerCase(Locale.ROOT).matches(".*\\b(where\\s+am\\s+i|my\\s+(?:current\\s+)?location|current\\s+address|kothay\\s+achi|main\\s+kahan|kahan\\s+hoon|kaha\\s+hu)\\b.*")) {
       groundedAnswer.append("You are near ").append(address).append(".");
     } else if (places == null || places.length() == 0) {
       groundedAnswer.append("No matching live places were found within 5 km of ").append(address).append(".");
@@ -449,11 +453,11 @@ public final class LocationAccess {
     if (question == null) return "all";
     String lower = question.toLowerCase(Locale.ROOT);
     if (lower.matches(".*\\b(mall|malls|shopping\\s+cent(?:er|re)s?)\\b.*")) return "mall";
-    if (lower.matches(".*\\b(hospital|clinic|doctor|emergency)\\b.*")) return "hospital";
-    if (lower.matches(".*\\b(pharmacy|chemist|medicine)\\b.*")) return "pharmacy";
+    if (lower.matches(".*\\b(hospital|clinic|doctor|emergency|aspatal)\\b.*")) return "hospital";
+    if (lower.matches(".*\\b(pharmacy|chemist|medicine|dawai)\\b.*")) return "pharmacy";
     if (lower.matches(".*\\b(atm|bank|cash)\\b.*")) return "atm";
-    if (lower.matches(".*\\b(food|restaurant|cafe|coffee|hotel|eat)\\b.*")) return "restaurant";
-    if (lower.matches(".*\\b(shop|shops|store|market|grocery|supermarket)\\b.*")) return "shop";
+    if (lower.matches(".*\\b(food|restaurant|cafe|coffee|hotel|eat|khana|dhaba)\\b.*")) return "restaurant";
+    if (lower.matches(".*\\b(shop|shops|store|market|grocery|supermarket|dukaan|dukan|dokaan|bazaar)\\b.*")) return "shop";
     return "all";
   }
 

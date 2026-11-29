@@ -53,7 +53,13 @@ export class MobileLiveTransport implements AudioSocket {
         if (this.readyState === 3) return;
         const raw = typeof event.data === 'string' ? event.data : await (event.data as Blob).text();
         const data = JSON.parse(raw);
-        if (data.error) { this.fail('Gemini Live rejected the session. Check the key, quota and Live model access in Settings.'); return; }
+        if (data.error) {
+          const detail = typeof data.error?.message === 'string' && data.error.message.trim()
+            ? ` (${data.error.message.trim().slice(0, 120)})`
+            : '';
+          this.fail(`Gemini Live rejected the session${detail}. Check your key, quota and Live model in Settings.`);
+          return;
+        }
         if (data.setupComplete) { this.ready = true; clearTimeout(this.timeout); this.packet({ type: 'status', status: 'connected' }); }
         for (const call of data.toolCall?.functionCalls || []) {
           const callId = call.id || crypto.randomUUID();
@@ -92,8 +98,10 @@ export class MobileLiveTransport implements AudioSocket {
     socket.onerror = () => this.fail('The Live audio connection failed. Check your network and Gemini Live access.');
     socket.onclose = event => {
       if (this.readyState === 3) return;
-      if (event.code !== 1000) this.fail('Gemini Live disconnected. Check your key, quota and Live model in Settings.');
-      else { this.packet({ type: 'status', status: 'session_closed' }); this.close(); }
+      if (event.code !== 1000) {
+        const reason = typeof event.reason === 'string' && event.reason.trim() ? `: ${event.reason.trim().slice(0, 100)}` : '';
+        this.fail(`Gemini Live disconnected (code ${event.code}${reason}). Check your key, quota and Live model in Settings.`);
+      } else { this.packet({ type: 'status', status: 'session_closed' }); this.close(); }
     };
   };
   send(raw: string) {

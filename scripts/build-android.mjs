@@ -324,10 +324,12 @@ function main() {
   run(process.execPath, ['--import', 'tsx', 'scripts/export-mobile-personality.ts']);
 
   const assetRoot = path.join(projectRoot, 'android', 'app', 'src', 'main', 'assets');
+  const evelynDest = path.join(assetRoot, 'characters', 'evelyn');
+  fs.rmSync(evelynDest, { recursive: true, force: true });
   fs.mkdirSync(path.join(assetRoot, 'characters'), { recursive: true });
   const evelynSrc = path.join(projectRoot, 'assets', 'characters', 'evelyn');
   if (fs.existsSync(evelynSrc)) {
-    copyDirRecursive(evelynSrc, path.join(assetRoot, 'characters', 'evelyn'));
+    copyDirRecursive(evelynSrc, evelynDest);
   }
 
   const iconPng = path.join(projectRoot, 'build', 'icon.png');
@@ -354,7 +356,7 @@ function main() {
   console.log('[build-android] 3/6 Compiling Java sources (-source 8 -target 8)...');
   const javaSources = collectFiles(path.join(projectRoot, 'android', 'app', 'src', 'main', 'java'), '.java');
   if (javaSources.length === 0) fail('No Java sources found.');
-  run(javac, ['-encoding', 'UTF-8', '-source', '8', '-target', '8', '-classpath', androidJar, '-d', classesDir, ...javaSources]);
+  run(javac, ['-J-Xmx1024m', '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-classpath', androidJar, '-d', classesDir, ...javaSources]);
 
   const classesJar = path.join(buildRoot, 'classes.jar');
   run(jar, ['--create', '--file', classesJar, '-C', classesDir, '.']);
@@ -435,6 +437,7 @@ function main() {
     { shell: isWin },
   );
   run(apksigner, ['verify', '--verbose', finalApk], { shell: isWin });
+  run(zipalign, ['-c', '-v', '4', finalApk], { capture: true });
 
   const badging = run(aapt2, ['dump', 'badging', finalApk], { capture: true });
   const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalApk)).digest('hex');

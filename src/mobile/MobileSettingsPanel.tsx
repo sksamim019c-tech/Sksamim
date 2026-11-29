@@ -132,17 +132,17 @@ const DECISION_OPTIONS: [Decision, string][] = [
 ];
 
 const RISK_TONE = {
-  low: 'text-emerald-300/80',
-  medium: 'text-amber-300/80',
-  high: 'text-rose-300/80',
+  low: 'text-emerald-700 dark:text-emerald-300/80',
+  medium: 'text-amber-700 dark:text-amber-300/80',
+  high: 'text-rose-700 dark:text-rose-300/80',
 } as const;
 
 const AVAILABILITY_TONE: Record<ModelAvailability, string> = {
-  available: 'text-emerald-300 border-emerald-400/25 bg-emerald-400/10',
-  unverified: 'text-slate-300 border-white/10 bg-white/5',
-  unavailable: 'text-rose-300 border-rose-400/25 bg-rose-400/10',
-  not_configured: 'text-amber-300 border-amber-400/25 bg-amber-400/10',
-  disabled: 'text-slate-500 border-white/5 bg-white/[0.02]',
+  available: 'text-emerald-700 dark:text-emerald-300 border-emerald-500/35 dark:border-emerald-400/25 bg-emerald-500/10 dark:bg-emerald-400/10',
+  unverified: 'text-slate-700 dark:text-slate-300 border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5',
+  unavailable: 'text-rose-700 dark:text-rose-300 border-rose-500/35 dark:border-rose-400/25 bg-rose-500/10 dark:bg-rose-400/10',
+  not_configured: 'text-amber-800 dark:text-amber-300 border-amber-500/35 dark:border-amber-400/25 bg-amber-500/10 dark:bg-amber-400/10',
+  disabled: 'text-slate-500 border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02]',
 };
 
 const ACTION_CAPABILITIES = [
@@ -497,14 +497,42 @@ export function MobileSettingsPanel({
     });
   };
 
-  const accent =
-    themeColor === 'crimson' || themeColor === 'rose'
-      ? 'text-rose-300'
-      : themeColor === 'emerald'
-        ? 'text-emerald-300'
-        : themeColor === 'gold'
-          ? 'text-amber-300'
-          : 'text-cyan-300';
+  const themeAccent = (() => {
+    switch (themeColor) {
+      case 'violet':
+        return {
+          text: 'text-violet-600 dark:text-violet-300',
+          tabActive: 'bg-violet-500/15 text-slate-900 dark:bg-violet-500/15 dark:text-white font-medium',
+          cardActive: 'border-violet-500/50 bg-violet-500/12 dark:bg-violet-500/12',
+        };
+      case 'crimson':
+      case 'rose':
+        return {
+          text: 'text-rose-600 dark:text-rose-300',
+          tabActive: 'bg-rose-500/15 text-slate-900 dark:bg-rose-500/15 dark:text-white font-medium',
+          cardActive: 'border-rose-500/50 bg-rose-500/12 dark:bg-rose-500/12',
+        };
+      case 'emerald':
+        return {
+          text: 'text-emerald-600 dark:text-emerald-300',
+          tabActive: 'bg-emerald-500/15 text-slate-900 dark:bg-emerald-500/15 dark:text-white font-medium',
+          cardActive: 'border-emerald-500/50 bg-emerald-500/12 dark:bg-emerald-500/12',
+        };
+      case 'gold':
+        return {
+          text: 'text-amber-600 dark:text-amber-300',
+          tabActive: 'bg-amber-500/15 text-slate-900 dark:bg-amber-500/15 dark:text-white font-medium',
+          cardActive: 'border-amber-500/50 bg-amber-500/12 dark:bg-amber-500/12',
+        };
+      default:
+        return {
+          text: 'text-cyan-600 dark:text-cyan-300',
+          tabActive: 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium',
+          cardActive: 'border-cyan-500/50 bg-cyan-500/10 dark:bg-cyan-400/10',
+        };
+    }
+  })();
+  const accent = themeAccent.text;
 
   const bridge = getMobileBridge();
   const visibleModels =
@@ -641,7 +669,7 @@ export function MobileSettingsPanel({
                 aria-current={section === id ? 'page' : undefined}
                 className={`flex min-h-[42px] items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] sm:text-xs transition cursor-pointer ${
                   section === id
-                    ? 'bg-cyan-500/15 text-slate-900 dark:bg-white/10 dark:text-white font-medium'
+                    ? themeAccent.tabActive
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
                 }`}
               >
@@ -797,19 +825,19 @@ export function MobileSettingsPanel({
                   <div className="space-y-2.5 px-3.5 py-3 sm:px-4">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <KeyRound size={14} className="shrink-0 text-indigo-300" />
+                        <KeyRound size={14} className="shrink-0 text-indigo-600 dark:text-indigo-300" />
                         <div className="min-w-0">
-                          <div className="text-xs text-slate-100">Google Gemini API key</div>
-                          <div className="text-[11px] text-slate-500">
+                          <div className="text-xs text-slate-900 dark:text-slate-100">Google Gemini API key</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-500">
                             Stored encrypted in Android Keystore. It is never shown again.
                           </div>
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-mono uppercase ${
+                        className={`shrink-0 rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${
                           nativeState.keyConfigured
-                            ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-                            : 'border-amber-400/25 bg-amber-400/10 text-amber-300'
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
                         }`}
                       >
                         {nativeState.keyConfigured ? 'Saved' : 'Missing'}
@@ -828,14 +856,14 @@ export function MobileSettingsPanel({
                         spellCheck={false}
                         aria-label="Gemini API key"
                         placeholder={nativeState.keyConfigured ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
-                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs text-white outline-none focus:border-indigo-400/50"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-500/60"
                       />
                       <button
                         id="save"
                         type="button"
                         onClick={handleSaveAction}
                         disabled={settingsBusy}
-                        className="min-w-18 rounded-lg border border-indigo-400/25 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                        className="min-h-[38px] min-w-18 rounded-lg border border-indigo-500/35 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
                       >
                         {settingsBusy ? (
                           <Loader2 size={13} className="mx-auto animate-spin" />
@@ -853,7 +881,7 @@ export function MobileSettingsPanel({
                         type="button"
                         onClick={handleCheckAction}
                         disabled={settingsBusy}
-                        className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                        className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                       >
                         Check key &amp; model
                       </button>
@@ -862,7 +890,7 @@ export function MobileSettingsPanel({
                           type="button"
                           onClick={onClearKey}
                           disabled={settingsBusy}
-                          className="flex items-center gap-1 rounded-lg border border-rose-400/20 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                          className="flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                         >
                           <Trash2 size={10} /> Remove key
                         </button>
@@ -875,9 +903,9 @@ export function MobileSettingsPanel({
                       aria-live="polite"
                       className={`text-[11px] ${
                         /error|invalid|missing|suspended|denied|failed|could not|exceeded/i.test(settingsStatus)
-                          ? 'text-rose-300'
+                          ? 'text-rose-700 dark:text-rose-300'
                           : settingsStatus
-                            ? 'text-emerald-300'
+                            ? 'text-emerald-700 dark:text-emerald-300'
                             : 'hidden'
                       }`}
                     >
@@ -887,8 +915,8 @@ export function MobileSettingsPanel({
                 </Group>
 
                 <section className="space-y-2">
-                  <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-400">Which model does what</h4>
-                  <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 sm:p-4">
+                  <h4 className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-slate-400">Which model does what</h4>
+                  <div className="space-y-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.03] p-3 sm:p-4">
                     <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Model role">
                       {([
                         ['brain', 'Brain', Brain],
@@ -904,16 +932,16 @@ export function MobileSettingsPanel({
                             role="tab"
                             aria-selected={role === r}
                             onClick={() => setRole(r)}
-                            className={`rounded-xl border px-2 py-1.5 text-left transition cursor-pointer ${
+                            className={`min-h-[42px] rounded-xl border px-2 py-1.5 text-left transition cursor-pointer ${
                               role === r
-                                ? 'border-cyan-400/50 bg-cyan-400/10'
-                                : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                                ? themeAccent.cardActive
+                                : 'border-slate-200 dark:border-white/5 bg-white dark:bg-white/[0.03] hover:bg-slate-100 dark:hover:bg-white/[0.07]'
                             }`}
                           >
-                            <span className="flex items-center gap-1 text-[9px] font-mono uppercase tracking-widest text-slate-400">
+                            <span className="flex items-center gap-1 text-[9px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
                               <Icon size={10} /> {label}
                             </span>
-                            <span className="mt-0.5 block truncate text-[11px] text-white">
+                            <span className="mt-0.5 block truncate text-[11px] text-slate-900 dark:text-white">
                               {labelForModel(selectedId)}
                             </span>
                           </button>
@@ -921,7 +949,7 @@ export function MobileSettingsPanel({
                       })}
                     </div>
 
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[10px] text-slate-600 dark:text-slate-400">
                       {role === 'brain'
                         ? 'Conversation, planning and screen understanding'
                         : role === 'live'
@@ -936,16 +964,16 @@ export function MobileSettingsPanel({
                           onClick={() => selectRoleModel(role, 'auto')}
                           className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
                             currentRoleModelId === 'auto'
-                              ? 'border-cyan-400/50 bg-cyan-400/10'
-                              : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                              ? themeAccent.cardActive
+                              : 'border-slate-200 dark:border-white/5 bg-white dark:bg-white/[0.03] hover:bg-slate-100 dark:hover:bg-white/[0.07]'
                           }`}
                         >
-                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                          <span className={`mt-0.5 w-3.5 shrink-0 ${accent}`}>
                             {currentRoleModelId === 'auto' && <Check size={14} />}
                           </span>
                           <span>
-                            <span className="block text-xs font-medium text-white">Auto (recommended)</span>
-                            <span className="block text-[10px] text-slate-400">
+                            <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
+                            <span className="block text-[10px] text-slate-600 dark:text-slate-400">
                               Picks a model per task and moves on when one runs out of quota
                             </span>
                           </span>
@@ -966,26 +994,26 @@ export function MobileSettingsPanel({
                             onClick={() => selectRoleModel(role, model.id)}
                             className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
                               selected
-                                ? 'border-cyan-400/50 bg-cyan-400/10'
-                                : 'border-white/5 bg-white/[0.03] hover:bg-white/[0.07]'
+                                ? themeAccent.cardActive
+                                : 'border-slate-200 dark:border-white/5 bg-white dark:bg-white/[0.03] hover:bg-slate-100 dark:hover:bg-white/[0.07]'
                             }`}
                           >
-                            <span className="mt-0.5 w-3.5 shrink-0 text-cyan-300">
+                            <span className={`mt-0.5 w-3.5 shrink-0 ${accent}`}>
                               {selected && <Check size={14} />}
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-medium text-white">{model.displayName}</span>
+                                <span className="truncate text-xs font-medium text-slate-900 dark:text-white">{model.displayName}</span>
                                 <Cloud size={10} className="shrink-0 text-slate-500" />
-                                {model.vision && <Eye size={10} className="shrink-0 text-slate-400" />}
-                                {model.tools && <Wrench size={10} className="shrink-0 text-slate-400" />}
+                                {model.vision && <Eye size={10} className="shrink-0 text-slate-500 dark:text-slate-400" />}
+                                {model.tools && <Wrench size={10} className="shrink-0 text-slate-500 dark:text-slate-400" />}
                               </span>
-                              <span className="mt-0.5 block truncate text-[10px] text-slate-400">
+                              <span className="mt-0.5 block truncate text-[10px] text-slate-600 dark:text-slate-400">
                                 Google Gemini · {model.tier} · {model.description}
                               </span>
                             </span>
                             <span
-                              className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] font-mono uppercase ${AVAILABILITY_TONE[availability]}`}
+                              className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[8px] font-mono uppercase ${AVAILABILITY_TONE[availability]}`}
                             >
                               {AVAILABILITY_LABEL[availability]}
                             </span>
@@ -997,7 +1025,7 @@ export function MobileSettingsPanel({
                     {/* Custom model input kept subtle for power users & QA compatibility */}
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-500">
+                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-600 dark:text-slate-500">
                           Brain model ID
                         </label>
                         <input
@@ -1006,11 +1034,11 @@ export function MobileSettingsPanel({
                           value={modelDraft}
                           onChange={(e) => setModelDraft(e.target.value)}
                           onBlur={() => modelDraft.trim() && patchNative({ model: modelDraft.trim() })}
-                          className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-white outline-none focus:border-cyan-400/50"
+                          className="w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 dark:text-white outline-none focus:border-cyan-500/60"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-500">
+                        <label className="mb-1 block text-[9px] font-mono uppercase tracking-wider text-slate-600 dark:text-slate-500">
                           Voice Live model ID
                         </label>
                         <input
@@ -1019,15 +1047,15 @@ export function MobileSettingsPanel({
                           value={liveModelDraft}
                           onChange={(e) => setLiveModelDraft(e.target.value)}
                           onBlur={() => liveModelDraft.trim() && patchNative({ liveModel: liveModelDraft.trim() })}
-                          className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-white outline-none focus:border-cyan-400/50"
+                          className="w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 dark:text-white outline-none focus:border-cyan-500/60"
                         />
                       </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2">
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-white/5 bg-white dark:bg-white/[0.03] px-3 py-2">
                       <span>
-                        <span className="block text-[11px] text-white">Switch automatically if a model fails</span>
-                        <span className="block text-[10px] text-slate-400">
+                        <span className="block text-[11px] text-slate-900 dark:text-white">Switch automatically if a model fails</span>
+                        <span className="block text-[10px] text-slate-600 dark:text-slate-400">
                           Uses the next suitable model instead of stopping
                         </span>
                       </span>
@@ -1040,7 +1068,7 @@ export function MobileSettingsPanel({
                     </label>
 
                     {availabilityMessage && (
-                      <p className={`text-[10px] ${availabilityMessage.ok ? 'text-emerald-300' : 'text-slate-400'}`}>
+                      <p className={`text-[10px] ${availabilityMessage.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-600 dark:text-slate-400'}`}>
                         {availabilityMessage.text}
                       </p>
                     )}
@@ -1050,7 +1078,7 @@ export function MobileSettingsPanel({
                         type="button"
                         onClick={() => onTestModel(modelDraft === 'auto' ? 'gemini-3.5-flash' : modelDraft)}
                         disabled={settingsBusy}
-                        className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                        className="flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                       >
                         <Zap size={11} /> Test
                       </button>
@@ -1058,14 +1086,14 @@ export function MobileSettingsPanel({
                         type="button"
                         onClick={onCheckAvailability}
                         disabled={settingsBusy}
-                        className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                        className="flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[10px] font-mono uppercase text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                       >
                         <RefreshCw size={11} /> Check availability
                       </button>
                     </div>
 
                     {modelTestResult && (
-                      <p className={`text-[11px] ${modelTestResult.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      <p className={`text-[11px] ${modelTestResult.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
                         {modelTestResult.text}
                       </p>
                     )}
@@ -1361,7 +1389,7 @@ export function MobileSettingsPanel({
                       onChange={(e) =>
                         onExtChange({ messageConfirmation: e.target.value as MessageConfirmationMode })
                       }
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
                       {MESSAGE_MODES.map(([id, text]) => (
                         <option key={id} value={id}>
@@ -1389,7 +1417,7 @@ export function MobileSettingsPanel({
                           })
                         }
                         placeholder="Rahul, +9198..."
-                        className="w-40 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400/50"
+                        className="w-40 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-500/60"
                       />
                     </Row>
                   )}
@@ -1632,7 +1660,7 @@ export function MobileSettingsPanel({
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate font-medium text-slate-900 dark:text-slate-100">{item.sender}</span>
                               <span
-                                className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-mono uppercase ${
+                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[9px] font-mono uppercase ${
                                   item.status === 'sent'
                                     ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                                     : item.status === 'prepared'
@@ -1950,7 +1978,7 @@ export function MobileSettingsPanel({
                     <button
                       type="button"
                       onClick={onClearHistory}
-                      className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                      className="min-h-[36px] rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-700 dark:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
                     >
                       Clear
                     </button>
@@ -1965,7 +1993,7 @@ export function MobileSettingsPanel({
                         }
                         bridge.openSettings();
                       }}
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Open
                     </button>
@@ -2034,7 +2062,7 @@ export function MobileSettingsPanel({
                     <button
                       type="button"
                       onClick={onOpenStudio}
-                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       <Wrench size={12} /> Open
                     </button>
@@ -2073,7 +2101,7 @@ export function MobileSettingsPanel({
                             if (qualitySelectRef.current) qualitySelectRef.current.value = quality;
                             patchNative({ quality });
                           }}
-                          className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-white aria-pressed:border-cyan-400 aria-pressed:bg-cyan-400/15 disabled:opacity-40 cursor-pointer"
+                          className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-white aria-pressed:border-cyan-500 aria-pressed:bg-cyan-500/15 aria-pressed:text-cyan-800 dark:aria-pressed:text-white disabled:opacity-40 cursor-pointer"
                         >
                           {label}
                         </button>
@@ -2169,7 +2197,7 @@ export function MobileSettingsPanel({
                         const mode = e.target.value as MobileExtendedSettings['companionMode'];
                         onExtChange({ companionMode: mode, uiHidden: mode === 'hidden' });
                       }}
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white"
                     >
                       <option value="passive">Passive</option>
                       <option value="interactive">Interactive</option>
@@ -2196,7 +2224,7 @@ export function MobileSettingsPanel({
                           fullscreenBehavior: e.target.value as MobileExtendedSettings['fullscreenBehavior'],
                         })
                       }
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
                       <option value="game_aware">Hide in games</option>
                       <option value="hide">Always hide</option>
@@ -2213,7 +2241,7 @@ export function MobileSettingsPanel({
                           interactionLevel: e.target.value as MobileExtendedSettings['interactionLevel'],
                         })
                       }
-                      className="rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-white outline-none cursor-pointer"
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
                       <option value="minimal">Calm</option>
                       <option value="normal">Normal</option>
@@ -2313,7 +2341,7 @@ export function MobileSettingsPanel({
                     <button
                       type="button"
                       onClick={onRestartOnboarding}
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                      className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Start
                     </button>

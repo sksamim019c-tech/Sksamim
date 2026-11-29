@@ -319,3 +319,37 @@ test('merges Live transcription deltas cleanly, formats date/time, and wires for
   assert.match(desktopAppTsx, /MyraaLocationPortal/);
 });
 
+test('supports multilingual location queries and preserves Android lifecycle, live audio readiness, and build hardening', async () => {
+  const fs = await import('node:fs/promises');
+  const { detectLocationIntent } = await import('../src/lib/locationApi');
+
+  assert.equal(detectLocationIntent('mera location kya hai')?.category, 'all');
+  assert.equal(detectLocationIntent('asepashe dokaan kothay')?.category, 'shop');
+  assert.equal(detectLocationIntent('nearest hospital kitni door hai')?.category, 'hospital');
+  assert.equal(detectLocationIntent('Hello MYRAA'), null);
+
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const locationJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/LocationAccess.java', 'utf8');
+  const audioTs = await fs.readFile('src/lib/audio.ts', 'utf8');
+  const indexCss = await fs.readFile('src/index.css', 'utf8');
+  const locationPortalTsx = await fs.readFile('src/components/location/MyraaLocationPortal.tsx', 'utf8');
+  const workflowYml = await fs.readFile('.github/workflows/android-build.yml', 'utf8');
+  const buildAndroidMjs = await fs.readFile('scripts/build-android.mjs', 'utf8');
+
+  assert.match(mainJava, /pendingPermissionCode/);
+  assert.match(mainJava, /wakeRestartRunnable/);
+  assert.match(mainJava, /ERROR_RECOGNIZER_BUSY/);
+  assert.match(mainJava, /pendingLocationRequestId\s*!=\s*null/);
+
+  assert.match(locationJava, /askLocationAssistant[\s\S]*try\s*\{[\s\S]*reverseGeocode/);
+
+  assert.match(audioTs, /createBiquadFilter/);
+  assert.match(audioTs, /private micReady = false/);
+  assert.match(audioTs, /maybeEnterListeningState/);
+
+  assert.doesNotMatch(indexCss, /\.dark-myraa-core__scanline|dm-scan/);
+  assert.doesNotMatch(locationPortalTsx, /bridge\?\.requestLocationPermission\?\.\(\)/);
+
+  assert.match(workflowYml, /ZIPALIGN.*-c/);
+  assert.match(buildAndroidMjs, /zipalign.*-c/);
+});

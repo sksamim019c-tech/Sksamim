@@ -86,6 +86,7 @@ public class MainActivity extends Activity {
   private String pendingLiveId;
   private String pendingLocationRequestId;
   private String pendingVoiceLang;
+  private int pendingPermissionCode;
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
   private boolean allowBackgroundLive;
@@ -133,6 +134,9 @@ public class MainActivity extends Activity {
   private String personality;
 
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
+  private final Runnable wakeRestartRunnable = this::maybeRestartWakeWord;
+  private Runnable pendingDictationRetry;
+  private boolean dictationRetryDone;
   private SpeechRecognizer speechRecognizer;
   private boolean speechDictationActive;
   private boolean wakeWordEnabled;
@@ -268,7 +272,7 @@ public class MainActivity extends Activity {
       @Override public void onPermissionRequest(PermissionRequest request) {
         runOnUiThread(() -> {
           if (!foreground || !ORIGIN.equals(request.getOrigin().toString().replaceAll("/$", "")) ||
-              web == null || !(ORIGIN + "/assets/mobile.html").equals(web.getUrl())) {
+              web == null || web.getUrl() == null || !web.getUrl().startsWith(ORIGIN + "/assets/mobile.html")) {
             request.deny();
             return;
           }
@@ -623,8 +627,11 @@ public class MainActivity extends Activity {
         ArrayList<String> needed = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS);
-        if (!needed.isEmpty()) { pendingLiveId = id; requestPermissions(needed.toArray(new String[0]), MICROPHONE_REQUEST); }
-        else provisionLive(id);
+        if (!needed.isEmpty()) {
+          pendingLiveId = id;
+          pendingPermissionCode = MICROPHONE_REQUEST;
+          requestPermissions(needed.toArray(new String[0]), MICROPHONE_REQUEST);
+        } else provisionLive(id);
       });
     }
     @JavascriptInterface public void mobileAction(String id, String name, String args) {
@@ -765,6 +772,7 @@ public class MainActivity extends Activity {
           return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+          pendingPermissionCode = WAKE_WORD_REQUEST;
           requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, WAKE_WORD_REQUEST);
           return;
         }
@@ -830,6 +838,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
           if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pendingPermissionCode = FULL_PERMISSIONS_REQUEST;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, FULL_PERMISSIONS_REQUEST);
           }
           emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
@@ -915,6 +924,7 @@ public class MainActivity extends Activity {
           needed.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         if (!needed.isEmpty()) {
+          pendingPermissionCode = FULL_PERMISSIONS_REQUEST;
           requestPermissions(needed.toArray(new String[0]), FULL_PERMISSIONS_REQUEST);
         } else {
           emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
@@ -924,6 +934,7 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void requestLocationPermission() {
       runOnUiThread(() -> {
         if (!hasLocationPermission()) {
+          pendingPermissionCode = LOCATION_PERMISSION_REQUEST;
           requestPermissions(
             new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
             LOCATION_PERMISSION_REQUEST
@@ -942,6 +953,7 @@ public class MainActivity extends Activity {
         }
         if (!hasLocationPermission()) {
           pendingLocationRequestId = requestId;
+          pendingPermissionCode = LOCATION_PERMISSION_REQUEST;
           requestPermissions(
             new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
             LOCATION_PERMISSION_REQUEST
@@ -1072,13 +1084,15 @@ public class MainActivity extends Activity {
       return;
     }
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-      pendingVoiceLang = langHint;
+      pendingVoiceLang = (langHint == null ? "" : langHint);
+      pendingPermissionCode = VOICE_INPUT_REQUEST;
       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_INPUT_REQUEST);
       return;
     }
     if (tts != null) tts.stop();
     abandonTtsFocus();
     stopNativeSpeechRecognizer();
+    dictationRetryDone = false;
     speechDictationActive = true;
     emit(json("type", "voice-input-state", "active", true));
     String tag = resolveRecognitionLanguage(langHint);
@@ -1112,13 +1126,25 @@ public class MainActivity extends Activity {
           if (wakeMode) {
             if (wakeWordEnabled && foreground && !speechDictationActive && !LiveVoiceService.running) {
               long delay = errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200L : 500L;
-              mainHandler.postDelayed(() -> maybeRestartWakeWord(), delay);
+              mainHandler.postDelayed(wakeRestartRunnable, delay);
             }
+            return;
+          }
+          if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !dictationRetryDone && speechDictationActive && foreground) {
+            dictationRetryDone = true;
+            stopNativeSpeechRecognizer();
+            pendingDictationRetry = () -> {
+              pendingDictationRetry = null;
+              if (speechDictationActive && foreground) startSpeechRecognizerSession(languageTag, false);
+            };
+            mainHandler.postDelayed(pendingDictationRetry, 260L);
             return;
           }
           speechDictationActive = false;
           emit(json("type", "voice-input-state", "active", false));
-          if (errorCode != SpeechRecognizer.ERROR_CLIENT && errorCode != SpeechRecognizer.ERROR_NO_MATCH && errorCode != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+          if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            emit(json("type", "voice-input-error", "message", "Didn't hear clear speech. Tap Voice and speak again."));
+          } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
             emit(json("type", "voice-input-error", "message", "Could not recognize speech (code " + errorCode + "). Try again."));
           }
           maybeRestartWakeWord();
@@ -1129,7 +1155,7 @@ public class MainActivity extends Activity {
           if (wakeMode) {
             checkWakeWordMatch(matches);
             if (wakeWordEnabled && foreground && !speechDictationActive && !LiveVoiceService.running) {
-              mainHandler.postDelayed(() -> maybeRestartWakeWord(), 350L);
+              mainHandler.postDelayed(wakeRestartRunnable, 350L);
             }
             return;
           }
@@ -1194,7 +1220,11 @@ public class MainActivity extends Activity {
   }
 
   private void stopNativeSpeechRecognizer() {
-    mainHandler.removeCallbacksAndMessages(null);
+    mainHandler.removeCallbacks(wakeRestartRunnable);
+    if (pendingDictationRetry != null) {
+      mainHandler.removeCallbacks(pendingDictationRetry);
+      pendingDictationRetry = null;
+    }
     if (speechRecognizer != null) {
       try { speechRecognizer.cancel(); } catch (Exception ignored) {}
       try { speechRecognizer.destroy(); } catch (Exception ignored) {}
@@ -1505,12 +1535,19 @@ public class MainActivity extends Activity {
 
   @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(request, permissions, results);
+    pendingPermissionCode = 0;
     if (request == MobileActions.CONTACTS_REQUEST) { mobileActions.permissionResult(); return; }
     if (request == VOICE_INPUT_REQUEST) {
-      String lang = pendingVoiceLang;
-      pendingVoiceLang = null;
-      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginDictation(lang);
-      else emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
+      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (foreground) {
+          String lang = pendingVoiceLang;
+          pendingVoiceLang = null;
+          beginDictation(lang);
+        }
+      } else {
+        pendingVoiceLang = null;
+        emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
+      }
       return;
     }
     if (request == FULL_PERMISSIONS_REQUEST) {
@@ -1520,11 +1557,18 @@ public class MainActivity extends Activity {
     }
     if (request == LOCATION_PERMISSION_REQUEST) {
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
-      String locReqId = pendingLocationRequestId;
-      pendingLocationRequestId = null;
-      if (locReqId != null) {
-        if (hasLocationPermission() && foreground) fetchOneShotForegroundLocation(locReqId);
-        else emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
+      if (pendingLocationRequestId != null) {
+        if (hasLocationPermission()) {
+          if (foreground) {
+            String locReqId = pendingLocationRequestId;
+            pendingLocationRequestId = null;
+            fetchOneShotForegroundLocation(locReqId);
+          }
+        } else {
+          String locReqId = pendingLocationRequestId;
+          pendingLocationRequestId = null;
+          emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
+        }
       }
       return;
     }
@@ -1547,18 +1591,20 @@ public class MainActivity extends Activity {
     super.onPause();
     speechDictationActive = false;
     stopNativeSpeechRecognizer();
-    boolean keep = allowBackgroundLive;
+    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingLocationRequestId != null || pendingVoiceLang != null;
+    boolean keep = allowBackgroundLive || permissionShowing;
     if (web != null) {
-      web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + keep + ",permissionPrompt:" + (pendingLiveId != null) + "}}))", null);
+      web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);
       if (!keep) web.onPause();
     }
-    if (pendingLiveId == null && !keep) cancelLive();
+    if (pendingLiveId == null && !allowBackgroundLive && !permissionShowing) cancelLive();
     if (tts != null) tts.stop();
     abandonTtsFocus();
   }
 
   @Override protected void onResume() {
     foreground = true;
+    pendingPermissionCode = 0;
     super.onResume();
     syncAutoReplyForegroundService();
     if (pendingUiAction != null) {
@@ -1568,6 +1614,18 @@ public class MainActivity extends Activity {
     }
     if (pendingLiveId != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
       provisionLive(pendingLiveId);
+    }
+    if (pendingLocationRequestId != null) {
+      String locReqId = pendingLocationRequestId;
+      pendingLocationRequestId = null;
+      if (hasLocationPermission()) fetchOneShotForegroundLocation(locReqId);
+      else emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
+    }
+    if (pendingVoiceLang != null) {
+      String lang = pendingVoiceLang;
+      pendingVoiceLang = null;
+      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginDictation(lang);
+      else emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
     }
     if (web != null) {
       web.onResume();

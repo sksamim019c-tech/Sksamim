@@ -1795,7 +1795,27 @@ export default function MobileApp() {
     void loadAvatar(nativeState.quality, pmxUrl, texMapUrl);
   };
 
-  const getAmbientStyles = () => {
+  const getAmbientStyles = (dark = true) => {
+    if (!dark) {
+      switch (themeColor) {
+        case 'violet':
+          return 'bg-gradient-to-b from-violet-50 via-[#f5f3ff] to-[#eef2ff]';
+        case 'crimson':
+          return 'bg-gradient-to-b from-rose-50 via-[#fff1f2] to-[#fef2f2]';
+        case 'emerald':
+          return 'bg-gradient-to-b from-emerald-50 via-[#ecfdf5] to-[#f0fdf4]';
+        case 'gold':
+          return 'bg-gradient-to-b from-amber-50 via-[#fffbeb] to-[#fefce8]';
+        case 'rose':
+          return 'bg-gradient-to-b from-pink-50 via-[#fdf2f8] to-[#fff1f2]';
+        case 'celestial':
+          return 'bg-gradient-to-b from-sky-50 via-[#eff6ff] to-[#f0f9ff]';
+        case 'obsidian':
+        case 'charcoal':
+        default:
+          return 'bg-gradient-to-b from-[#f0f6fd] via-[#e9f2fc] to-[#f4f8fe]';
+      }
+    }
     switch (themeColor) {
       case 'violet':
         return 'bg-gradient-to-b from-purple-950/45 via-[#070514] to-[#020206]';
@@ -1832,6 +1852,10 @@ export default function MobileApp() {
           keyHover: 'hover:border-violet-400/45 hover:bg-violet-500/10',
           cta: 'from-violet-500 via-purple-500 to-indigo-500 shadow-[0_10px_30px_rgba(139,92,246,0.24)]',
           accentLink: 'text-violet-300 hover:text-violet-200',
+          headerBorder: 'border-slate-200/90 dark:border-violet-400/25',
+          activeChip: 'border-violet-500/55 bg-violet-500/15 text-violet-800 dark:text-violet-200',
+          accentPill: 'border-violet-500/35 bg-white/85 dark:bg-violet-500/12 text-violet-700 dark:text-violet-200 hover:border-violet-400/60',
+          sendBtn: 'bg-violet-600 dark:bg-violet-500/25 text-white dark:text-violet-100 border-violet-500/40 hover:bg-violet-700 dark:hover:bg-violet-500/35',
         };
       case 'crimson':
       case 'rose':
@@ -1847,6 +1871,10 @@ export default function MobileApp() {
           keyHover: 'hover:border-rose-400/45 hover:bg-rose-500/10',
           cta: 'from-rose-500 via-pink-500 to-orange-500 shadow-[0_10px_30px_rgba(244,63,94,0.22)]',
           accentLink: 'text-rose-300 hover:text-rose-200',
+          headerBorder: 'border-slate-200/90 dark:border-rose-400/25',
+          activeChip: 'border-rose-500/55 bg-rose-500/15 text-rose-800 dark:text-rose-200',
+          accentPill: 'border-rose-500/35 bg-white/85 dark:bg-rose-500/12 text-rose-700 dark:text-rose-200 hover:border-rose-400/60',
+          sendBtn: 'bg-rose-600 dark:bg-rose-500/25 text-white dark:text-rose-100 border-rose-500/40 hover:bg-rose-700 dark:hover:bg-rose-500/35',
         };
       case 'emerald':
         return {
@@ -1861,6 +1889,10 @@ export default function MobileApp() {
           keyHover: 'hover:border-emerald-400/45 hover:bg-emerald-500/10',
           cta: 'from-emerald-500 via-teal-500 to-cyan-500 shadow-[0_10px_30px_rgba(16,185,129,0.22)]',
           accentLink: 'text-emerald-300 hover:text-emerald-200',
+          headerBorder: 'border-slate-200/90 dark:border-emerald-400/25',
+          activeChip: 'border-emerald-500/55 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200',
+          accentPill: 'border-emerald-500/35 bg-white/85 dark:bg-emerald-500/12 text-emerald-700 dark:text-emerald-200 hover:border-emerald-400/60',
+          sendBtn: 'bg-emerald-600 dark:bg-emerald-500/25 text-white dark:text-emerald-100 border-emerald-500/40 hover:bg-emerald-700 dark:hover:bg-emerald-500/35',
         };
       case 'gold':
         return {
@@ -1875,6 +1907,10 @@ export default function MobileApp() {
           keyHover: 'hover:border-amber-400/45 hover:bg-amber-500/10',
           cta: 'from-amber-500 via-yellow-500 to-orange-500 shadow-[0_10px_30px_rgba(245,158,11,0.22)]',
           accentLink: 'text-amber-300 hover:text-amber-200',
+          headerBorder: 'border-slate-200/90 dark:border-amber-400/25',
+          activeChip: 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-200',
+          accentPill: 'border-amber-500/35 bg-white/85 dark:bg-amber-500/12 text-amber-700 dark:text-amber-200 hover:border-amber-400/60',
+          sendBtn: 'bg-amber-600 dark:bg-amber-500/25 text-white dark:text-amber-100 border-amber-500/40 hover:bg-amber-700 dark:hover:bg-amber-500/35',
         };
       case 'obsidian':
       case 'celestial':
@@ -1892,6 +1928,10 @@ export default function MobileApp() {
           keyHover: 'hover:border-cyan-400/45 hover:bg-cyan-500/10',
           cta: 'from-sky-500 via-cyan-500 to-indigo-500 shadow-[0_10px_30px_rgba(34,211,238,0.22)]',
           accentLink: 'text-cyan-300 hover:text-cyan-200',
+          headerBorder: 'border-slate-200/90 dark:border-cyan-400/20',
+          activeChip: 'border-cyan-500/55 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200',
+          accentPill: 'border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60',
+          sendBtn: 'bg-cyan-600 dark:bg-cyan-500/20 text-white dark:text-cyan-200 border-cyan-500/40 hover:bg-cyan-700 dark:hover:bg-cyan-500/35',
         };
     }
   })();
@@ -2057,7 +2097,7 @@ export default function MobileApp() {
         id="myraa-holographic-desktop"
         data-ui-motion={uiMotion ? 'full' : 'reduced'}
         className={`relative w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-2.5 sm:p-5 select-none ${
-          isDarkMode ? `bg-[#03060f] text-slate-100 ${getAmbientStyles()}` : 'bg-[#eff6fc] text-slate-900'
+          isDarkMode ? `bg-[#03060f] text-slate-100 ${getAmbientStyles(true)}` : `text-slate-900 ${getAmbientStyles(false)}`
         }`}
       >
         {/* Ambient grid lines in Dark mode */}
@@ -2070,7 +2110,7 @@ export default function MobileApp() {
         />
 
         {/* COMPACT TOP HEADER BAR */}
-        <header className="relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border border-slate-200/90 dark:border-cyan-400/20 bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0">
+        <header className={`relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border ${lockTheme.headerBorder} bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
             <img
               src={darkMaskLogo}
@@ -2184,9 +2224,9 @@ export default function MobileApp() {
                   setShowSettings(true);
                 }
               }}
-              className={`flex h-[38px] px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
+              className={`flex h-[40px] px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
                 showSettings
-                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  ? lockTheme.activeChip
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
               }`}
               title={`${BRAND_NAME} Configuration`}
@@ -2212,7 +2252,7 @@ export default function MobileApp() {
                 onClick={() => setShowLocationPortal(true)}
                 aria-label="MYRAA LOCATION"
                 title="MYRAA LOCATION — Live Places & Directions"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-mono font-medium whitespace-nowrap cursor-pointer transition ${lockTheme.accentPill}`}
               >
                 <MapPin size={14} />
                 <span>Location</span>
@@ -2635,9 +2675,9 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoice}
               aria-pressed={liveState !== 'disconnected'}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
                 liveState !== 'disconnected'
-                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100'
+                  ? lockTheme.activeChip
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/40'
               }`}
             >
@@ -2737,7 +2777,7 @@ export default function MobileApp() {
               type="submit"
               aria-label="Send message"
               disabled={liveState === 'connecting' || textBusy}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-600 dark:bg-cyan-500/20 text-white dark:text-cyan-200 border border-cyan-500/40 transition hover:bg-cyan-700 dark:hover:bg-cyan-500/35 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${lockTheme.sendBtn}`}
             >
               <Send size={15} />
             </button>
@@ -3063,20 +3103,20 @@ export default function MobileApp() {
 
         {/* Conversation History Modal */}
         {showHistoryModal && (
-          <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 p-4 sm:p-6 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/55 dark:bg-black/75 p-4 sm:p-6 backdrop-blur-sm">
             <section
               role="dialog"
               aria-modal="true"
               aria-label="Text conversation history"
-              className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-white/10 bg-[#0b0d14] p-5 sm:p-6 text-slate-200 shadow-2xl"
+              className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d14] p-5 sm:p-6 text-slate-900 dark:text-slate-200 shadow-2xl"
             >
               <header className="flex items-center justify-between">
-                <h2 className="text-lg font-display text-white">Conversation history</h2>
+                <h2 className="text-lg font-display text-slate-900 dark:text-white">Conversation history</h2>
                 <button
                   type="button"
                   aria-label="Close conversation history"
                   onClick={() => setShowHistoryModal(false)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -3089,11 +3129,11 @@ export default function MobileApp() {
                   <p className="text-slate-500">Your conversations will appear here.</p>
                 ) : (
                   nativeState.history.map((turn, i) => (
-                    <article key={`${turn.at ?? i}:${i}`} className="rounded-xl border border-white/5 bg-white/[0.02] p-3">
-                      <p className="mb-1 text-[10px] font-mono uppercase tracking-widest text-cyan-300/80">
+                    <article key={`${turn.at ?? i}:${i}`} className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02] p-3">
+                      <p className="mb-1 text-[10px] font-mono uppercase tracking-widest text-cyan-700 dark:text-cyan-300/80">
                         {turn.role === 'user' ? 'You' : BRAND_NAME}
                       </p>
-                      <p className="whitespace-pre-wrap break-words text-xs sm:text-sm text-slate-200">{turn.text}</p>
+                      <p className="whitespace-pre-wrap break-words text-xs sm:text-sm text-slate-800 dark:text-slate-200">{turn.text}</p>
                     </article>
                   ))
                 )}
@@ -3114,36 +3154,36 @@ export default function MobileApp() {
 
         {/* Character Studio Modal (Mobile-adapted) */}
         {showStudio && (
-          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/55 dark:bg-black/75 p-4 backdrop-blur-md">
             <section
               role="dialog"
               aria-modal="true"
               aria-label="Character Studio"
-              className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#07080d]/95 p-6 text-slate-200 shadow-2xl space-y-5 max-h-[88vh] overflow-y-auto"
+              className="w-full max-w-lg rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#07080d]/95 p-6 text-slate-900 dark:text-slate-200 shadow-2xl space-y-5 max-h-[88vh] overflow-y-auto"
             >
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-3">
                 <div className="flex items-center gap-2">
-                  <Sparkles size={18} className="text-cyan-300" />
-                  <h2 className="font-display text-lg font-medium text-white">Character Studio</h2>
+                  <Sparkles size={18} className="text-cyan-600 dark:text-cyan-300" />
+                  <h2 className="font-display text-lg font-medium text-slate-900 dark:text-white">Character Studio</h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowStudio(false)}
                   aria-label="Close studio"
-                  className="rounded-lg bg-white/5 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 dark:bg-white/5 p-1.5 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
-                <div className="text-xs font-medium text-white">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-4 space-y-2">
+                <div className="text-xs font-medium text-slate-900 dark:text-white">
                   Active Stage: {avatarLoaded ? customModelLabel || 'Evelyn (3D PMX)' : `${BRAND_NAME} Holographic Core`}
                 </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                   Import a local MMD character (.pmx and textures) from your phone storage, or switch theme atmosphere and poses. Imported models stay privately on your phone.
                 </p>
-                <label className="mt-2 inline-flex items-center gap-2 rounded-xl border border-cyan-400/30 bg-cyan-500/15 px-3.5 py-2 text-xs text-cyan-100 hover:bg-cyan-500/25 cursor-pointer">
+                <label className="mt-2 inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 dark:bg-cyan-500/15 px-3.5 py-2 text-xs text-cyan-800 dark:text-cyan-100 hover:bg-cyan-500/20 cursor-pointer">
                   <Upload size={14} />
                   <span>Import local .pmx character files</span>
                   <input
@@ -3154,18 +3194,18 @@ export default function MobileApp() {
                     className="hidden"
                   />
                 </label>
-                {customModelMessage && <p className="text-[11px] text-cyan-300">{customModelMessage}</p>}
+                {customModelMessage && <p className="text-[11px] text-cyan-700 dark:text-cyan-300">{customModelMessage}</p>}
               </div>
 
               <div className="space-y-2">
-                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-400">Poses &amp; Atmosphere</div>
+                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-slate-400">Poses &amp; Atmosphere</div>
                 <div className="flex flex-wrap gap-2">
                   {(['wave', 'sit', 'stand', 'smile', 'view'] as const).map((act) => (
                     <button
                       key={act}
                       type="button"
                       onClick={() => handleCharacterControl(act)}
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white hover:bg-white/15 cursor-pointer capitalize"
+                      className="min-h-[38px] rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-xs text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer capitalize"
                     >
                       {act === 'view' ? (fullBody ? 'Portrait' : 'Full body') : act}
                     </button>
@@ -3177,10 +3217,10 @@ export default function MobileApp() {
                       key={c}
                       type="button"
                       onClick={() => setThemeColor(c)}
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] capitalize cursor-pointer ${
+                      className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] capitalize cursor-pointer ${
                         themeColor === c
-                          ? 'border-cyan-400 bg-cyan-400/15 text-cyan-100'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                          ? lockTheme.activeChip
+                          : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/10'
                       }`}
                     >
                       {c}
@@ -3628,25 +3668,25 @@ function MobileOnboarding({
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/55 dark:bg-black/75 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label={`${BRAND_NAME} Welcome Setup`}
     >
-      <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[#07080d]/95 p-6 text-left shadow-2xl">
+      <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#07080d]/95 p-6 text-left text-slate-900 dark:text-white shadow-2xl">
         <div className="mb-5 flex gap-1.5">
           {steps.map((s, i) => (
-            <span key={s} className={`h-1 flex-1 rounded-full ${i <= stepIndex ? 'bg-cyan-400' : 'bg-white/10'}`} />
+            <span key={s} className={`h-1 flex-1 rounded-sm ${i <= stepIndex ? 'bg-cyan-500 dark:bg-cyan-400' : 'bg-slate-200 dark:bg-white/10'}`} />
           ))}
         </div>
 
         {step === 'welcome' && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2.5 text-cyan-300">
+            <div className="flex items-center gap-2.5 text-cyan-600 dark:text-cyan-300">
               <Sparkles size={20} />
-              <h2 className="font-display text-lg font-medium text-white">Hi, I&apos;m {BRAND_NAME}</h2>
+              <h2 className="font-display text-lg font-medium text-slate-900 dark:text-white">Hi, I&apos;m {BRAND_NAME}</h2>
             </div>
-            <p className="text-xs sm:text-sm leading-relaxed text-slate-300">
+            <p className="text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
               I&apos;m your {BRAND_NAME} companion on Android. I can chat in Hindi, Bengali, Hinglish or English, open apps, search YouTube and prepare WhatsApp drafts with your permission.
             </p>
           </div>
@@ -3654,13 +3694,13 @@ function MobileOnboarding({
 
         {step === 'ai' && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2.5 text-cyan-300">
+            <div className="flex items-center gap-2.5 text-cyan-600 dark:text-cyan-300">
               <Brain size={20} />
-              <h2 className="font-display text-lg font-medium text-white">My brain</h2>
+              <h2 className="font-display text-lg font-medium text-slate-900 dark:text-white">My brain</h2>
             </div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
-              <div className="text-sm text-white">Brain: {nativeState.model === 'auto' ? 'Auto (recommended)' : nativeState.model}</div>
-              <div className="mt-1 text-xs text-slate-400">
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-4 py-3">
+              <div className="text-sm text-slate-900 dark:text-white">Brain: {nativeState.model === 'auto' ? 'Auto (recommended)' : nativeState.model}</div>
+              <div className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                 {nativeState.keyConfigured ? 'Gemini API key saved in Android Keystore.' : 'Add your Gemini key in Settings → AI models & keys.'}
               </div>
             </div>
@@ -3669,21 +3709,21 @@ function MobileOnboarding({
 
         {step === 'presence' && (
           <div className="space-y-3">
-            <h2 className="font-display text-lg font-medium text-white">How chatty should I be?</h2>
-            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
-              <span className="text-sm text-white">Proactivity</span>
+            <h2 className="font-display text-lg font-medium text-slate-900 dark:text-white">How chatty should I be?</h2>
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-4 py-3">
+              <span className="text-sm text-slate-900 dark:text-white">Proactivity</span>
               <select
                 value={ext.proactivity}
                 onChange={(e) => onExtChange({ proactivity: e.target.value as MobileExtendedSettings['proactivity'] })}
-                className="rounded-lg border border-white/10 bg-black/40 px-2 py-1 text-xs text-white"
+                className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 text-xs text-slate-900 dark:text-white"
               >
                 <option value="quiet">Quiet</option>
                 <option value="balanced">Balanced</option>
                 <option value="lively">Lively</option>
               </select>
             </div>
-            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
-              <span className="text-sm text-white">Animations</span>
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-4 py-3">
+              <span className="text-sm text-slate-900 dark:text-white">Animations</span>
               <input
                 type="checkbox"
                 checked={ext.animations}
@@ -3696,11 +3736,11 @@ function MobileOnboarding({
 
         {step === 'done' && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2.5 text-cyan-300">
+            <div className="flex items-center gap-2.5 text-cyan-600 dark:text-cyan-300">
               <PartyPopper size={20} />
-              <h2 className="font-display text-lg font-medium text-white">All set</h2>
+              <h2 className="font-display text-lg font-medium text-slate-900 dark:text-white">All set</h2>
             </div>
-            <p className="text-xs sm:text-sm leading-relaxed text-slate-300">
+            <p className="text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
               Tap the voice button to start Live talk, or type below. Everything can be configured anytime in Settings.
             </p>
           </div>
@@ -3711,7 +3751,7 @@ function MobileOnboarding({
             <button
               type="button"
               onClick={() => setStepIndex((i) => i - 1)}
-              className="flex items-center gap-1 rounded-xl px-3 py-2 text-xs text-slate-400 hover:text-white cursor-pointer"
+              className="flex min-h-[40px] items-center gap-1 rounded-xl px-3 py-2 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
             >
               <ArrowLeft size={14} /> Back
             </button>
@@ -3719,7 +3759,7 @@ function MobileOnboarding({
             <button
               type="button"
               onClick={onFinish}
-              className="rounded-xl px-3 py-2 text-xs text-slate-500 hover:text-slate-300 cursor-pointer"
+              className="min-h-[40px] rounded-xl px-3 py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-300 cursor-pointer"
             >
               Skip setup
             </button>
@@ -3728,7 +3768,7 @@ function MobileOnboarding({
             <button
               type="button"
               onClick={onFinish}
-              className="flex items-center gap-1 rounded-xl border border-cyan-300/40 bg-cyan-400/20 px-4 py-2 text-xs font-medium text-cyan-50 hover:bg-cyan-400/30 cursor-pointer"
+              className="flex min-h-[40px] items-center gap-1 rounded-xl border border-cyan-500/45 bg-cyan-500/15 dark:border-cyan-300/40 dark:bg-cyan-400/20 px-4 py-2 text-xs font-medium text-cyan-900 dark:text-cyan-50 hover:bg-cyan-500/25 cursor-pointer"
             >
               Start <ArrowRight size={14} />
             </button>
@@ -3736,7 +3776,7 @@ function MobileOnboarding({
             <button
               type="button"
               onClick={() => setStepIndex((i) => i + 1)}
-              className="flex items-center gap-1 rounded-xl border border-cyan-300/40 bg-cyan-400/20 px-4 py-2 text-xs font-medium text-cyan-50 hover:bg-cyan-400/30 cursor-pointer"
+              className="flex min-h-[40px] items-center gap-1 rounded-xl border border-cyan-500/45 bg-cyan-500/15 dark:border-cyan-300/40 dark:bg-cyan-400/20 px-4 py-2 text-xs font-medium text-cyan-900 dark:text-cyan-50 hover:bg-cyan-500/25 cursor-pointer"
             >
               Next <ArrowRight size={14} />
             </button>

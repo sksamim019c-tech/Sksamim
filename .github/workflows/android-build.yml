@@ -145,12 +145,17 @@ jobs:
             echo "Skipping test:mobile-actions (script not defined in package.json)."
           fi
 
+          HAS_V2_TEST=$(node -e "const p=require('./package.json'); console.log(p.scripts && p.scripts['test:v2'] ? '1' : '0')")
+          if [ "$HAS_V2_TEST" = "1" ]; then
+            npm run test:v2 2>&1 | tee -a artifacts/android/build-checks.log
+          fi
+
       - name: Clean Previous APK Artifacts
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf artifacts/android/*.apk artifacts/android/*.sha256
+          rm -rf artifacts/android/*.apk artifacts/android/*.sha256 android/app/src/main/assets
 
       - name: Build Android APK (Direct)
         working-directory: ${{ env.PROJECT_DIR }}
@@ -214,9 +219,11 @@ jobs:
           if [ ! -d "$TOOLS_DIR" ]; then
             TOOLS_DIR=$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -r | head -n 1)
           fi
+          ZIPALIGN="$TOOLS_DIR/zipalign"
           APKSIGNER="$TOOLS_DIR/apksigner"
           AAPT2="$TOOLS_DIR/aapt2"
 
+          "$ZIPALIGN" -c -v 4 "$DEST" >/dev/null
           "$APKSIGNER" verify --verbose "$DEST"
           BADGING_FULL=$("$AAPT2" dump badging "$DEST" 2>&1 || true)
           PKG_SUMMARY=$(printf '%s\n' "$BADGING_FULL" | sed -n '1,3p')
