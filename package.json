@@ -35,6 +35,8 @@
     "test:desktop-transport": "node --import tsx --test tests/desktopTransport.test.ts",
     "test": "npm run lint && npm run test:agent && npm run test:characters && npm run test:physics && npm run test:companion && npm run test:locomotion && npm run test:desktop-transport && npm run test:v2 && npm run test:cognition && npm run test:api-hub && npm run test:screen-vision && npm run test:real-browser && npm run test:mobile-actions && npm run test:python",
     "build:android": "pwsh -NoProfile -File scripts/build-android.ps1",
+    "build:android:direct": "node scripts/build-android.mjs",
+    "build:mobile-assets": "vite build --config vite.mobile.config.ts && node --import tsx scripts/export-mobile-personality.ts",
     "audit:models": "node --import tsx scripts/inventory-models.ts",
     "import:character": "tsx tools/import-character.ts",
     "test:mobile-actions": "node --import tsx --test tests/mobile-actions.test.ts"

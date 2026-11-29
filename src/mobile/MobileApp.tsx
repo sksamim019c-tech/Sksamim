@@ -32,6 +32,9 @@ import {
   History,
   PauseCircle,
   MapPin,
+  Lock,
+  Unlock,
+  Eye,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -82,6 +85,7 @@ import {
   type DeviceSnapshot,
   type MobileBridge,
   type MobileExtendedSettings,
+  type MobileThemeAccent,
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
@@ -293,7 +297,7 @@ export default function MobileApp() {
   const [liveState, setLiveState] = useState<LiveState>('disconnected');
   const [textBusy, setTextBusy] = useState(false);
   const [localSpeaking, setLocalSpeaking] = useState(false);
-  const [themeColor, setThemeColor] = useState<string>('charcoal');
+  const themeColor: MobileThemeAccent = ext.themeColor ?? 'obsidian';
   const [activeEmotion, setActiveEmotion] = useState<MyraaEmotion>('idle');
   const [characterState, setCharacterState] = useState<'idle' | 'thinking' | 'talking'>('idle');
   const [userCaption, setUserCaption] = useState('');
@@ -324,6 +328,10 @@ export default function MobileApp() {
   const [gateKeyInput, setGateKeyInput] = useState('');
   const [gateBusy, setGateBusy] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
+  const [showGateKey, setShowGateKey] = useState(false);
+  const [isVaultLocked, setIsVaultLocked] = useState<boolean>(() => Boolean(ext.appLockEnabled && ext.appLockPin));
+  const [lockPinInput, setLockPinInput] = useState('');
+  const [lockPinError, setLockPinError] = useState<string | null>(null);
 
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsStatus, setSettingsStatus] = useState('');
@@ -405,6 +413,13 @@ export default function MobileApp() {
       return next;
     });
   }, []);
+
+  const setThemeColor = useCallback(
+    (next: MobileThemeAccent) => {
+      updateExt({ themeColor: next });
+    },
+    [updateExt],
+  );
 
   const speakWithAssistantVoice = useCallback(
     (text: string) => {
@@ -1747,20 +1762,22 @@ export default function MobileApp() {
   const getAmbientStyles = () => {
     switch (themeColor) {
       case 'violet':
-        return 'from-purple-950/40 via-violet-950/20 to-slate-950';
+        return 'bg-gradient-to-b from-purple-950/45 via-[#070514] to-[#020206]';
       case 'crimson':
-        return 'from-red-950/40 via-orange-950/20 to-slate-950';
+        return 'bg-gradient-to-b from-rose-950/40 via-[#120409] to-[#030204]';
       case 'emerald':
-        return 'from-emerald-950/40 via-teal-950/20 to-slate-950';
+        return 'bg-gradient-to-b from-emerald-950/40 via-[#03120e] to-[#020504]';
       case 'celestial':
-        return 'from-sky-950/45 via-indigo-950/25 to-slate-950';
+        return 'bg-gradient-to-b from-sky-950/45 via-[#051024] to-[#02050c]';
       case 'gold':
-        return 'from-amber-950/30 via-yellow-950/15 to-slate-950';
+        return 'bg-gradient-to-b from-amber-950/35 via-[#120c04] to-[#040302]';
       case 'rose':
-        return 'from-rose-950/40 via-pink-950/20 to-slate-950';
+        return 'bg-gradient-to-b from-pink-950/40 via-[#14050e] to-[#040204]';
+      case 'obsidian':
+        return 'bg-gradient-to-b from-[#071124] via-[#030712] to-[#010308]';
       case 'charcoal':
       default:
-        return 'from-slate-900/50 via-slate-950/30 to-slate-950';
+        return 'bg-gradient-to-b from-slate-900/60 via-[#04060d] to-[#020307]';
     }
   };
 
@@ -2001,6 +2018,22 @@ export default function MobileApp() {
                       : 'AUTO'}
               </span>
             </button>
+
+            {ext.appLockEnabled && ext.appLockPin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLockPinInput('');
+                  setLockPinError(null);
+                  setIsVaultLocked(true);
+                }}
+                aria-label="Lock screen"
+                title="Lock screen"
+                className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/20 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
+              >
+                <Lock size={15} />
+              </button>
+            )}
 
             {/* Dark / Light Mode Toggle */}
             <button
@@ -3014,7 +3047,7 @@ export default function MobileApp() {
                   ))}
                 </div>
                 <div className="flex flex-wrap gap-2 pt-2">
-                  {['charcoal', 'violet', 'crimson', 'emerald', 'celestial', 'gold', 'rose'].map((c) => (
+                  {(['obsidian', 'charcoal', 'violet', 'crimson', 'emerald', 'celestial', 'gold', 'rose'] as MobileThemeAccent[]).map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -3073,6 +3106,11 @@ export default function MobileApp() {
           onRefreshBackgroundStatus={refreshBackgroundStatus}
           onGrantFullPermissions={handleGrantFullPermissions}
           onTestAiVoice={handleTestAiVoice}
+          onLockNow={() => {
+            setLockPinInput('');
+            setLockPinError(null);
+            setIsVaultLocked(true);
+          }}
         />
 
         {/* Separate Dedicated MYRAA LOCATION Intelligence Portal */}
@@ -3088,9 +3126,18 @@ export default function MobileApp() {
           onSpeakText={speakWithAssistantVoice}
         />
 
-        {/* First-run API Key Gate (allows offline bypass too) */}
+        {/* First-run Obsidian Security Keystore Gate (allows offline bypass too) */}
         {showGate && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#050509]/95 p-4 text-white backdrop-blur-xl">
+          <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-[#02040b]/96 p-4 text-white backdrop-blur-2xl">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,rgba(56,189,248,0.14),transparent_58%)]"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(56,189,248,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(56,189,248,0.03)_1px,transparent_1px)] bg-[size:28px_28px]"
+            />
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -3112,39 +3159,65 @@ export default function MobileApp() {
                   fallbackAllowed: nativeState.fallbackAllowed !== false,
                 });
               }}
-              className="relative z-10 w-[min(92vw,440px)] rounded-3xl border border-white/10 bg-white/[0.04] p-6 sm:p-8 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl"
+              className="relative z-10 w-[min(92vw,440px)] rounded-2xl border border-cyan-400/20 bg-[#070b16]/92 p-6 sm:p-8 shadow-[0_32px_90px_rgba(0,0,0,0.8)] backdrop-blur-2xl"
             >
-              <div className="mb-5 flex flex-col items-center text-center">
-                <img
-                  src={darkMaskLogo}
-                  alt={BRAND_NAME}
-                  className="mb-3 h-14 w-14 rounded-2xl object-cover ring-1 ring-cyan-400/40"
-                />
-                <h1 className="text-xl font-semibold tracking-tight">Welcome to {BRAND_NAME}</h1>
-                <p className="mt-2 text-xs sm:text-sm leading-relaxed text-white/60">
-                  {BRAND_NAME} runs on your own Google Gemini API key. Paste it below to start chatting. It is encrypted inside Android Keystore.
+              <div className="mb-6 flex flex-col items-center text-center">
+                <div className="relative mb-4 flex h-20 w-20 items-center justify-center">
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full border border-cyan-400/35 border-t-cyan-300 animate-[spin_9s_linear_infinite]"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-1.5 rounded-full border border-indigo-400/25 border-b-indigo-300 animate-[spin_6s_linear_infinite_reverse]"
+                  />
+                  <img
+                    src={darkMaskLogo}
+                    alt={BRAND_NAME}
+                    className="h-14 w-14 rounded-full object-cover ring-1 ring-cyan-400/50"
+                  />
+                </div>
+                <span className="font-mono text-[10px] uppercase tracking-[0.26em] text-cyan-300/80">
+                  Android Keystore · AES-256-GCM
+                </span>
+                <h1 className="mt-1.5 font-display text-xl font-semibold tracking-tight text-white">
+                  Unlock {BRAND_NAME}
+                </h1>
+                <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-400">
+                  Connect your Google Gemini API key to activate intelligence. Your key stays hardware-encrypted inside this phone.
                 </p>
               </div>
 
               <label
                 htmlFor="gate-gemini-key"
-                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-300"
+                className="mb-1.5 flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-300"
               >
-                Gemini API key
+                <span>Gemini API key</span>
+                <span className="text-[10px] text-cyan-400/80">Hardware Sealed</span>
               </label>
-              <input
-                id="gate-gemini-key"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={gateKeyInput}
-                onChange={(e) => setGateKeyInput(e.target.value)}
-                placeholder="AQ.… or AIza…"
-                className="w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none transition focus:border-indigo-400/60"
-              />
+              <div className="relative flex items-center">
+                <input
+                  id="gate-gemini-key"
+                  type={showGateKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={gateKeyInput}
+                  onChange={(e) => setGateKeyInput(e.target.value)}
+                  placeholder="AQ.… or AIza…"
+                  className="w-full rounded-xl border border-white/15 bg-[#03050c]/90 py-3 pl-4 pr-11 font-mono text-sm text-white outline-none transition focus:border-cyan-400/60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGateKey((v) => !v)}
+                  aria-label={showGateKey ? 'Hide API key' : 'Show API key'}
+                  className="absolute right-2 flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-white/5 hover:text-white cursor-pointer"
+                >
+                  {showGateKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
 
               {gateError && (
-                <p role="alert" className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300 ring-1 ring-red-500/20">
+                <p role="alert" className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                   {gateError}
                 </p>
               )}
@@ -3152,14 +3225,16 @@ export default function MobileApp() {
               <button
                 type="submit"
                 disabled={gateBusy || !gateKeyInput.trim()}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 via-cyan-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(34,211,238,0.22)] transition hover:brightness-110 disabled:opacity-40 cursor-pointer"
               >
                 {gateBusy ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" /> Verifying…
+                    <Loader2 className="h-4 w-4 animate-spin" /> Verifying Keystore…
                   </>
                 ) : (
-                  'Continue'
+                  <>
+                    <KeyRound className="h-4 w-4" /> Unlock &amp; Continue
+                  </>
                 )}
               </button>
 
@@ -3173,24 +3248,161 @@ export default function MobileApp() {
                   }
                   setOfflineBypass(true);
                 }}
-                className="mt-2.5 w-full rounded-xl border border-white/10 px-4 py-2 text-xs sm:text-sm text-slate-300 hover:bg-white/5 cursor-pointer"
+                className="mt-2.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2.5 text-xs sm:text-sm text-slate-300 hover:bg-white/[0.06] cursor-pointer"
               >
                 Use the character without AI
               </button>
 
-              <div className="mt-4 flex items-center justify-between text-xs text-white/40">
+              <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5" /> Stored locally only
+                  <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" /> Stored locally only
                 </span>
                 <button
                   type="button"
                   onClick={() => openExternalUrl('https://aistudio.google.com/app/apikey')}
-                  className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 cursor-pointer"
                 >
                   Get a Gemini key <ExternalLink className="h-3.5 w-3.5" />
                 </button>
               </div>
             </form>
+          </div>
+        )}
+
+        {/* Obsidian Vault PIN Lock Screen */}
+        {isVaultLocked && Boolean(ext.appLockEnabled && ext.appLockPin) && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${BRAND_NAME} Security Lock`}
+            className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#02040a]/98 p-5 text-white backdrop-blur-2xl"
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_22%,rgba(56,189,248,0.16),transparent_60%)]"
+            />
+            <div className="relative z-10 w-[min(92vw,360px)] rounded-2xl border border-cyan-400/20 bg-[#070b16]/94 p-6 text-center shadow-[0_32px_90px_rgba(0,0,0,0.85)]">
+              <div className="relative mx-auto mb-4 flex h-20 w-20 items-center justify-center">
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full border border-cyan-400/40 border-t-cyan-300 animate-[spin_8s_linear_infinite]"
+                />
+                <img
+                  src={darkMaskLogo}
+                  alt={BRAND_NAME}
+                  className="h-14 w-14 rounded-full object-cover ring-1 ring-cyan-400/50"
+                />
+                <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-cyan-400/40 bg-[#070b16] text-cyan-300">
+                  <Lock size={13} />
+                </span>
+              </div>
+
+              <span className="font-mono text-[10px] uppercase tracking-[0.26em] text-cyan-300/80">
+                Obsidian Vault · Protected
+              </span>
+              <h2 className="mt-1 font-display text-lg font-semibold tracking-tight text-white">
+                Enter Security PIN
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Unlock {BRAND_NAME} to continue your session.
+              </p>
+
+              {/* PIN Progress Dots */}
+              <div className="my-5 flex items-center justify-center gap-2.5" aria-hidden="true">
+                {Array.from({ length: Math.max(4, ext.appLockPin?.length || 4) }).map((_, i) => (
+                  <span
+                    key={i}
+                    className={`h-3 w-3 rounded-full border transition-all ${
+                      i < lockPinInput.length
+                        ? 'scale-110 border-cyan-300 bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.65)]'
+                        : 'border-white/20 bg-white/5'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              {lockPinError && (
+                <p role="alert" className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
+                  {lockPinError}
+                </p>
+              )}
+
+              {/* Tactile 48px Touch Keypad */}
+              <div className="grid grid-cols-3 gap-2">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    onClick={() => {
+                      const nextPin = `${lockPinInput}${digit}`.slice(0, 8);
+                      setLockPinError(null);
+                      if (nextPin === ext.appLockPin) {
+                        setLockPinInput('');
+                        setIsVaultLocked(false);
+                      } else {
+                        setLockPinInput(nextPin);
+                      }
+                    }}
+                    className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white hover:border-cyan-400/45 hover:bg-cyan-500/10 active:scale-95 transition cursor-pointer"
+                  >
+                    {digit}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockPinInput('');
+                    setLockPinError(null);
+                  }}
+                  className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.02] font-mono text-xs uppercase text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPin = `${lockPinInput}0`.slice(0, 8);
+                    setLockPinError(null);
+                    if (nextPin === ext.appLockPin) {
+                      setLockPinInput('');
+                      setIsVaultLocked(false);
+                    } else {
+                      setLockPinInput(nextPin);
+                    }
+                  }}
+                  className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white hover:border-cyan-400/45 hover:bg-cyan-500/10 active:scale-95 transition cursor-pointer"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockPinError(null);
+                    setLockPinInput((prev) => prev.slice(0, -1));
+                  }}
+                  className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.02] font-mono text-xs uppercase text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Del
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (lockPinInput === ext.appLockPin) {
+                    setLockPinInput('');
+                    setLockPinError(null);
+                    setIsVaultLocked(false);
+                  } else {
+                    setLockPinError('Incorrect PIN. Please try again.');
+                    setLockPinInput('');
+                  }
+                }}
+                className="mt-3 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 cursor-pointer"
+              >
+                <Unlock size={15} /> Unlock Vault
+              </button>
+            </div>
           </div>
         )}
 

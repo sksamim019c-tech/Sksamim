@@ -72,6 +72,20 @@ function getThemePalette(themeColor: string, isDarkMode: boolean) {
         glowCss: "from-pink-500/25 via-cyan-500/10 to-transparent",
         textAccent: isDarkMode ? "#f9a8d4" : "#be185d",
       };
+    case "obsidian":
+      return {
+        primary: isDarkMode ? 0x38bdf8 : 0x0284c7,
+        secondary: isDarkMode ? 0x818cf8 : 0x4f46e5,
+        glowCss: "from-sky-500/25 via-indigo-500/15 to-transparent",
+        textAccent: isDarkMode ? "#7dd3fc" : "#0369a1",
+      };
+    case "celestial":
+      return {
+        primary: isDarkMode ? 0x38bdf8 : 0x0284c7,
+        secondary: isDarkMode ? 0x22d3ee : 0x0ea5e9,
+        glowCss: "from-sky-500/25 via-cyan-500/15 to-transparent",
+        textAccent: isDarkMode ? "#67e8f9" : "#0369a1",
+      };
     default:
       return {
         primary: isDarkMode ? 0x22d3ee : 0x0284c7,

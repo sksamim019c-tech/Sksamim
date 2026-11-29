@@ -9,8 +9,6 @@ on:
         type: boolean
         default: true
   push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -21,10 +19,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
-      NPM_CONFIG_CACHE: ${{ runner.temp }}\npm-cache
+      NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
     steps:
       - name: Checkout Repository
@@ -38,7 +37,7 @@ jobs:
       - name: Cache npm Packages
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}\npm-cache
+          path: ${{ runner.temp }}/npm-cache
           key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json', '**/package.json', '**/DARK-MYRAA-NYRA-STYLE-SOURCE.zip') }}
           restore-keys: |
             ${{ runner.os }}-npm-
@@ -53,228 +52,177 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android Packages
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          if ($LASTEXITCODE -ne 0) {
-            throw "ERROR: sdkmanager failed while installing Android 35 SDK packages."
-          }
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/35.0.0/aapt2" ]; then
+            yes | sdkmanager --licenses >/dev/null || true
+            sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          else
+            echo "Android 35 platform and build-tools 35.0.0 already present."
+          fi
 
       - name: Check Project Files
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $projectDir = $null
-          if ((Test-Path "package.json") -and (Test-Path "scripts/build-android.ps1")) {
-            $projectDir = "."
-          } elseif (Test-Path "myraa_exact/package.json") {
-            $projectDir = "myraa_exact"
-          } elseif (Test-Path "DARK-MYRAA-NYRA-STYLE-SOURCE.zip") {
-            Write-Host "Extracting DARK-MYRAA-NYRA-STYLE-SOURCE.zip..."
-            Expand-Archive -Path "DARK-MYRAA-NYRA-STYLE-SOURCE.zip" -DestinationPath "." -Force
-            if (Test-Path "myraa_exact/package.json") {
-              $projectDir = "myraa_exact"
-            } elseif (Test-Path "package.json") {
-              $projectDir = "."
-            }
-          }
+          set -euo pipefail
+          PROJECT_DIR=""
+          if [ -f "package.json" ] && { [ -f "scripts/build-android.mjs" ] || [ -f "scripts/build-android.ps1" ]; }; then
+            PROJECT_DIR="."
+          elif [ -f "myraa_exact/package.json" ]; then
+            PROJECT_DIR="myraa_exact"
+          elif [ -f "DARK-MYRAA-NYRA-STYLE-SOURCE.zip" ]; then
+            echo "Extracting DARK-MYRAA-NYRA-STYLE-SOURCE.zip..."
+            unzip -oq DARK-MYRAA-NYRA-STYLE-SOURCE.zip -d .
+            if [ -f "myraa_exact/package.json" ]; then
+              PROJECT_DIR="myraa_exact"
+            elif [ -f "package.json" ]; then
+              PROJECT_DIR="."
+            fi
+          fi
 
-          if (!$projectDir) {
-            throw "ERROR: Could not locate package.json and scripts/build-android.ps1 at repository root, in myraa_exact/, or in DARK-MYRAA-NYRA-STYLE-SOURCE.zip."
-          }
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Could not locate package.json and Android build scripts." >&2
+            exit 1
+          fi
 
-          foreach ($requiredFile in @(
-            "scripts/build-android.ps1",
-            "vite.mobile.config.ts",
-            "mobile.html",
-            "android/app/src/main/AndroidManifest.xml"
-          )) {
-            $full = Join-Path $projectDir $requiredFile
-            if (!(Test-Path $full)) {
-              throw "ERROR: Required build file '$requiredFile' is missing under '$projectDir'."
-            }
-          }
+          for req in "vite.mobile.config.ts" "mobile.html" "android/app/src/main/AndroidManifest.xml"; do
+            if [ ! -f "$PROJECT_DIR/$req" ]; then
+              echo "ERROR: Required build file '$req' is missing under '$PROJECT_DIR'." >&2
+              exit 1
+            fi
+          done
 
-          if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
-            throw "ERROR: ANDROID_HOME is not set."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-            throw "ERROR: JAVA_HOME is not set."
-          }
+          if [ ! -f "$PROJECT_DIR/scripts/build-android.mjs" ] && [ ! -f "$PROJECT_DIR/scripts/build-android.ps1" ]; then
+            echo "ERROR: Neither scripts/build-android.mjs nor scripts/build-android.ps1 exists under '$PROJECT_DIR'." >&2
+            exit 1
+          fi
 
-          if (!(Test-Path (Join-Path $projectDir "assets/characters/evelyn"))) {
-            Write-Warning "assets/characters/evelyn is not present; building APK without bundled 3D character assets."
-          }
+          if [ ! -d "$PROJECT_DIR/assets/characters/evelyn" ]; then
+            echo "::warning::assets/characters/evelyn is not present; building APK without bundled 3D character assets."
+          fi
 
-          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path "package-lock.json") {
-            npm ci
-          } else {
-            npm install
-          }
-          if ($LASTEXITCODE -ne 0) {
-            throw "ERROR: npm dependency installation failed."
-          }
+          set -euo pipefail
+          if [ -f "package-lock.json" ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Run Pre-Build TypeScript & Mobile Checks
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path "tsconfig.json") {
+          set -euo pipefail
+          if [ -f "tsconfig.json" ]; then
             npx tsc --noEmit
-            if ($LASTEXITCODE -ne 0) {
-              throw "ERROR: TypeScript type check failed."
-            }
-          }
-
-          $pkg = Get-Content -Path "package.json" -Raw | ConvertFrom-Json
-          if ($pkg.scripts -and $pkg.scripts.'test:mobile-actions') {
+          fi
+          HAS_TEST=$(node -e "const p=require('./package.json'); console.log(p.scripts && p.scripts['test:mobile-actions'] ? '1' : '0')")
+          if [ "$HAS_TEST" = "1" ]; then
             npm run test:mobile-actions
-            if ($LASTEXITCODE -ne 0) {
-              throw "ERROR: Mobile regression test suite failed."
-            }
-          } else {
-            Write-Host "Skipping test:mobile-actions (script not defined in package.json)."
-          }
+          else
+            echo "Skipping test:mobile-actions (script not defined in package.json)."
+          fi
 
       - name: Clean Previous APK Artifacts
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path "artifacts/android") {
-            Get-ChildItem -Path "artifacts/android" -File -ErrorAction SilentlyContinue |
-              Where-Object { $_.Extension -in @('.apk', '.sha256') } |
-              Remove-Item -Force
-          }
+          set -euo pipefail
+          rm -rf artifacts/android/*.apk artifacts/android/*.sha256
 
-      - name: Build Android APK
+      - name: Build Android APK (Direct)
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          & ./scripts/build-android.ps1 -SdkRoot $env:ANDROID_HOME -JavaRoot $env:JAVA_HOME
-          if ($LASTEXITCODE -ne 0) {
-            throw "ERROR: scripts/build-android.ps1 exited with code $LASTEXITCODE."
-          }
+          set -euo pipefail
+          if [ -f "scripts/build-android.mjs" ]; then
+            node scripts/build-android.mjs
+          else
+            pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-android.ps1 -SdkRoot "$ANDROID_HOME" -JavaRoot "$JAVA_HOME"
+          fi
 
       - name: Verify APK, Signature & Checksum
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $apk = Get-ChildItem -Path "artifacts/android" -Filter "*.apk" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notin @("DARK-MYRAA.apk", "unsigned.apk", "aligned.apk") } |
-            Sort-Object LastWriteTimeUtc -Descending |
-            Select-Object -First 1
+          set -euo pipefail
+          mkdir -p artifacts/android
+          DEST="artifacts/android/DARK-MYRAA.apk"
 
-          if (!$apk) {
-            $apk = Get-ChildItem -Path "." -Filter "*.apk" -Recurse -File |
-              Where-Object { $_.FullName -notmatch "\\node_modules\\" -and $_.Name -notin @("unsigned.apk", "aligned.apk") } |
-              Sort-Object LastWriteTimeUtc -Descending |
-              Select-Object -First 1
-          }
+          if [ ! -f "$DEST" ]; then
+            FOUND=$(find . -maxdepth 5 -name "*.apk" ! -path "*/node_modules/*" ! -name "unsigned.apk" ! -name "aligned.apk" | head -n 1 || true)
+            if [ -z "$FOUND" ]; then
+              echo "BUILD FAILED: No APK file was generated." >&2
+              exit 1
+            fi
+            cp -f "$FOUND" "$DEST"
+          fi
 
-          if (!$apk) {
-            throw "BUILD FAILED: No APK file was generated."
-          }
+          SIZE_BYTES=$(wc -c < "$DEST")
+          if [ "$SIZE_BYTES" -lt 102400 ]; then
+            echo "BUILD FAILED: Generated APK size ($SIZE_BYTES bytes) is unexpectedly small." >&2
+            exit 1
+          fi
 
-          $outDir = Join-Path (Get-Location).Path "artifacts/android"
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          $dest = Join-Path $outDir "DARK-MYRAA.apk"
-          if ($apk.FullName -ne $dest) {
-            Copy-Item $apk.FullName $dest -Force
-          }
+          python3 - "$DEST" <<'PYEOF'
+          import sys, zipfile, re
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path, 'r') as zf:
+              names = zf.namelist()
+          if not any(re.match(r'^classes\d*\.dex$', n) for n in names):
+              raise SystemExit('BUILD FAILED: APK is missing compiled DEX bytecode (classes.dex).')
+          if 'AndroidManifest.xml' not in names:
+              raise SystemExit('BUILD FAILED: APK is missing AndroidManifest.xml.')
+          if 'assets/mobile.html' not in names:
+              raise SystemExit('BUILD FAILED: APK is missing assets/mobile.html.')
+          if any('\\' in n for n in names):
+              raise SystemExit('BUILD FAILED: APK contains unnormalized backslash ZIP entries.')
+          print(f'Verified {len(names)} ZIP entries inside {apk_path}.')
+          PYEOF
 
-          $apkItem = Get-Item -LiteralPath $dest
-          if ($apkItem.Length -lt 102400) {
-            throw "BUILD FAILED: Generated APK size ($($apkItem.Length) bytes) is unexpectedly small."
-          }
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/35.0.0/apksigner"
+          AAPT2="$SDK_ROOT/build-tools/35.0.0/aapt2"
 
-          Add-Type -AssemblyName System.IO.Compression
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [IO.Compression.ZipFile]::OpenRead($dest)
-          try {
-            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
-          } finally {
-            $archive.Dispose()
-          }
+          "$APKSIGNER" verify --verbose "$DEST"
+          PKG_SUMMARY=$("$AAPT2" dump badging "$DEST" | head -n 3 || echo "com.myraa.mobile")
 
-          if (-not ($entries | Where-Object { $_ -match '^classes\d*\.dex$' })) {
-            throw "BUILD FAILED: APK is missing compiled DEX bytecode (classes.dex)."
-          }
-          if (-not ($entries -contains 'AndroidManifest.xml')) {
-            throw "BUILD FAILED: APK is missing AndroidManifest.xml."
-          }
-          if (-not ($entries -contains 'assets/mobile.html')) {
-            throw "BUILD FAILED: APK is missing bundled web entry assets/mobile.html."
-          }
-          if ($entries | Where-Object { $_.Contains('\') }) {
-            throw "BUILD FAILED: APK contains unnormalized Windows backslash ZIP entries."
-          }
+          SHA256=$(sha256sum "$DEST" | awk '{print $1}')
+          echo "$SHA256  DARK-MYRAA.apk" > "artifacts/android/DARK-MYRAA.apk.sha256"
 
-          $toolsRoot = Join-Path $env:ANDROID_HOME "build-tools\35.0.0"
-          $apksigner = Join-Path $toolsRoot "apksigner.bat"
-          $aapt2 = Join-Path $toolsRoot "aapt2.exe"
+          SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES / 1048576}")
+          {
+            echo "### DARK MYRAA Android APK Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| File | \`DARK-MYRAA.apk\` |"
+            echo "| Size | ${SIZE_MB} MB |"
+            echo "| SHA-256 | \`${SHA256}\` |"
+            echo "| Signature | Verified (\`apksigner\`) |"
+            echo "| Bundle Integrity | DEX + Manifest + \`assets/mobile.html\` Verified |"
+            echo ""
+            echo '```text'
+            echo "$PKG_SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          if (Test-Path -LiteralPath $apksigner) {
-            & $apksigner verify --verbose $dest
-            if ($LASTEXITCODE -ne 0) {
-              throw "BUILD FAILED: APK signature verification failed."
-            }
-          }
-
-          $packageSummary = "com.myraa.mobile"
-          if (Test-Path -LiteralPath $aapt2) {
-            $badgingLines = @(& $aapt2 dump badging $dest)
-            if ($LASTEXITCODE -eq 0 -and $badgingLines.Count -gt 0) {
-              $packageSummary = ($badgingLines | Select-Object -First 3) -join "`n"
-            }
-          }
-
-          $sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-          $shaFile = Join-Path $outDir "DARK-MYRAA.apk.sha256"
-          "$sha256  DARK-MYRAA.apk" | Out-File -FilePath $shaFile -Encoding ascii
-
-          $sizeMb = [Math]::Round(($apkItem.Length / 1MB), 2)
-          $summary = @(
-            '### DARK MYRAA Android APK Build Summary'
-            ''
-            '| Field | Value |'
-            '| --- | --- |'
-            '| File | `DARK-MYRAA.apk` |'
-            ("| Size | {0} MB |" -f $sizeMb)
-            ('| SHA-256 | `{0}` |' -f $sha256)
-            '| Signature | Verified (`apksigner`) |'
-            '| Bundle Integrity | DEX + Manifest + `assets/mobile.html` Verified |'
-            ''
-            '```text'
-            $packageSummary
-            '```'
-          )
-          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-
-          $relativeApk = if ($env:PROJECT_DIR -eq ".") {
-            "artifacts/android/DARK-MYRAA.apk"
-          } else {
-            "$($env:PROJECT_DIR)/artifacts/android/DARK-MYRAA.apk"
-          }
-          $relativeSha = if ($env:PROJECT_DIR -eq ".") {
-            "artifacts/android/DARK-MYRAA.apk.sha256"
-          } else {
-            "$($env:PROJECT_DIR)/artifacts/android/DARK-MYRAA.apk.sha256"
-          }
-          "APK_PATH=$relativeApk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "APK_SHA_PATH=$relativeSha" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if [ "$PROJECT_DIR" = "." ]; then
+            echo "APK_PATH=artifacts/android/DARK-MYRAA.apk" >> "$GITHUB_ENV"
+            echo "APK_SHA_PATH=artifacts/android/DARK-MYRAA.apk.sha256" >> "$GITHUB_ENV"
+          else
+            echo "APK_PATH=${PROJECT_DIR}/artifacts/android/DARK-MYRAA.apk" >> "$GITHUB_ENV"
+            echo "APK_SHA_PATH=${PROJECT_DIR}/artifacts/android/DARK-MYRAA.apk.sha256" >> "$GITHUB_ENV"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

@@ -234,8 +234,21 @@ export interface MobileExtendedSettings {
   uiHidden?: boolean;
   trustedRecipients?: string[];
   themeMode: 'dark' | 'light';
+  themeColor?: MobileThemeAccent;
+  appLockEnabled?: boolean;
+  appLockPin?: string;
   whatsappChannelUrl?: string;
 }
+
+export type MobileThemeAccent =
+  | 'obsidian'
+  | 'charcoal'
+  | 'violet'
+  | 'crimson'
+  | 'emerald'
+  | 'celestial'
+  | 'gold'
+  | 'rose';
 
 export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
   LAUNCH_APP: 'allow',
@@ -298,6 +311,9 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   uiHidden: false,
   trustedRecipients: [],
   themeMode: 'dark',
+  themeColor: 'obsidian',
+  appLockEnabled: false,
+  appLockPin: '',
   whatsappChannelUrl: '',
 };
 

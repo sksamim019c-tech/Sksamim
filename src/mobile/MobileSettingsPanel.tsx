@@ -57,6 +57,7 @@ import {
   type AutoReplyPatch,
   type BackgroundStatus,
   type MobileExtendedSettings,
+  type MobileThemeAccent,
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
@@ -107,6 +108,7 @@ interface MobileSettingsPanelProps {
   onRefreshBackgroundStatus: () => void;
   onGrantFullPermissions: () => void;
   onTestAiVoice: (sampleText: string) => void;
+  onLockNow?: () => void;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
@@ -350,6 +352,7 @@ export function MobileSettingsPanel({
   onRefreshBackgroundStatus,
   onGrantFullPermissions,
   onTestAiVoice,
+  onLockNow,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -366,6 +369,8 @@ export function MobileSettingsPanel({
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [channelUrlDraft, setChannelUrlDraft] = useState(ext.whatsappChannelUrl || '');
   const [channelUrlError, setChannelUrlError] = useState<string | null>(null);
+  const [pinDraft, setPinDraft] = useState(ext.appLockPin || '');
+  const [pinMessage, setPinMessage] = useState<string | null>(null);
 
   const keyInputRef = useRef<HTMLInputElement>(null);
   const modelInputRef = useRef<HTMLInputElement>(null);
@@ -395,6 +400,10 @@ export function MobileSettingsPanel({
   useEffect(() => {
     setChannelUrlDraft(ext.whatsappChannelUrl || '');
   }, [ext.whatsappChannelUrl]);
+
+  useEffect(() => {
+    setPinDraft(ext.appLockPin || '');
+  }, [ext.appLockPin]);
 
   useEffect(() => {
     setModelDraft(nativeState.model);
@@ -660,6 +669,47 @@ export function MobileSettingsPanel({
                       onChange={(v) => onExtChange({ themeMode: v })}
                     />
                   </Row>
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div>
+                      <div className="text-xs text-slate-900 dark:text-slate-100">Lock &amp; interface accent</div>
+                      <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-500">
+                        Customizes the Obsidian security gate, lock screen, and holographic core glow.
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Lock and interface accent">
+                      {(
+                        [
+                          ['obsidian', 'Obsidian', 'bg-sky-400'],
+                          ['charcoal', 'Charcoal', 'bg-slate-400'],
+                          ['violet', 'Violet', 'bg-violet-400'],
+                          ['emerald', 'Emerald', 'bg-emerald-400'],
+                          ['crimson', 'Crimson', 'bg-rose-400'],
+                          ['celestial', 'Celestial', 'bg-cyan-400'],
+                          ['gold', 'Gold', 'bg-amber-400'],
+                          ['rose', 'Rose', 'bg-pink-400'],
+                        ] as [MobileThemeAccent, string, string][]
+                      ).map(([id, label, dotClass]) => {
+                        const active = (ext.themeColor || themeColor || 'obsidian') === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => onExtChange({ themeColor: id })}
+                            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                              active
+                                ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-800 dark:text-cyan-100'
+                                : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                            }`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <ToggleRow
                     label={`Keep ${BRAND_NAME} ready on launch`}
                     description={`Start ${BRAND_NAME} quietly with saved character and preferences.`}
@@ -1801,6 +1851,87 @@ export function MobileSettingsPanel({
                       </Row>
                     );
                   })}
+                </Group>
+
+                <Group
+                  title="Vault & Screen Lock"
+                  hint="Add an optional 4-to-8 digit PIN to lock DARK MASK AI on startup or whenever you tap Lock."
+                >
+                  <ToggleRow
+                    label="Require PIN on app launch"
+                    description={
+                      ext.appLockPin
+                        ? 'Locks the workspace behind an Obsidian Vault screen until unlocked.'
+                        : 'Save a 4-to-8 digit PIN below first to activate Screen Lock.'
+                    }
+                    checked={Boolean(ext.appLockEnabled && ext.appLockPin)}
+                    onChange={(enabled) => {
+                      if (enabled && !/^\d{4,8}$/.test(ext.appLockPin || '')) {
+                        setPinMessage('Enter a 4-to-8 digit PIN below and tap Save PIN first.');
+                        return;
+                      }
+                      onExtChange({ appLockEnabled: enabled });
+                      setPinMessage(enabled ? 'Screen Lock enabled.' : 'Screen Lock disabled.');
+                    }}
+                  />
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={8}
+                        aria-label="Security PIN"
+                        value={pinDraft}
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+                          setPinDraft(digits);
+                          setPinMessage(null);
+                        }}
+                        placeholder={ext.appLockPin ? 'Enter new 4-8 digit PIN' : 'Set 4-8 digit PIN'}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/35 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!/^\d{4,8}$/.test(pinDraft)) {
+                            setPinMessage('Use 4 to 8 numeric digits for your PIN.');
+                            return;
+                          }
+                          onExtChange({ appLockPin: pinDraft, appLockEnabled: true });
+                          setPinMessage('Security PIN saved and Screen Lock enabled.');
+                        }}
+                        className="min-h-[36px] rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                      >
+                        Save PIN
+                      </button>
+                      {ext.appLockPin && onLockNow && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onLockNow();
+                          }}
+                          className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-400/50 cursor-pointer"
+                        >
+                          <Lock size={11} /> Lock now
+                        </button>
+                      )}
+                      {ext.appLockPin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPinDraft('');
+                            onExtChange({ appLockEnabled: false, appLockPin: '' });
+                            setPinMessage('Security PIN removed.');
+                          }}
+                          className="min-h-[36px] rounded-lg border border-rose-400/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    {pinMessage && <p className="text-[11px] text-cyan-700 dark:text-cyan-300">{pinMessage}</p>}
+                  </div>
                 </Group>
 
                 <Group title="Device data & permissions">
