@@ -157,7 +157,7 @@ test('handles Roman Bengali shorthand/typos and keeps Android Auto-Reply sources
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
 
   assert.match(geminiJava, /gemini-2\.5-flash/);
-  assert.match(geminiJava, /gemini-2\.0-flash/);
+  assert.match(geminiJava, /gemini-3\.5-flash/);
   assert.match(geminiJava, /extractReplyText/);
   assert.match(geminiJava, /Main DARK MASK AI hoon/);
   assert.match(brainJava, /rollbackAndReleaseInFlight/);
@@ -238,75 +238,14 @@ test('restores pre-VIP Voice, Permissions, Auto-Reply sections, Owners & Develop
   assert.match(settingsTsx, /YOUTUBE_CHANNEL_URL/);
 });
 
-test('persists only explicitly approved AI avatar locally and deletes cleanly', async () => {
-  const storeMap = new Map<string, string>();
-  const prevWindow = (globalThis as { window?: unknown }).window;
-  (globalThis as { window?: unknown }).window = {
-    localStorage: {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storeMap.set(k, v);
-      },
-      removeItem: (k: string) => {
-        storeMap.delete(k);
-      },
-    },
-  };
-
-  try {
-    const {
-      AVATAR_STORAGE_KEY,
-      loadSavedAvatar,
-      saveApprovedAvatar,
-      updateAvatarStagePreference,
-      deleteSavedAvatar,
-    } = await import('../src/lib/avatarStore');
-
-    assert.equal(loadSavedAvatar(), null);
-
-    // Reject unapproved or non-image entries
-    storeMap.set(AVATAR_STORAGE_KEY, JSON.stringify({ approved: false, portraitDataUrl: 'data:image/jpeg;base64,abc' }));
-    assert.equal(loadSavedAvatar(), null);
-
-    const saved = saveApprovedAvatar({
-      portraitDataUrl: 'data:image/jpeg;base64,testPortrait',
-      anglesCaptured: 5,
-      style: 'hologram',
-      useOnMainStage: true,
-    });
-    assert.equal(saved.approved, true);
-    assert.equal(saved.style, 'hologram');
-    assert.equal(loadSavedAvatar()?.portraitDataUrl, 'data:image/jpeg;base64,testPortrait');
-
-    const toggled = updateAvatarStagePreference(false);
-    assert.equal(toggled?.useOnMainStage, false);
-    assert.equal(loadSavedAvatar()?.useOnMainStage, false);
-
-    deleteSavedAvatar();
-    assert.equal(loadSavedAvatar(), null);
-  } finally {
-    (globalThis as { window?: unknown }).window = prevWindow;
-  }
-});
-
-test('parses structured Vision responses, clamps bounding boxes, and wires Android/Web Vision & Avatar', async () => {
+test('ensures face scan, face tracking, and camera/room vision scanning features are completely removed', async () => {
   const fs = await import('node:fs/promises');
-  const { parseVisionModelPayload, buildVisionPromptForMode } = await import('../src/lib/visionApi');
-
-  const parsed = parseVisionModelPayload(
-    '```json\n{"summary":"Laptop on wooden desk","answer":"This is a silver laptop.","extractedText":"MYRAA","detectedItems":[{"label":"Laptop","detail":"Open on desk","category":"tech","box":[-20,100,900,1200]}]}\n```',
-  );
-  assert.equal(parsed.summary, 'Laptop on wooden desk');
-  assert.equal(parsed.answer, 'This is a silver laptop.');
-  assert.equal(parsed.extractedText, 'MYRAA');
-  assert.deepEqual(parsed.detectedItems[0].box, [0, 100, 900, 1000]);
-
-  const fallback = parseVisionModelPayload('City street with trees.');
-  assert.equal(fallback.answer, 'City street with trees.');
-  assert.deepEqual(fallback.detectedItems, []);
-
-  const qaPrompt = buildVisionPromptForMode('qa', 'What brand is this bottle?');
-  assert.match(qaPrompt, /User Question: What brand is this bottle\?/);
+  await assert.rejects(fs.access('src/lib/avatarStore.ts'));
+  await assert.rejects(fs.access('src/lib/faceTracker.ts'));
+  await assert.rejects(fs.access('src/lib/visionApi.ts'));
+  await assert.rejects(fs.access('src/components/avatar/FaceScannerModal.tsx'));
+  await assert.rejects(fs.access('src/components/avatar/LiveTalkingAvatar.tsx'));
+  await assert.rejects(fs.access('src/components/vision/MyraaVisionPortal.tsx'));
 
   const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
@@ -317,24 +256,17 @@ test('parses structured Vision responses, clamps bounding boxes, and wires Andro
   const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
   const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
 
-  assert.match(manifestXml, /android\.permission\.CAMERA/);
-  assert.match(mainJava, /requestCameraAndMicPermissions/);
-  assert.match(mainJava, /analyzeVisionImage/);
-  assert.match(mainJava, /RESOURCE_VIDEO_CAPTURE/);
-  assert.match(geminiJava, /analyzeVision/);
-  assert.match(serverTs, /\/api\/vision\/analyze/);
+  assert.doesNotMatch(manifestXml, /android\.permission\.CAMERA/);
+  assert.doesNotMatch(mainJava, /requestCameraAndMicPermissions|analyzeVisionImage|RESOURCE_VIDEO_CAPTURE/);
+  assert.doesNotMatch(geminiJava, /analyzeVision|analyzeMultiImages/);
+  assert.doesNotMatch(serverTs, /\/api\/vision\/analyze|\/api\/room\/scan|\/api\/room\/ask|\/api\/tts/);
   assert.match(audioTs, /createBiquadFilter/);
-  assert.match(mobileAppTsx, /FaceScannerModal/);
-  assert.match(mobileAppTsx, /LiveTalkingAvatar/);
-  assert.match(mobileAppTsx, /MyraaVisionPortal/);
-  assert.match(mobileAppTsx, /myraa:vision-event/);
-  assert.match(settingsTsx, /Your AI Avatar/);
-  assert.match(settingsTsx, /id:\s*'camera'/);
-  assert.match(desktopAppTsx, /FaceScannerModal/);
-  assert.match(desktopAppTsx, /MyraaVisionPortal/);
+  assert.doesNotMatch(mobileAppTsx, /FaceScannerModal|LiveTalkingAvatar|MyraaVisionPortal|myraa:vision-event/);
+  assert.doesNotMatch(settingsTsx, /Your AI Avatar|id:\s*'camera'/);
+  assert.doesNotMatch(desktopAppTsx, /FaceScannerModal|LiveTalkingAvatar|MyraaVisionPortal/);
 });
 
-test('merges Live transcription deltas cleanly, formats date/time, and wires foreground-only Location + real-time Face Tracking', async () => {
+test('merges Live transcription deltas cleanly, formats date/time, and wires foreground-only Location', async () => {
   const fs = await import('node:fs/promises');
   const { mergeTranscriptionChunk, formatCurrentDateTimeContext } = await import('../shared/conversation');
   const {
@@ -367,16 +299,12 @@ test('merges Live transcription deltas cleanly, formats date/time, and wires for
   assert.equal(formatDistance(420), '420 m');
   assert.equal(formatDistance(1450), '1.45 km');
 
-  const faceModalTsx = await fs.readFile('src/components/avatar/FaceScannerModal.tsx', 'utf8');
   const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
   const locationJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/LocationAccess.java', 'utf8');
   const serverTs = await fs.readFile('server.ts', 'utf8');
   const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
   const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
-
-  assert.doesNotMatch(faceModalTsx, /captureCurrentAngle|type="file"/);
-  assert.match(faceModalTsx, /FaceTracker/);
 
   assert.match(manifestXml, /android\.permission\.ACCESS_FINE_LOCATION/);
   assert.doesNotMatch(manifestXml, /ACCESS_BACKGROUND_LOCATION/);

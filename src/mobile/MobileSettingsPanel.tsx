@@ -27,10 +27,7 @@ import {
   CheckCircle2,
   ShieldAlert,
   Play,
-  Camera,
-  ScanFace,
 } from 'lucide-react';
-import type { SavedUserAvatar } from '../lib/avatarStore';
 import {
   BRAND_NAME,
   DEVELOPER_CREDIT,
@@ -110,10 +107,6 @@ interface MobileSettingsPanelProps {
   onRefreshBackgroundStatus: () => void;
   onGrantFullPermissions: () => void;
   onTestAiVoice: (sampleText: string) => void;
-  savedAvatar?: SavedUserAvatar | null;
-  onOpenFaceScanner?: () => void;
-  onDeleteAvatar?: () => void;
-  onToggleAvatarOnStage?: (useOnStage: boolean) => void;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; icon: typeof Power }[] = [
@@ -357,10 +350,6 @@ export function MobileSettingsPanel({
   onRefreshBackgroundStatus,
   onGrantFullPermissions,
   onTestAiVoice,
-  savedAvatar = null,
-  onOpenFaceScanner,
-  onDeleteAvatar,
-  onToggleAvatarOnStage,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -1666,18 +1655,6 @@ export function MobileSettingsPanel({
                           : setActionHint('Microphone permission prompt opens inside the Android APK.'),
                     },
                     {
-                      id: 'camera',
-                      title: 'Camera',
-                      granted: Boolean(permissionStatus?.camera),
-                      desc: 'Required for Real-Time Face Tracking & MYRAA VISION camera analysis.',
-                      onAction: () =>
-                        bridge?.requestCameraAndMicPermissions
-                          ? bridge.requestCameraAndMicPermissions()
-                          : bridge?.requestFullPermissions
-                            ? bridge.requestFullPermissions()
-                            : setActionHint('Camera permission prompt opens inside the Android APK.'),
-                    },
-                    {
                       id: 'location',
                       title: 'Location (Foreground)',
                       granted: Boolean(permissionStatus?.location),
@@ -1836,20 +1813,6 @@ export function MobileSettingsPanel({
                       Clear
                     </button>
                   </Row>
-                  {savedAvatar && onDeleteAvatar && (
-                    <Row
-                      label="Delete saved AI Avatar"
-                      description="Remove your locally stored personalized AI portrait avatar from this device."
-                    >
-                      <button
-                        type="button"
-                        onClick={onDeleteAvatar}
-                        className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-                      >
-                        Delete Avatar
-                      </button>
-                    </Row>
-                  )}
                   <Row label="Android app settings" description="Manage Microphone, Contacts and Notifications in Android.">
                     <button
                       type="button"
@@ -1921,62 +1884,6 @@ export function MobileSettingsPanel({
 
             {section === 'character' && (
               <div className="space-y-5">
-                <Group title="Your AI Avatar" hint="Personalized futuristic AI Avatar powered by real-time camera face tracking and synchronized speech.">
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 sm:px-4">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {savedAvatar ? (
-                        <img
-                          src={savedAvatar.portraitDataUrl}
-                          alt="Your AI Avatar"
-                          className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-cyan-400/60"
-                        />
-                      ) : (
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-cyan-400/35 bg-cyan-500/10 text-cyan-400">
-                          <ScanFace size={20} />
-                        </div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                          {savedAvatar ? `Active · ${savedAvatar.style} style` : 'No AI Avatar activated yet'}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-500">
-                          {savedAvatar
-                            ? 'Eyes, blink, head tilt, and lips react live—zero photos saved.'
-                            : 'Start real-time camera tracking to activate the live AI Avatar.'}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenFaceScanner && (
-                        <button
-                          type="button"
-                          onClick={onOpenFaceScanner}
-                          className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
-                        >
-                          <Camera size={12} /> {savedAvatar ? 'Track Studio' : 'Face Tracking'}
-                        </button>
-                      )}
-                      {savedAvatar && onDeleteAvatar && (
-                        <button
-                          type="button"
-                          onClick={onDeleteAvatar}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-                        >
-                          <Trash2 size={12} /> Delete
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {savedAvatar && onToggleAvatarOnStage && (
-                    <ToggleRow
-                      label="Show talking AI Avatar on main screen"
-                      description="Turn off to display the holographic orb instead."
-                      checked={savedAvatar.useOnMainStage}
-                      onChange={onToggleAvatarOnStage}
-                    />
-                  )}
-                </Group>
-
                 <Group title="Character">
                   <Row
                     label="Character Studio"

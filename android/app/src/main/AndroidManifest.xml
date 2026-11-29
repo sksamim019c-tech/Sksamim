@@ -3,7 +3,6 @@
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
-  <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
   <uses-permission android:name="android.permission.READ_CONTACTS" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -19,7 +18,6 @@
   <uses-permission android:name="android.permission.READ_PHONE_STATE" />
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
   <uses-feature android:glEsVersion="0x00030000" android:required="true" />
-  <uses-feature android:name="android.hardware.camera" android:required="false" />
   <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent><intent><action android:name="android.speech.RecognitionService" /></intent><package android:name="com.whatsapp"/><package android:name="com.whatsapp.w4b"/><package android:name="com.google.android.youtube"/><package android:name="com.android.chrome"/></queries>
   <application android:label="DARK MASK AI" android:icon="@drawable/myraa_icon" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:hardwareAccelerated="true" android:supportsRtl="true">
     <service android:name=".LiveVoiceService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" />

@@ -31,8 +31,6 @@ import {
   SlidersHorizontal,
   History,
   PauseCircle,
-  Camera,
-  ScanFace,
   MapPin,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
@@ -50,9 +48,6 @@ import {
 import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
-import { LiveTalkingAvatar } from '../components/avatar/LiveTalkingAvatar';
-import { FaceScannerModal } from '../components/avatar/FaceScannerModal';
-import { MyraaVisionPortal } from '../components/vision/MyraaVisionPortal';
 import { MyraaLocationPortal } from '../components/location/MyraaLocationPortal';
 import {
   askLocationAssistant,
@@ -62,12 +57,6 @@ import {
   type LocationCoordinates,
 } from '../lib/locationApi';
 import { mergeTranscriptionChunk } from '../../shared/conversation';
-import {
-  deleteSavedAvatar,
-  loadSavedAvatar,
-  updateAvatarStagePreference,
-  type SavedUserAvatar,
-} from '../lib/avatarStore';
 import { MemoryDashboard } from '../components/MemoryDashboard';
 import type { Memory, MemoryCategory } from '../lib/memoryTypes';
 import type { Decision } from '../lib/appApi';
@@ -353,9 +342,6 @@ export default function MobileApp() {
   const [fullBody, setFullBody] = useState(true);
   const [customModelLabel, setCustomModelLabel] = useState<string | null>(null);
   const [customModelMessage, setCustomModelMessage] = useState<string | null>(null);
-  const [savedAvatar, setSavedAvatar] = useState<SavedUserAvatar | null>(() => loadSavedAvatar());
-  const [showFaceScanner, setShowFaceScanner] = useState(false);
-  const [showVisionPortal, setShowVisionPortal] = useState(false);
   const [showLocationPortal, setShowLocationPortal] = useState(false);
   const [authorizedCoords, setAuthorizedCoords] = useState<LocationCoordinates | null>(null);
   const authorizedCoordsRef = useRef<LocationCoordinates | null>(null);
@@ -504,7 +490,6 @@ export default function MobileApp() {
         SCREEN_CAPTURE: 'allow',
         CLIPBOARD: 'allow',
         ACCESS_MICROPHONE: 'allow',
-        ACCESS_CAMERA: 'allow',
       },
     });
     if (bridge?.requestFullPermissions) {
@@ -1009,11 +994,6 @@ export default function MobileApp() {
           }
           avatarSystemRef.current?.setFrameInput({ activity: 'idle', emotion: 'confused' });
         }
-        return;
-      }
-
-      if (event.type === 'vision-analysis-result' || event.type === 'vision-analysis-error') {
-        window.dispatchEvent(new CustomEvent('myraa:vision-event', { detail: event }));
         return;
       }
 
@@ -2062,35 +2042,13 @@ export default function MobileApp() {
           </div>
         </header>
 
-        {/* SECONDARY CLEAN FEATURE BAR (Uncrowded access to Face Track, Vision, Location, Model & Prompts) */}
+        {/* SECONDARY CLEAN FEATURE BAR (Uncrowded access to Location, Model & Prompts) */}
         {!isInterfaceHidden && (
           <nav
             aria-label="Assistant modules"
             className="relative z-30 mt-1.5 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto overflow-x-auto pb-0.5 shrink-0"
           >
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowFaceScanner(true)}
-                aria-label="Face Track and AI Avatar"
-                title="Real-Time Face Tracking & AI Avatar"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
-              >
-                <ScanFace size={14} />
-                <span>Face Track</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowVisionPortal(true)}
-                aria-label="MYRAA VISION Camera"
-                title="MYRAA VISION — Live Camera Analysis"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-white/85 dark:bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-mono font-medium text-cyan-700 dark:text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap cursor-pointer"
-              >
-                <Camera size={14} />
-                <span>Vision</span>
-              </button>
-
               <button
                 type="button"
                 onClick={() => setShowLocationPortal(true)}
@@ -2287,31 +2245,16 @@ export default function MobileApp() {
               className={`absolute inset-0 z-15 ${avatarLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
             />
             {!avatarLoaded && (
-              savedAvatar && savedAvatar.useOnMainStage ? (
-                <LiveTalkingAvatar
-                  avatar={savedAvatar}
-                  session={audioSession}
-                  state={liveState}
-                  characterState={characterState}
-                  localSpeaking={localSpeaking}
-                  activeEmotion={activeEmotion}
-                  isDarkMode={isDarkMode}
-                  animateBackground={uiMotion}
-                  onSwitchToOrb={() => setSavedAvatar(updateAvatarStagePreference(false))}
-                  onRescanAvatar={() => setShowFaceScanner(true)}
-                />
-              ) : (
-                <MyraaCoreVisualizer
-                  session={audioSession}
-                  state={liveState}
-                  themeColor={themeColor}
-                  activeEmotion={activeEmotion}
-                  characterState={characterState}
-                  reflectionStrength={ext.characterShine / 50}
-                  animateBackground={uiMotion}
-                  isDarkMode={isDarkMode}
-                />
-              )
+              <MyraaCoreVisualizer
+                session={audioSession}
+                state={liveState}
+                themeColor={themeColor}
+                activeEmotion={activeEmotion}
+                characterState={characterState}
+                reflectionStrength={ext.characterShine / 50}
+                animateBackground={uiMotion}
+                isDarkMode={isDarkMode}
+              />
             )}
           </div>
 
@@ -2773,26 +2716,6 @@ export default function MobileApp() {
                     type="button"
                     onClick={() => {
                       setShowDeviceDeck(false);
-                      setShowFaceScanner(true);
-                    }}
-                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
-                  >
-                    <ScanFace size={13} /> Face Track &amp; Avatar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDeviceDeck(false);
-                      setShowVisionPortal(true);
-                    }}
-                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
-                  >
-                    <Camera size={13} /> MYRAA VISION
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDeviceDeck(false);
                       setShowLocationPortal(true);
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
@@ -3150,37 +3073,6 @@ export default function MobileApp() {
           onRefreshBackgroundStatus={refreshBackgroundStatus}
           onGrantFullPermissions={handleGrantFullPermissions}
           onTestAiVoice={handleTestAiVoice}
-          savedAvatar={savedAvatar}
-          onOpenFaceScanner={() => {
-            setShowSettings(false);
-            setShowFaceScanner(true);
-          }}
-          onDeleteAvatar={() => {
-            deleteSavedAvatar();
-            setSavedAvatar(null);
-            setNoticeText('Saved AI Avatar removed from device.');
-          }}
-          onToggleAvatarOnStage={(useOnStage) => {
-            setSavedAvatar(updateAvatarStagePreference(useOnStage));
-          }}
-        />
-
-        {/* 360° Face Scan & Personalized AI Avatar Builder */}
-        <FaceScannerModal
-          isOpen={showFaceScanner}
-          onClose={() => setShowFaceScanner(false)}
-          permissionStatus={permissionStatus}
-          onAvatarSaved={(avatar) => {
-            setSavedAvatar(avatar);
-            setNoticeText('Your personalized AI Avatar is ready on the main stage.');
-          }}
-        />
-
-        {/* Separate Dedicated MYRAA VISION Camera Analysis Portal */}
-        <MyraaVisionPortal
-          isOpen={showVisionPortal}
-          onClose={() => setShowVisionPortal(false)}
-          onSpeakText={speakWithAssistantVoice}
         />
 
         {/* Separate Dedicated MYRAA LOCATION Intelligence Portal */}
