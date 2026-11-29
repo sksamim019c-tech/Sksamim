@@ -332,6 +332,7 @@ export default function MobileApp() {
   const [isVaultLocked, setIsVaultLocked] = useState<boolean>(() => Boolean(ext.appLockEnabled && ext.appLockPin));
   const [lockPinInput, setLockPinInput] = useState('');
   const [lockPinError, setLockPinError] = useState<string | null>(null);
+  const [confirmPinReset, setConfirmPinReset] = useState(false);
 
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsStatus, setSettingsStatus] = useState('');
@@ -1147,6 +1148,41 @@ export default function MobileApp() {
     };
   }, [showModelPopover]);
 
+  // Hardware / desktop keyboard PIN entry while Vault Lock is active
+  useEffect(() => {
+    if (!isVaultLocked || !ext.appLockPin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key >= '0' && e.key <= '9') {
+        setLockPinError(null);
+        setLockPinInput((prev) => {
+          const next = `${prev}${e.key}`.slice(0, 8);
+          if (next === ext.appLockPin) {
+            setIsVaultLocked(false);
+            setConfirmPinReset(false);
+            return '';
+          }
+          return next;
+        });
+      } else if (e.key === 'Backspace') {
+        setLockPinError(null);
+        setLockPinInput((prev) => prev.slice(0, -1));
+      } else if (e.key === 'Enter') {
+        setLockPinInput((prev) => {
+          if (prev === ext.appLockPin) {
+            setIsVaultLocked(false);
+            setConfirmPinReset(false);
+            setLockPinError(null);
+            return '';
+          }
+          setLockPinError('Incorrect PIN. Please try again.');
+          return '';
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isVaultLocked, ext.appLockPin]);
+
   const handleConfigure = useCallback(
     (payload: Record<string, unknown>) => {
       if (!bridge) {
@@ -1781,6 +1817,85 @@ export default function MobileApp() {
     }
   };
 
+  const lockTheme = (() => {
+    switch (themeColor) {
+      case 'violet':
+        return {
+          radial: 'bg-[radial-gradient(circle_at_50%_20%,rgba(167,139,250,0.18),transparent_58%)]',
+          cardBorder: 'border-violet-400/25',
+          ringOuter: 'border-violet-400/40 border-t-violet-300',
+          ringInner: 'border-cyan-400/25 border-b-cyan-300',
+          avatarRing: 'ring-violet-400/50',
+          labelText: 'text-violet-300/85',
+          focusBorder: 'focus:border-violet-400/60',
+          dotActive: 'border-violet-300 bg-violet-400 shadow-[0_0_10px_rgba(167,139,250,0.65)]',
+          keyHover: 'hover:border-violet-400/45 hover:bg-violet-500/10',
+          cta: 'from-violet-500 via-purple-500 to-indigo-500 shadow-[0_10px_30px_rgba(139,92,246,0.24)]',
+          accentLink: 'text-violet-300 hover:text-violet-200',
+        };
+      case 'crimson':
+      case 'rose':
+        return {
+          radial: 'bg-[radial-gradient(circle_at_50%_20%,rgba(251,113,133,0.16),transparent_58%)]',
+          cardBorder: 'border-rose-400/25',
+          ringOuter: 'border-rose-400/40 border-t-rose-300',
+          ringInner: 'border-amber-400/25 border-b-amber-300',
+          avatarRing: 'ring-rose-400/50',
+          labelText: 'text-rose-300/85',
+          focusBorder: 'focus:border-rose-400/60',
+          dotActive: 'border-rose-300 bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.65)]',
+          keyHover: 'hover:border-rose-400/45 hover:bg-rose-500/10',
+          cta: 'from-rose-500 via-pink-500 to-orange-500 shadow-[0_10px_30px_rgba(244,63,94,0.22)]',
+          accentLink: 'text-rose-300 hover:text-rose-200',
+        };
+      case 'emerald':
+        return {
+          radial: 'bg-[radial-gradient(circle_at_50%_20%,rgba(52,211,153,0.16),transparent_58%)]',
+          cardBorder: 'border-emerald-400/25',
+          ringOuter: 'border-emerald-400/40 border-t-emerald-300',
+          ringInner: 'border-teal-400/25 border-b-teal-300',
+          avatarRing: 'ring-emerald-400/50',
+          labelText: 'text-emerald-300/85',
+          focusBorder: 'focus:border-emerald-400/60',
+          dotActive: 'border-emerald-300 bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.65)]',
+          keyHover: 'hover:border-emerald-400/45 hover:bg-emerald-500/10',
+          cta: 'from-emerald-500 via-teal-500 to-cyan-500 shadow-[0_10px_30px_rgba(16,185,129,0.22)]',
+          accentLink: 'text-emerald-300 hover:text-emerald-200',
+        };
+      case 'gold':
+        return {
+          radial: 'bg-[radial-gradient(circle_at_50%_20%,rgba(251,191,36,0.15),transparent_58%)]',
+          cardBorder: 'border-amber-400/25',
+          ringOuter: 'border-amber-400/40 border-t-amber-300',
+          ringInner: 'border-yellow-400/25 border-b-yellow-300',
+          avatarRing: 'ring-amber-400/50',
+          labelText: 'text-amber-300/85',
+          focusBorder: 'focus:border-amber-400/60',
+          dotActive: 'border-amber-300 bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.65)]',
+          keyHover: 'hover:border-amber-400/45 hover:bg-amber-500/10',
+          cta: 'from-amber-500 via-yellow-500 to-orange-500 shadow-[0_10px_30px_rgba(245,158,11,0.22)]',
+          accentLink: 'text-amber-300 hover:text-amber-200',
+        };
+      case 'obsidian':
+      case 'celestial':
+      case 'charcoal':
+      default:
+        return {
+          radial: 'bg-[radial-gradient(circle_at_50%_20%,rgba(56,189,248,0.15),transparent_58%)]',
+          cardBorder: 'border-cyan-400/25',
+          ringOuter: 'border-cyan-400/40 border-t-cyan-300',
+          ringInner: 'border-indigo-400/25 border-b-indigo-300',
+          avatarRing: 'ring-cyan-400/50',
+          labelText: 'text-cyan-300/85',
+          focusBorder: 'focus:border-cyan-400/60',
+          dotActive: 'border-cyan-300 bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.65)]',
+          keyHover: 'hover:border-cyan-400/45 hover:bg-cyan-500/10',
+          cta: 'from-sky-500 via-cyan-500 to-indigo-500 shadow-[0_10px_30px_rgba(34,211,238,0.22)]',
+          accentLink: 'text-cyan-300 hover:text-cyan-200',
+        };
+    }
+  })();
+
   const brainName =
     nativeState.model === 'auto'
       ? 'Auto'
@@ -2019,21 +2134,31 @@ export default function MobileApp() {
               </span>
             </button>
 
-            {ext.appLockEnabled && ext.appLockPin && (
-              <button
-                type="button"
-                onClick={() => {
+            <button
+              type="button"
+              onClick={() => {
+                if (ext.appLockPin) {
+                  if (!ext.appLockEnabled) updateExt({ appLockEnabled: true });
                   setLockPinInput('');
                   setLockPinError(null);
+                  setConfirmPinReset(false);
                   setIsVaultLocked(true);
-                }}
-                aria-label="Lock screen"
-                title="Lock screen"
-                className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 dark:border-cyan-400/20 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-cyan-300 hover:border-cyan-400/50 cursor-pointer"
-              >
-                <Lock size={15} />
-              </button>
-            )}
+                } else {
+                  setSettingsSection('privacy');
+                  setShowSettings(true);
+                  setNoticeText('Set a 4-8 digit PIN under Vault & Screen Lock to enable Screen Lock.');
+                }
+              }}
+              aria-label={ext.appLockPin ? 'Lock screen' : 'Setup screen lock PIN'}
+              title={ext.appLockPin ? 'Lock screen' : 'Set Security PIN'}
+              className={`flex h-[38px] w-[38px] items-center justify-center rounded-lg border cursor-pointer ${
+                ext.appLockEnabled && ext.appLockPin
+                  ? 'border-cyan-400/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/60'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
+              }`}
+            >
+              <Lock size={15} />
+            </button>
 
             {/* Dark / Light Mode Toggle */}
             <button
@@ -3131,7 +3256,7 @@ export default function MobileApp() {
           <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-[#02040b]/96 p-4 text-white backdrop-blur-2xl">
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,rgba(56,189,248,0.14),transparent_58%)]"
+              className={`pointer-events-none absolute inset-0 ${lockTheme.radial}`}
             />
             <div
               aria-hidden="true"
@@ -3159,25 +3284,25 @@ export default function MobileApp() {
                   fallbackAllowed: nativeState.fallbackAllowed !== false,
                 });
               }}
-              className="relative z-10 w-[min(92vw,440px)] rounded-2xl border border-cyan-400/20 bg-[#070b16]/92 p-6 sm:p-8 shadow-[0_32px_90px_rgba(0,0,0,0.8)] backdrop-blur-2xl"
+              className={`relative z-10 w-[min(92vw,440px)] rounded-2xl border ${lockTheme.cardBorder} bg-[#070b16]/92 p-6 sm:p-8 shadow-[0_32px_90px_rgba(0,0,0,0.8)] backdrop-blur-2xl`}
             >
               <div className="mb-6 flex flex-col items-center text-center">
                 <div className="relative mb-4 flex h-20 w-20 items-center justify-center">
                   <div
                     aria-hidden="true"
-                    className="absolute inset-0 rounded-full border border-cyan-400/35 border-t-cyan-300 animate-[spin_9s_linear_infinite]"
+                    className={`absolute inset-0 rounded-full border ${lockTheme.ringOuter} animate-[spin_9s_linear_infinite]`}
                   />
                   <div
                     aria-hidden="true"
-                    className="absolute inset-1.5 rounded-full border border-indigo-400/25 border-b-indigo-300 animate-[spin_6s_linear_infinite_reverse]"
+                    className={`absolute inset-1.5 rounded-full border ${lockTheme.ringInner} animate-[spin_6s_linear_infinite_reverse]`}
                   />
                   <img
                     src={darkMaskLogo}
                     alt={BRAND_NAME}
-                    className="h-14 w-14 rounded-full object-cover ring-1 ring-cyan-400/50"
+                    className={`h-14 w-14 rounded-full object-cover ring-1 ${lockTheme.avatarRing}`}
                   />
                 </div>
-                <span className="font-mono text-[10px] uppercase tracking-[0.26em] text-cyan-300/80">
+                <span className={`font-mono text-[10px] uppercase tracking-[0.26em] ${lockTheme.labelText}`}>
                   Android Keystore · AES-256-GCM
                 </span>
                 <h1 className="mt-1.5 font-display text-xl font-semibold tracking-tight text-white">
@@ -3193,7 +3318,7 @@ export default function MobileApp() {
                 className="mb-1.5 flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-300"
               >
                 <span>Gemini API key</span>
-                <span className="text-[10px] text-cyan-400/80">Hardware Sealed</span>
+                <span className={`text-[10px] ${lockTheme.labelText}`}>Hardware Sealed</span>
               </label>
               <div className="relative flex items-center">
                 <input
@@ -3204,7 +3329,7 @@ export default function MobileApp() {
                   value={gateKeyInput}
                   onChange={(e) => setGateKeyInput(e.target.value)}
                   placeholder="AQ.… or AIza…"
-                  className="w-full rounded-xl border border-white/15 bg-[#03050c]/90 py-3 pl-4 pr-11 font-mono text-sm text-white outline-none transition focus:border-cyan-400/60"
+                  className={`w-full rounded-xl border border-white/15 bg-[#03050c]/90 py-3 pl-4 pr-11 font-mono text-sm text-white outline-none transition ${lockTheme.focusBorder}`}
                 />
                 <button
                   type="button"
@@ -3225,7 +3350,7 @@ export default function MobileApp() {
               <button
                 type="submit"
                 disabled={gateBusy || !gateKeyInput.trim()}
-                className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 via-cyan-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(34,211,238,0.22)] transition hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                className={`mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r ${lockTheme.cta} px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-40 cursor-pointer`}
               >
                 {gateBusy ? (
                   <>
@@ -3255,12 +3380,12 @@ export default function MobileApp() {
 
               <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" /> Stored locally only
+                  <ShieldCheck className={`h-3.5 w-3.5 ${lockTheme.labelText}`} /> Stored locally only
                 </span>
                 <button
                   type="button"
                   onClick={() => openExternalUrl('https://aistudio.google.com/app/apikey')}
-                  className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  className={`inline-flex items-center gap-1 ${lockTheme.accentLink} cursor-pointer`}
                 >
                   Get a Gemini key <ExternalLink className="h-3.5 w-3.5" />
                 </button>
@@ -3279,25 +3404,29 @@ export default function MobileApp() {
           >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_22%,rgba(56,189,248,0.16),transparent_60%)]"
+              className={`pointer-events-none absolute inset-0 ${lockTheme.radial}`}
             />
-            <div className="relative z-10 w-[min(92vw,360px)] rounded-2xl border border-cyan-400/20 bg-[#070b16]/94 p-6 text-center shadow-[0_32px_90px_rgba(0,0,0,0.85)]">
+            <div className={`relative z-10 w-[min(92vw,360px)] rounded-2xl border ${lockTheme.cardBorder} bg-[#070b16]/94 p-6 text-center shadow-[0_32px_90px_rgba(0,0,0,0.85)]`}>
               <div className="relative mx-auto mb-4 flex h-20 w-20 items-center justify-center">
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 rounded-full border border-cyan-400/40 border-t-cyan-300 animate-[spin_8s_linear_infinite]"
+                  className={`absolute inset-0 rounded-full border ${lockTheme.ringOuter} animate-[spin_8s_linear_infinite]`}
+                />
+                <div
+                  aria-hidden="true"
+                  className={`absolute inset-1.5 rounded-full border ${lockTheme.ringInner} animate-[spin_6s_linear_infinite_reverse]`}
                 />
                 <img
                   src={darkMaskLogo}
                   alt={BRAND_NAME}
-                  className="h-14 w-14 rounded-full object-cover ring-1 ring-cyan-400/50"
+                  className={`h-14 w-14 rounded-full object-cover ring-1 ${lockTheme.avatarRing}`}
                 />
-                <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-cyan-400/40 bg-[#070b16] text-cyan-300">
+                <span className={`absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border ${lockTheme.cardBorder} bg-[#070b16] ${lockTheme.labelText}`}>
                   <Lock size={13} />
                 </span>
               </div>
 
-              <span className="font-mono text-[10px] uppercase tracking-[0.26em] text-cyan-300/80">
+              <span className={`font-mono text-[10px] uppercase tracking-[0.26em] ${lockTheme.labelText}`}>
                 Obsidian Vault · Protected
               </span>
               <h2 className="mt-1 font-display text-lg font-semibold tracking-tight text-white">
@@ -3314,7 +3443,7 @@ export default function MobileApp() {
                     key={i}
                     className={`h-3 w-3 rounded-full border transition-all ${
                       i < lockPinInput.length
-                        ? 'scale-110 border-cyan-300 bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.65)]'
+                        ? `scale-110 ${lockTheme.dotActive}`
                         : 'border-white/20 bg-white/5'
                     }`}
                   />
@@ -3338,12 +3467,13 @@ export default function MobileApp() {
                       setLockPinError(null);
                       if (nextPin === ext.appLockPin) {
                         setLockPinInput('');
+                        setConfirmPinReset(false);
                         setIsVaultLocked(false);
                       } else {
                         setLockPinInput(nextPin);
                       }
                     }}
-                    className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white hover:border-cyan-400/45 hover:bg-cyan-500/10 active:scale-95 transition cursor-pointer"
+                    className={`flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white ${lockTheme.keyHover} active:scale-95 transition cursor-pointer`}
                   >
                     {digit}
                   </button>
@@ -3365,12 +3495,13 @@ export default function MobileApp() {
                     setLockPinError(null);
                     if (nextPin === ext.appLockPin) {
                       setLockPinInput('');
+                      setConfirmPinReset(false);
                       setIsVaultLocked(false);
                     } else {
                       setLockPinInput(nextPin);
                     }
                   }}
-                  className="flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white hover:border-cyan-400/45 hover:bg-cyan-500/10 active:scale-95 transition cursor-pointer"
+                  className={`flex min-h-[48px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-base font-semibold text-white ${lockTheme.keyHover} active:scale-95 transition cursor-pointer`}
                 >
                   0
                 </button>
@@ -3392,16 +3523,54 @@ export default function MobileApp() {
                   if (lockPinInput === ext.appLockPin) {
                     setLockPinInput('');
                     setLockPinError(null);
+                    setConfirmPinReset(false);
                     setIsVaultLocked(false);
                   } else {
                     setLockPinError('Incorrect PIN. Please try again.');
                     setLockPinInput('');
                   }
                 }}
-                className="mt-3 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 cursor-pointer"
+                className={`mt-3 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r ${lockTheme.cta} px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 cursor-pointer`}
               >
                 <Unlock size={15} /> Unlock Vault
               </button>
+
+              {!confirmPinReset ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmPinReset(true)}
+                  className="mt-3 text-[11px] font-mono text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  Forgot PIN?
+                </button>
+              ) : (
+                <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-200 space-y-2">
+                  <p>Resetting PIN also removes the saved Gemini Keystore key for security.</p>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearKey();
+                        updateExt({ appLockEnabled: false, appLockPin: '' });
+                        setLockPinInput('');
+                        setLockPinError(null);
+                        setConfirmPinReset(false);
+                        setIsVaultLocked(false);
+                      }}
+                      className="rounded-lg border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 font-medium text-rose-100 hover:bg-rose-500/30 cursor-pointer"
+                    >
+                      Reset PIN &amp; Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmPinReset(false)}
+                      className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1887,6 +1887,17 @@ export function MobileSettingsPanel({
                           setPinDraft(digits);
                           setPinMessage(null);
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (!/^\d{4,8}$/.test(pinDraft)) {
+                              setPinMessage('Use 4 to 8 numeric digits for your PIN.');
+                              return;
+                            }
+                            onExtChange({ appLockPin: pinDraft, appLockEnabled: true });
+                            setPinMessage('Security PIN saved and Screen Lock enabled.');
+                          }
+                        }}
                         placeholder={ext.appLockPin ? 'Enter new 4-8 digit PIN' : 'Set 4-8 digit PIN'}
                         className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/35 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400/50"
                       />
@@ -2312,8 +2323,8 @@ export function MobileSettingsPanel({
                 <output
                   id="diagnostics"
                   className={
-                    ext.debugView
-                      ? 'block rounded-xl border border-white/10 bg-black/50 p-3 font-mono text-[10px] text-slate-400 break-all'
+                    ext.debugView || ext.verboseLogs
+                      ? 'block rounded-xl border border-slate-300 dark:border-white/10 bg-slate-900 dark:bg-black/60 p-3 font-mono text-[10px] text-slate-200 dark:text-slate-300 break-all'
                       : 'hidden'
                   }
                 >

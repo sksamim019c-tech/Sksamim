@@ -840,7 +840,7 @@ public class MainActivity extends Activity {
       return whatsAppAutoReplyStateJson().toString();
     }
     @JavascriptInterface public void clearWhatsAppAutoReplyLog() {
-      prefs.edit().putString("whatsapp_autoreply_log", "[]").apply();
+      prefs.edit().putString("whatsapp_autoreply_log", "[]").commit();
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
     }
     @JavascriptInterface public void openNotificationAccessSettings() {

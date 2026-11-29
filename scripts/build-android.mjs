@@ -179,6 +179,108 @@ function copyDirRecursive(src, dest) {
   }
 }
 
+function dosDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  const dosTime =
+    ((date.getHours() & 0x1f) << 11) |
+    ((date.getMinutes() & 0x3f) << 5) |
+    ((date.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((year - 1980) & 0x7f) << 9) |
+    (((date.getMonth() + 1) & 0x0f) << 5) |
+    (date.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+// Appends DEX entries to aapt2's APK without rewriting/recompressing resources.arsc (must stay STORED on API 30+)
+function appendEntriesToZip(zipPath, entries) {
+  const buf = fs.readFileSync(zipPath);
+  let eocdOffset = -1;
+  const minStart = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minStart; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) fail(`Invalid ZIP archive (missing EOCD): ${zipPath}`);
+
+  const diskEntries = buf.readUInt16LE(eocdOffset + 8);
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+  const existingLocalData = buf.subarray(0, cdOffset);
+  const existingCd = buf.subarray(cdOffset, cdOffset + cdSize);
+
+  const localChunks = [existingLocalData];
+  const cdChunks = [existingCd];
+  let cursor = existingLocalData.length;
+  const { dosTime, dosDate } = dosDateTime();
+
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name.replace(/\\/g, '/'), 'utf8');
+    const rawCrc = crc32(data);
+    const compressed = zlib.deflateRawSync(data, { level: 9 });
+    const useDeflate = compressed.length < data.length;
+    const payload = useDeflate ? compressed : data;
+    const method = useDeflate ? 8 : 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0); // Local file header signature
+    lfh.writeUInt16LE(20, 4);         // Version needed (2.0)
+    lfh.writeUInt16LE(0x0800, 6);     // UTF-8 filename flag
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt16LE(dosTime, 10);
+    lfh.writeUInt16LE(dosDate, 12);
+    lfh.writeUInt32LE(rawCrc, 14);
+    lfh.writeUInt32LE(payload.length, 18);
+    lfh.writeUInt32LE(data.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0); // Central directory header signature
+    cdh.writeUInt16LE(20, 4);         // Version made by
+    cdh.writeUInt16LE(20, 6);         // Version needed
+    cdh.writeUInt16LE(0x0800, 8);     // UTF-8 filename flag
+    cdh.writeUInt16LE(method, 10);
+    cdh.writeUInt16LE(dosTime, 12);
+    cdh.writeUInt16LE(dosDate, 14);
+    cdh.writeUInt32LE(rawCrc, 16);
+    cdh.writeUInt32LE(payload.length, 20);
+    cdh.writeUInt32LE(data.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(0, 38);
+    cdh.writeUInt32LE(cursor, 42);    // Relative offset of local header
+
+    localChunks.push(lfh, nameBuf, payload);
+    cdChunks.push(cdh, nameBuf);
+    cursor += lfh.length + nameBuf.length + payload.length;
+  }
+
+  const newCdOffset = cursor;
+  const newCdBuffer = Buffer.concat(cdChunks);
+  const newCount = totalEntries + entries.length;
+  const newDiskCount = diskEntries + entries.length;
+
+  const newEocd = Buffer.alloc(22);
+  newEocd.writeUInt32LE(0x06054b50, 0);
+  newEocd.writeUInt16LE(0, 4);
+  newEocd.writeUInt16LE(0, 6);
+  newEocd.writeUInt16LE(newDiskCount, 8);
+  newEocd.writeUInt16LE(newCount, 10);
+  newEocd.writeUInt32LE(newCdBuffer.length, 12);
+  newEocd.writeUInt32LE(newCdOffset, 16);
+  newEocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(zipPath, Buffer.concat([...localChunks, newCdBuffer, newEocd]));
+}
+
 function main() {
   const sdkRoot = resolveSdkRoot();
   const javaBin = resolveJavaBin();
@@ -286,12 +388,16 @@ function main() {
     compiledRes,
   ]);
 
-  // Inject compiled DEX files into unsigned.apk via jar uvf (cross-platform, zero backslash bugs)
+  // Inject compiled DEX files into unsigned.apk while keeping resources.arsc STORED (uncompressed)
   const dexFiles = collectFiles(dexDir, '.dex');
   if (dexFiles.length === 0) fail('d8 produced no .dex files.');
-  for (const dexFile of dexFiles) {
-    run(jar, ['-uf', unsignedApk, '-C', dexDir, path.basename(dexFile)]);
-  }
+  appendEntriesToZip(
+    unsignedApk,
+    dexFiles.map((dexFile) => ({
+      name: path.basename(dexFile),
+      data: fs.readFileSync(dexFile),
+    })),
+  );
 
   console.log('[build-android] 6/6 Aligning, signing & verifying APK...');
   const alignedApk = path.join(buildRoot, 'aligned.apk');
