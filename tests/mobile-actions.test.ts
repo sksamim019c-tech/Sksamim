@@ -355,6 +355,7 @@ test('locks native mobile viewport zoom and integrates the 3D Golden Arc Reactor
   assert.match(indexHtml, /user-scalable=no/);
   assert.match(indexHtml, /viewport-fit=cover/);
 
+  assert.match(mainJava, /import android\.view\.View;/);
   assert.match(mainJava, /setSupportZoom\(false\)/);
   assert.match(mainJava, /setBuiltInZoomControls\(false\)/);
   assert.match(mainJava, /setDisplayZoomControls\(false\)/);
