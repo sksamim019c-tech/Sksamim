@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import { readJsonFile, writeJsonFile } from '../shared/jsonFile';
 import {
   buildConversationDirective,
+  CREATOR_OWNER_RESPONSE,
+  detectCreatorOwnerIntent,
   isWritingRequest,
   MYRAA_PERSONALITY,
   type ConversationTurn,
@@ -90,6 +92,10 @@ export class TextConversation {
   async send(input: string, outerSignal?: AbortSignal): Promise<{ text: string; modelId: string; taskId?: string }> {
     const text = input.trim();
     if (!text || text.length > 8000) throw new Error('Enter a message between 1 and 8000 characters.');
+    if (detectCreatorOwnerIntent(text)) {
+      await this.saveTurn(text, CREATOR_OWNER_RESPONSE);
+      return { text: CREATOR_OWNER_RESPONSE, modelId: 'local-identity' };
+    }
     if (this.active) throw new Error('A reply is already in progress. Stop it or wait.');
     const controller = new AbortController();
     this.active = controller;
@@ -129,6 +135,11 @@ export class TextConversation {
   ): Promise<{ text: string; modelId: string; taskId?: string }> {
     const text = input.trim();
     if (!text || text.length > 8000) throw new Error('Enter a message between 1 and 8000 characters.');
+    if (detectCreatorOwnerIntent(text)) {
+      onDelta(CREATOR_OWNER_RESPONSE);
+      await this.saveTurn(text, CREATOR_OWNER_RESPONSE);
+      return { text: CREATOR_OWNER_RESPONSE, modelId: 'local-identity' };
+    }
     if (this.active) throw new Error('A reply is already in progress. Stop it or wait.');
     if (!this.streamGenerate || isWritingRequest(text) === false && /\b(open|launch|close|delete|search|play|run|create)\b/i.test(text)) {
       return this.send(input, outerSignal);

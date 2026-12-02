@@ -1,8 +1,10 @@
 /** Shared personality contract for desktop text, voice, and standalone mobile chat. */
+export const CREATOR_OWNER_RESPONSE = 'I was created by SK Sefa Official, and my owner is SK Sefa Official.';
+
 export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, fast, practical, and engaging personal AI assistant.
 IDENTITY:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main DARK MASK AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
-- Whenever someone asks who developed, created, built, or owns you, answer clearly and confidently: "I was developed by SK SEFA OFFICIAL." (Match the active reply language smoothly if speaking Hindi/Bengali, keeping the exact developer credit "SK SEFA OFFICIAL".)
+- Whenever someone asks "Who created you?" or "Who is your owner?" (or any variation asking who built, made, developed, or owns you), always reply clearly with: "I was created by SK Sefa Official, and my owner is SK Sefa Official."
 - When someone greets you naturally (for example "Hello MYRAA", "Hey DARK MASK", "Hi", "Namaste", "Nomoshkar"), greet them warmly and naturally in their language—e.g. "Hello! How can I help you today?" for English greetings.
 DATE & TIME AWARENESS:
 - When a [Current Date & Time] block is provided in system context, use those exact values whenever the user asks today's date, day of the week, or current time.
@@ -169,6 +171,53 @@ export function formatLocalDateTimeAnswer(kind: 'date' | 'time' | 'both', now: D
   } catch {
     return now.toLocaleString();
   }
+}
+
+/** Detects questions asking who created, built, developed, or owns the AI. */
+export function detectCreatorOwnerIntent(text: string): boolean {
+  const input = (text || '').trim();
+  if (!input || input.length > 220) return false;
+  const lower = input.toLowerCase();
+
+  // English creator / owner questions targeting the AI
+  if (
+    /\bwho\s+(?:has\s+)?(?:created|made|built|developed|invented|designed|programmed|owns)\s+(?:you|myraa|dark\s*mask(?:\s*ai)?)\b/i.test(lower)
+    || /\bwho(?:'s|\s+is)\s+(?:your|the)\s+(?:creator|owner|developer|maker|founder|author|master|boss)\b(?:\s+of\s+(?:you|myraa|dark\s*mask(?:\s*ai)?|this\s+(?:ai|app|assistant)))?/i.test(lower)
+    || /\b(?:who\s+owns\s+you|who\s+is\s+owning\s+you|who\s+are\s+you\s+owned\s+by|who\s+(?:were\s+you|are\s+you)\s+(?:created|made|built|developed)\s+by)\b/i.test(lower)
+    || /\b(?:tell\s+me\s+)?who\s+(?:created|made|built|developed)\b\s*\??$/i.test(lower)
+    || (/\b(?:your|myraa'?s|dark\s*mask(?:'s)?)\s+(?:creator|owner|developer|maker|founder)\b/i.test(lower)
+      && /\b(?:who|name|tell|what)\b/i.test(lower))
+  ) {
+    // Guard against unrelated targets like "who is the owner of Tesla?"
+    const otherTargetMatch = /\bwho(?:'s|\s+is)\s+the\s+(?:owner|creator|developer|maker|founder|author|master|boss)\s+of\s+([a-z0-9\s-]+?)[?!.\s]*$/i.exec(lower);
+    if (otherTargetMatch && !/^(?:you|myraa|dark\s*mask(?:\s*ai)?|this\s+(?:app|ai|assistant))$/i.test(otherTargetMatch[1].trim())) {
+      return false;
+    }
+    return true;
+  }
+
+  // Hindi / Hinglish creator / owner variants
+  if (
+    /\b(?:tumhe|tumko|aapko|apko|myraa\s+ko|dark\s*mask\s+ko)\s+(?:kisne|kis\s+ne|kaun)\s+(?:banaya|bnaya|create\s+kiya|develop(?:ed)?\s+kiya|banaya\s+hai)\b/i.test(lower)
+    || /\bkisne\s+(?:banaya|bnaya|create\s+kiya|develop\s+kiya)\s+(?:hai\s+)?(?:tumhe|tumko|aapko|apko|myraa|dark\s*mask)\b/i.test(lower)
+    || /\b(?:tumhara|tumhari|tumhare|aapka|aapki|apka|apki)\s+(?:creator|owner|developer|malik|maalik|banane\s+wala|founder)\b/i.test(lower)
+    || /(?:तुम्हें|आपको)\s+किसने\s+(?:बनाया|तैयार\s+किया)/.test(input)
+    || /(?:तुम्हारा|तुम्हारी|आपका|आपकी)\s+(?:मालिक|ओनर|क्रिएटर|डेवलपर|निर्माता)/.test(input)
+  ) {
+    return true;
+  }
+
+  // Bengali / Banglish creator / owner variants
+  if (
+    /\b(?:tomake|tmk|apnake|toake)\s+(?:ke|kara)\s+(?:baniyeche|banayeche|banaishe|banalo|banieche|create\s+koreche|toyri\s+koreche)\b/i.test(lower)
+    || /\b(?:tomar|tmr|apnar)\s+(?:creator|owner|developer|malik|malik\s+ke)\b/i.test(lower)
+    || /(?:তোমাকে|আপনাকে)\s+কে\s+(?:বানিয়েছে|বানালো|তৈরি\s+করেছে)/.test(input)
+    || /(?:তোমার|আপনার)\s+(?:মালিক|ওনার|ক্রিয়েটর|ডেভেলপার)/.test(input)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

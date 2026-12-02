@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { parseMobileAction } from '../src/mobile/actions';
 import {
   buildConversationDirective,
+  CREATOR_OWNER_RESPONSE,
   detectConversationLanguage,
+  detectCreatorOwnerIntent,
   detectRequestedLanguageOverride,
   detectSmartIntent,
   isWritingRequest,
@@ -81,7 +83,7 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
   assert.equal(isWritingRequest('kemon acho'), false);
   assert.match(MYRAA_PERSONALITY, /Main DARK MASK AI hoon\. Aapki personal AI assistant\./);
-  assert.match(MYRAA_PERSONALITY, /I was developed by SK SEFA OFFICIAL\./);
+  assert.match(MYRAA_PERSONALITY, /I was created by SK Sefa Official, and my owner is SK Sefa Official\./);
 });
 
 test('detects smart intents (video, song, funny, search, translate) and language override requests',()=>{
@@ -375,4 +377,54 @@ test('locks native mobile viewport zoom and integrates the 3D Golden Arc Reactor
   assert.match(mobileAppTsx, /reactorExploded/);
   assert.match(desktopAppTsx, /reactorExploded/);
 });
+
+test('unifies natural Gemini TTS voice, accelerates Live VAD/audioStreamEnd, and enforces creator/owner answer', async () => {
+  const fs = await import('node:fs/promises');
+  assert.equal(
+    CREATOR_OWNER_RESPONSE,
+    'I was created by SK Sefa Official, and my owner is SK Sefa Official.',
+  );
+
+  for (const query of [
+    'Who created you?',
+    'Who is your owner?',
+    'tumhe kisne banaya',
+    'tumhara malik kaun hai',
+    'tomar owner ke',
+    'তোমাকে কে বানিয়েছে',
+  ]) {
+    assert.equal(detectCreatorOwnerIntent(query), true, query);
+  }
+
+  for (const nonCreator of [
+    'Who is the owner of Tesla?',
+    'Hello how are you?',
+    'What time is it?',
+  ]) {
+    assert.equal(detectCreatorOwnerIntent(nonCreator), false, nonCreator);
+  }
+
+  const serverTs = await fs.readFile('server.ts', 'utf8');
+  const audioTs = await fs.readFile('src/lib/audio.ts', 'utf8');
+  const localSpeechTs = await fs.readFile('src/lib/localSpeech.ts', 'utf8');
+  const liveTransportTs = await fs.readFile('src/mobile/LiveTransport.ts', 'utf8');
+  const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+
+  assert.match(serverTs, /app\.post\(["']\/api\/tts["']/);
+  assert.match(serverTs, /automaticActivityDetection/);
+  assert.match(serverTs, /audioStreamEnd:\s*true/);
+  assert.match(audioTs, /type:\s*["']audioStreamEnd["']/);
+  assert.match(localSpeechTs, /fetch\(['"]\/api\/tts['"]/);
+  assert.match(liveTransportTs, /automaticActivityDetection/);
+  assert.match(liveTransportTs, /audioStreamEnd:\s*true/);
+  assert.match(geminiJava, /synthesizeSpeech\(/);
+  assert.match(geminiJava, /isCreatorOrOwnerQuery\(/);
+  assert.match(geminiJava, /I was created by SK Sefa Official, and my owner is SK Sefa Official\./);
+  assert.match(mainJava, /playGeminiPcmAudio\(/);
+  assert.match(mainJava, /isCreatorOrOwnerQuery\(/);
+  assert.match(brainJava, /isCreatorOrOwnerQuery\(/);
+});
+
 

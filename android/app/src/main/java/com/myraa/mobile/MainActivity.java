@@ -13,7 +13,10 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.media.PlaybackParams;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -118,6 +121,11 @@ public class MainActivity extends Activity {
   private AudioManager audioManager;
   private AudioFocusRequest ttsFocusRequest;
   private volatile boolean ttsReady;
+  private final ExecutorService ttsExecutor = Executors.newSingleThreadExecutor();
+  private final AtomicInteger ttsGeneration = new AtomicInteger();
+  private final Object audioTrackLock = new Object();
+  private volatile AudioTrack activeAudioTrack;
+  private volatile HttpsURLConnection activeTtsConnection;
   private volatile boolean foreground;
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -686,8 +694,7 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void endLive() { runOnUiThread(() -> cancelLive()); }
     @JavascriptInterface public void speak(String text) { speakText(text); }
     @JavascriptInterface public void stopSpeech() {
-      if (tts != null) tts.stop();
-      abandonTtsFocus();
+      stopActiveSpeechInternal();
       emit(json("type", "speech", "active", false));
     }
     @JavascriptInterface public void clearKey() {
@@ -1052,8 +1059,7 @@ public class MainActivity extends Activity {
       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_INPUT_REQUEST);
       return;
     }
-    if (tts != null) tts.stop();
-    abandonTtsFocus();
+    stopActiveSpeechInternal();
     stopNativeSpeechRecognizer();
     dictationRetryDone = false;
     speechDictationActive = true;
@@ -1225,6 +1231,24 @@ public class MainActivity extends Activity {
     network.execute(() -> {
       try {
         if (generation.get() != token) return;
+        if (GeminiAccess.isCreatorOrOwnerQuery(text)) {
+          final String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
+          synchronized (chatLock) {
+            if (generation.get() != token) return;
+            JSONArray history = new JSONArray(prefs.getString("history", "[]"));
+            JSONArray next = new JSONArray();
+            for (int i = Math.max(0, history.length() - 98); i < history.length(); i++) next.put(history.getJSONObject(i));
+            next.put(json("role", "user", "text", text, "at", System.currentTimeMillis()));
+            next.put(json("role", "model", "text", reply, "at", System.currentTimeMillis()));
+            prefs.edit().putString("history", next.toString()).commit();
+          }
+          if (generation.get() != token) return;
+          emit(json("type", "reply", "id", id, "text", reply));
+          if (prefs.getBoolean("spokenReplies", false) && !prefs.getBoolean("dndManual", false)) {
+            runOnUiThread(() -> { if (generation.get() == token) speakText(reply); });
+          }
+          return;
+        }
         String key = KeyVault.readKey(prefs);
         if (key.isEmpty()) throw new Exception("Add your Gemini API key in Settings.");
         JSONArray history = new JSONArray(prefs.getString("history", "[]"));
@@ -1259,7 +1283,7 @@ public class MainActivity extends Activity {
           + GeminiAccess.buildTurnDirective(text, preferredLang)
           + smartContextNote
           + buildMemoryContextSnippet()
-          + "\nDeveloper identity rule: If asked who created, built, developed, or owns you, always answer clearly: \"I was developed by SK SEFA OFFICIAL.\""
+          + "\nDeveloper identity rule: If asked who created you or who is your owner (or who built/developed/owns you), always answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
           + "\nYou are on Android. You can open installed apps, check battery/network/device status, set alarms or timers, open system settings (Wi-Fi, Bluetooth, Display, Battery, Sound), search YouTube/web, and prepare WhatsApp drafts through mobile_action when requested. Do not claim an action occurred unless it ran.";
 
         String configuredModel = prefs.getString("model", "gemini-3.5-flash");
@@ -1374,17 +1398,112 @@ public class MainActivity extends Activity {
     } catch (Exception ignored) {}
   }
 
-  private void speakText(final String text) {
-    if (text == null || text.trim().isEmpty()) return;
+  private int stopActiveSpeechInternal() {
+    int token = ttsGeneration.incrementAndGet();
+    HttpsURLConnection conn = activeTtsConnection;
+    activeTtsConnection = null;
+    if (conn != null) {
+      try { conn.disconnect(); } catch (Exception ignored) {}
+    }
+    synchronized (audioTrackLock) {
+      AudioTrack track = activeAudioTrack;
+      activeAudioTrack = null;
+      if (track != null) {
+        try { track.pause(); } catch (Exception ignored) {}
+        try { track.flush(); } catch (Exception ignored) {}
+        try { track.stop(); } catch (Exception ignored) {}
+        try { track.release(); } catch (Exception ignored) {}
+      }
+    }
+    if (tts != null) {
+      try { tts.stop(); } catch (Exception ignored) {}
+    }
+    abandonTtsFocus();
+    return token;
+  }
+
+  private void playGeminiPcmAudio(byte[] pcmBytes, int sampleRate, float voiceSpeed, int pitchStep, int token) throws Exception {
+    if (pcmBytes == null || pcmBytes.length < 2) throw new IOException("Empty PCM buffer");
+    if (ttsGeneration.get() != token || !foreground || prefs.getBoolean("dndManual", false)) return;
+
+    int minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+    if (minBuf <= 0) minBuf = sampleRate / 5 * 2;
+    int bufSize = Math.max(minBuf * 2, 8192);
+
+    AudioTrack track = new AudioTrack.Builder()
+      .setAudioAttributes(new AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build())
+      .setAudioFormat(new AudioFormat.Builder()
+        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+        .setSampleRate(sampleRate)
+        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+        .build())
+      .setBufferSizeInBytes(bufSize)
+      .setTransferMode(AudioTrack.MODE_STREAM)
+      .build();
+
+    if (Build.VERSION.SDK_INT >= 23) {
+      try {
+        PlaybackParams params = new PlaybackParams();
+        params.setSpeed(Math.max(0.70f, Math.min(1.50f, voiceSpeed)));
+        if (pitchStep > 0) params.setPitch(1.0f + pitchStep * 0.045f);
+        track.setPlaybackParams(params);
+      } catch (Exception ignored) {}
+    }
+
+    synchronized (audioTrackLock) {
+      if (ttsGeneration.get() != token) {
+        try { track.release(); } catch (Exception ignored) {}
+        return;
+      }
+      activeAudioTrack = track;
+    }
+
+    requestTtsFocus();
+    emit(json("type", "speech", "active", true));
+    try {
+      track.play();
+      int offset = 0;
+      int total = pcmBytes.length - (pcmBytes.length & 1);
+      while (offset < total && ttsGeneration.get() == token && foreground) {
+        int chunk = Math.min(4096, total - offset);
+        int written = track.write(pcmBytes, offset, chunk);
+        if (written <= 0) break;
+        offset += written;
+      }
+      if (ttsGeneration.get() == token && foreground) {
+        int totalFrames = total / 2;
+        long maxWaitAt = System.currentTimeMillis() + Math.max(2500L, Math.round((totalFrames * 1000.0) / Math.max(8000, sampleRate) / Math.max(0.5f, voiceSpeed)) + 1500L);
+        while (ttsGeneration.get() == token && foreground && System.currentTimeMillis() < maxWaitAt) {
+          int playedFrames = 0;
+          try { playedFrames = track.getPlaybackHeadPosition(); } catch (Exception ignored) { break; }
+          if (playedFrames >= totalFrames) break;
+          try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
+        }
+      }
+    } finally {
+      synchronized (audioTrackLock) {
+        if (activeAudioTrack == track) activeAudioTrack = null;
+      }
+      try { track.stop(); } catch (Exception ignored) {}
+      try { track.release(); } catch (Exception ignored) {}
+      abandonTtsFocus();
+      emit(json("type", "speech", "active", false));
+    }
+  }
+
+  private void speakWithAndroidTtsFallback(final String cleanText, final int expectedToken) {
     runOnUiThread(() -> {
-      if (!foreground) return;
+      if (ttsGeneration.get() != expectedToken || !foreground) return;
       if (prefs.getBoolean("dndManual", false)) return;
       if (!ttsReady || tts == null) {
-        error("tts", "No ready Android text-to-speech engine is available. Text chat still works.", null);
+        error("tts", "No ready speech engine is available. Text chat still works.", null);
         return;
       }
       String preferred = prefs.getString("language", "hi-IN");
-      String targetTag = detectSpeechLocale(text, preferred);
+      String targetTag = detectSpeechLocale(cleanText, preferred);
       Locale targetLocale = Locale.forLanguageTag(targetTag);
       int status = tts.setLanguage(targetLocale);
       if ((status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) && !"hi-IN".equals(targetTag)) {
@@ -1406,12 +1525,45 @@ public class MainActivity extends Activity {
       requestTtsFocus();
       Bundle params = new Bundle();
       params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
-      String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
+      String limited = cleanText.substring(0, Math.min(cleanText.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, params, "myraa-reply") == TextToSpeech.ERROR) {
         abandonTtsFocus();
         error("tts", "The installed speech engine could not start.", null);
       }
     });
+  }
+
+  private void speakText(final String text) {
+    if (text == null || text.trim().isEmpty()) return;
+    final String trimmed = text.trim();
+    final String limited = trimmed.substring(0, Math.min(trimmed.length(), 2400));
+    final int token = stopActiveSpeechInternal();
+    if (!foreground || prefs.getBoolean("dndManual", false)) return;
+
+    final String key = KeyVault.readKey(prefs);
+    if (!key.isEmpty() && isInternetConnected()) {
+      final String voiceName = prefs.getString("voiceName", "Aoede");
+      final float voiceSpeed = getConfiguredVoiceSpeed();
+      final int pitchStep = Math.max(0, Math.min(5, prefs.getInt("voicePitch", 0)));
+      ttsExecutor.execute(() -> {
+        if (ttsGeneration.get() != token || !foreground || prefs.getBoolean("dndManual", false)) return;
+        try {
+          GeminiAccess.TtsAudio audio = provider.synthesizeSpeech(key, limited, voiceName, conn -> {
+            activeTtsConnection = conn;
+            if (conn != null && ttsGeneration.get() != token) conn.disconnect();
+          });
+          if (ttsGeneration.get() != token || !foreground || prefs.getBoolean("dndManual", false)) return;
+          playGeminiPcmAudio(audio.pcmBytes, audio.sampleRate, voiceSpeed, pitchStep, token);
+        } catch (Exception ignored) {
+          if (ttsGeneration.get() == token && foreground && !prefs.getBoolean("dndManual", false)) {
+            speakWithAndroidTtsFallback(limited, token);
+          }
+        }
+      });
+      return;
+    }
+
+    speakWithAndroidTtsFallback(limited, token);
   }
 
   private static byte[] readLimited(InputStream input, int limit) throws IOException {
@@ -1486,7 +1638,7 @@ public class MainActivity extends Activity {
               + personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
-              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" If asked who created, built, developed, or owns you, say: \"I was developed by SK SEFA OFFICIAL.\""
+              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created you or who is your owner (or who built/developed/owns you), always answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
               + "\nYou are DARK MASK AI on Android. Listen carefully, respond naturally and warmly in the user's language (for example, 'Hello! How can I help you today?'), and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {
@@ -1551,8 +1703,7 @@ public class MainActivity extends Activity {
       if (!keep) web.onPause();
     }
     if (pendingLiveId == null && !allowBackgroundLive && !permissionShowing) cancelLive();
-    if (tts != null) tts.stop();
-    abandonTtsFocus();
+    stopActiveSpeechInternal();
   }
 
   @Override protected void onResume() {
@@ -1606,8 +1757,9 @@ public class MainActivity extends Activity {
     generation.incrementAndGet();
     if (activeConnection != null) activeConnection.disconnect();
     network.shutdownNow();
-    if (tts != null) { tts.stop(); tts.shutdown(); }
-    abandonTtsFocus();
+    stopActiveSpeechInternal();
+    ttsExecutor.shutdownNow();
+    if (tts != null) { tts.shutdown(); }
     if (web != null) { web.removeJavascriptInterface("MyraaNative"); web.destroy(); web = null; }
     super.onDestroy();
   }

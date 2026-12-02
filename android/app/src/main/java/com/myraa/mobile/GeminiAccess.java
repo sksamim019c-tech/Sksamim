@@ -9,11 +9,22 @@ import java.util.*;
 
 /** Metadata-only credential checks and safe errors. Provider bodies never reach UI/logs. */
 public final class GeminiAccess {
+  public static final String CREATOR_OWNER_RESPONSE = "I was created by SK Sefa Official, and my owner is SK Sefa Official.";
+
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
   private final Connections connections;
   public GeminiAccess() { this(url -> (HttpsURLConnection) url.openConnection()); }
   public GeminiAccess(Connections connections) { this.connections = connections; }
+
+  public static final class TtsAudio {
+    public final byte[] pcmBytes;
+    public final int sampleRate;
+    public TtsAudio(byte[] pcmBytes, int sampleRate) {
+      this.pcmBytes = pcmBytes;
+      this.sampleRate = sampleRate;
+    }
+  }
 
   public static final class Failure extends Exception {
     public final String code;
@@ -439,6 +450,151 @@ public final class GeminiAccess {
     return generateReply(key, candidateModels, systemInstruction, contents, 768, false, observer);
   }
 
+  /** Synthesize natural Gemini speech audio matching Live Voice using Gemini TTS models. */
+  public TtsAudio synthesizeSpeech(
+      String key,
+      String text,
+      String voiceName,
+      ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
+    }
+    String cleanText = text == null ? "" : text.trim();
+    if (cleanText.isEmpty()) {
+      throw new Failure("TTS_TEXT_EMPTY", 400, "No text to speak.");
+    }
+    if (cleanText.length() > 2400) {
+      cleanText = cleanText.substring(0, 2400);
+    }
+    String safeVoice = (voiceName != null && voiceName.matches("[A-Za-z0-9_-]{1,40}")) ? voiceName : "Aoede";
+    List<String> ttsModels = Arrays.asList("gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts");
+    Failure lastFailure = null;
+    for (int i = 0; i < ttsModels.size(); i++) {
+      String modelId = ttsModels.get(i);
+      HttpsURLConnection connection = null;
+      try {
+        JSONObject voiceConfig = new JSONObject()
+          .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", safeVoice));
+        JSONObject genConfig = new JSONObject()
+          .put("responseModalities", new JSONArray().put("AUDIO"))
+          .put("speechConfig", new JSONObject().put("voiceConfig", voiceConfig));
+        JSONArray contents = new JSONArray().put(
+          new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", cleanText)))
+        );
+        JSONObject request = new JSONObject()
+          .put("contents", contents)
+          .put("generationConfig", genConfig);
+
+        connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + modelId + ":generateContent"));
+        if (observer != null) observer.opened(connection);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(6000);
+        connection.setReadTimeout(25000);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("x-goog-api-key", key);
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(request.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int status = connection.getResponseCode();
+        if (status >= 200 && status < 300) {
+          String body = read(connection.getInputStream(), 8 * 1024 * 1024);
+          TtsAudio parsed = extractTtsAudio(body);
+          if (parsed != null && parsed.pcmBytes.length > 0) {
+            return parsed;
+          }
+          lastFailure = new Failure("EMPTY_TTS_AUDIO", 200, "Gemini TTS returned no audio.");
+          continue;
+        }
+        String errBody = read(connection.getErrorStream(), 65536);
+        lastFailure = failure(status, errBody);
+        if (status == 401 || status == 403) throw lastFailure;
+      } catch (IOException ioError) {
+        lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "TTS network failed." : ioError.getMessage());
+      } finally {
+        if (connection != null) connection.disconnect();
+        if (observer != null) observer.opened(null);
+      }
+    }
+    throw lastFailure != null ? lastFailure : new Exception("Gemini TTS unavailable.");
+  }
+
+  private static TtsAudio extractTtsAudio(String body) {
+    if (body == null || body.isEmpty()) return null;
+    try {
+      JSONObject root = new JSONObject(body);
+      JSONArray candidates = root.optJSONArray("candidates");
+      if (candidates == null || candidates.length() == 0) return null;
+      JSONObject content = candidates.getJSONObject(0).optJSONObject("content");
+      JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+      if (parts == null) return null;
+      for (int i = 0; i < parts.length(); i++) {
+        JSONObject part = parts.optJSONObject(i);
+        if (part == null) continue;
+        JSONObject inlineData = part.optJSONObject("inlineData");
+        if (inlineData == null) inlineData = part.optJSONObject("inline_data");
+        if (inlineData == null) continue;
+        String base64 = inlineData.optString("data", "").trim();
+        if (base64.isEmpty()) continue;
+        String mimeType = inlineData.optString("mimeType", inlineData.optString("mime_type", "audio/pcm;rate=24000"));
+        byte[] decoded = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+        return parseTtsWavOrPcm(decoded, mimeType);
+      }
+    } catch (Exception ignored) {}
+    return null;
+  }
+
+  private static TtsAudio parseTtsWavOrPcm(byte[] bytes, String mimeType) {
+    int sampleRate = 24000;
+    if (mimeType != null) {
+      java.util.regex.Matcher m = java.util.regex.Pattern.compile("rate=(\\d+)").matcher(mimeType);
+      if (m.find()) {
+        try {
+          int parsed = Integer.parseInt(m.group(1));
+          if (parsed >= 8000 && parsed <= 96000) sampleRate = parsed;
+        } catch (NumberFormatException ignored) {}
+      }
+    }
+    if (bytes.length >= 44
+        && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+        && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E') {
+      int offset = 12;
+      int pcmStart = -1;
+      int pcmLength = 0;
+      while (offset + 8 <= bytes.length) {
+        String chunkId = new String(bytes, offset, 4, StandardCharsets.US_ASCII);
+        int chunkSize = readUint32LE(bytes, offset + 4);
+        int bodyStart = offset + 8;
+        if (chunkSize < 0) break;
+        if ("fmt ".equals(chunkId) && bodyStart + 16 <= bytes.length) {
+          int parsedRate = readUint32LE(bytes, bodyStart + 4);
+          if (parsedRate >= 8000 && parsedRate <= 96000) sampleRate = parsedRate;
+        } else if ("data".equals(chunkId) && bodyStart <= bytes.length) {
+          pcmStart = bodyStart;
+          pcmLength = Math.min(chunkSize, bytes.length - bodyStart);
+          break;
+        }
+        offset = bodyStart + chunkSize + (chunkSize & 1);
+      }
+      if (pcmStart >= 0 && pcmLength > 1) {
+        int evenLen = pcmLength - (pcmLength & 1);
+        byte[] pcm = Arrays.copyOfRange(bytes, pcmStart, pcmStart + evenLen);
+        return new TtsAudio(pcm, sampleRate);
+      }
+    }
+    int evenLen = bytes.length - (bytes.length & 1);
+    byte[] pcm = evenLen == bytes.length ? bytes : Arrays.copyOf(bytes, evenLen);
+    return new TtsAudio(pcm, sampleRate);
+  }
+
+  private static int readUint32LE(byte[] b, int off) {
+    return (b[off] & 0xFF)
+      | ((b[off + 1] & 0xFF) << 8)
+      | ((b[off + 2] & 0xFF) << 16)
+      | ((b[off + 3] & 0xFF) << 24);
+  }
+
   private static String extractReplyText(String body) {
     if (body == null || body.isEmpty()) return "";
     try {
@@ -594,6 +750,25 @@ public final class GeminiAccess {
     return trimmed.split("\\s+").length;
   }
 
+  public static boolean isCreatorOrOwnerQuery(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String normalized = text.trim().toLowerCase(Locale.ROOT).replaceAll("[?!.,\"']+", " ").replaceAll("\\s+", " ");
+    if (normalized.matches(".*\\b(tesla|google|apple|microsoft|facebook|meta|whatsapp|instagram|youtube|amazon|iphone|android|python|java|website|company|shop|store|channel|video|song)\\b.*")) {
+      return false;
+    }
+    if (normalized.matches(".*\\b(who\\s+(?:is|are)\\s+(?:your|ur|the)\\s+(?:owner|creator|developer|maker|founder|author|boss|admin)|who\\s+(?:created|made|built|developed|owns|founded|designed|programmed)\\s+(?:you|u|this\\s+ai|dark\\s+mask(?:\\s+ai)?|myraa)|whose\\s+(?:ai|app|bot|assistant)\\s+(?:are\\s+you|is\\s+this)|you\\s+belong\\s+to\\s+whom|your\\s+(?:owner|creator|developer|founder)\\s+name)\\b.*")) {
+      return true;
+    }
+    if (normalized.matches(".*\\b(?:tumhe|tujhe|aapko|apko|dark\\s+mask(?:\\s+ai)?\\s+ko|myraa\\s+ko|is\\s+ai\\s+ko)\\s+(?:kisne|kon|kaun)\\s+(?:banaya|bnaya|banai|create\\s+kiya|develop\\s+kiya|build\\s+kiya)\\b.*")
+        || normalized.matches(".*\\b(?:tumhara|tera|aapka|apka|is\\s+ai\\s+ka|dark\\s+mask(?:\\s+ai)?\\s+ka|myraa\\s+ka)\\s+(?:owner|malik|creator|developer|maker|founder)\\s+(?:kaun|kon|koun|kya\\s+hai|kaun\\s+hai|kon\\s+hai|name)\\b.*")
+        || normalized.matches(".*\\b(?:kisne|kon|kaun)\\s+(?:banaya|bnaya|banai)\\s+(?:hai\\s+)?(?:tumhe|tujhe|aapko|apko|dark\\s+mask|myraa)\\b.*")
+        || normalized.matches(".*\\b(?:tomake|toke|apnake|dark\\s+mask(?:\\s+ai)?\\s+ke|myraa\\s+ke)\\s+(?:ke|kara)\\s+(?:baniyeche|banieche|baniyechhe|toiri\\s+koreche|create\\s+koreche)\\b.*")
+        || normalized.matches(".*\\b(?:tomar|tor|apnar|dark\\s+mask(?:\\s+ai)?\\s+er|myraa\\s+er)\\s+(?:malik|owner|creator|developer)\\s+(?:ke|k)\\b.*")) {
+      return true;
+    }
+    return text.matches(".*(?:किसने\\s*(?:बनाया|तैयार\\s*किया|डेवलप\\s*किया)|तुम्हारा\\s*(?:मालिक|ओनर|क्रिएटर|डेवलपर)|तुम्हें\\s*किसने\\s*बनाया|आपका\\s*(?:मालिक|ओनर|क्रिएटर)|কে\\s*(?:বানিয়েছে|তৈরি\\s*করেছে)|তোমার\\s*(?:মালিক|ওনার|ক্রিয়েটর|ডেভেলপার)|তোমাকে\\s*কে\\s*বানিয়েছে).*");
+  }
+
   public static boolean isWritingTask(String text) {
     if (text == null) return false;
     String lower = text.toLowerCase(Locale.ROOT);
@@ -662,7 +837,7 @@ public final class GeminiAccess {
       : "lively".equals(proactivity)
         ? "Be warm, witty, and natural while keeping replies concise and free of repetition."
         : "Keep conversations warm, clear, and natural, responding directly to greetings (like 'Hello! How can I help you today?') and matching the user's length.";
-    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who developed, created, or built you, answer clearly and confidently: \"I was developed by SK SEFA OFFICIAL.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
+    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created you or who is your owner (or who built/developed/owns you), answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
       + "\n" + langRule
       + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES (5 MODES):"
       + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."

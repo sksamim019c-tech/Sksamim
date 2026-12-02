@@ -51,10 +51,13 @@ import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
 import {
+  CREATOR_OWNER_RESPONSE,
+  detectCreatorOwnerIntent,
   detectDateTimeIntent,
   formatLocalDateTimeAnswer,
   mergeTranscriptionChunk,
 } from '../../shared/conversation';
+import { speakLocally } from '../lib/localSpeech';
 import { MemoryDashboard } from '../components/MemoryDashboard';
 import type { Memory, MemoryCategory } from '../lib/memoryTypes';
 import type { Decision } from '../lib/appApi';
@@ -172,18 +175,6 @@ function loadPermissionStatus(bridge: MobileBridge | undefined): PermissionStatu
   return null;
 }
 
-function detectBrowserTtsLang(text: string, preferred: string): string {
-  if (/[\u0980-\u09FF]/.test(text)) return 'bn-IN';
-  if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
-  const lower = text.toLowerCase();
-  const bnMatches = lower.match(/\b(kemon|korcho|korchi|korbo|koro|bhalo|valo|achen|acho|achi|ami|tumi|apni|amake|tomake|amar|tomar|apnar|kothay|ekhon|ajke|hoyeche|hobe|jabo|bolcho|bolchi|dao|nao|dhonnobad|nomoshkar|bangla|lagbe|chai)\b/g)?.length ?? 0;
-  const hiMatches = lower.match(/\b(kya|kaise|kaisa|kaisi|hai|hain|hoon|hu|haan|nahi|mujhe|mera|meri|tum|aap|karo|theek|thik|bhai|accha|namaste|shukriya|batao|samjhao|kaun|kyun|abhi)\b/g)?.length ?? 0;
-  if (bnMatches > 0 && bnMatches >= hiMatches) return 'bn-IN';
-  if (hiMatches > 0 && hiMatches > bnMatches) return 'hi-IN';
-  if (preferred === 'bn-IN' || preferred === 'en-IN' || preferred === 'en-US') return preferred;
-  return 'hi-IN';
-}
-
 function loadInitialMemories(): Memory[] {
   const bridge = getMobileBridge();
   if (bridge?.getMemories) {
@@ -292,6 +283,7 @@ export default function MobileApp() {
   const [liveState, setLiveState] = useState<LiveState>('disconnected');
   const [textBusy, setTextBusy] = useState(false);
   const [localSpeaking, setLocalSpeaking] = useState(false);
+  const localSpeechStopRef = useRef<(() => void) | null>(null);
   const themeColor: MobileThemeAccent = ext.themeColor ?? 'obsidian';
   const [activeEmotion, setActiveEmotion] = useState<MyraaEmotion>('idle');
   const [characterState, setCharacterState] = useState<'idle' | 'thinking' | 'talking'>('idle');
@@ -422,24 +414,19 @@ export default function MobileApp() {
         bridge.speak(clean);
         return;
       }
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(clean);
-        const lang = detectBrowserTtsLang(clean, nativeStateRef.current.language);
-        u.lang = lang;
-        u.volume = 1.0;
-        const speed = nativeStateRef.current.voiceSpeed ?? 1.0;
-        u.rate = Math.max(0.65, Math.min(1.6, speed));
-        const pitch = Math.max(0, Math.min(5, nativeStateRef.current.voicePitch ?? 0));
-        u.pitch = 1.0 + pitch * 0.08;
-        const voices = window.speechSynthesis.getVoices?.() || [];
-        const match = voices.find((v) => v.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
-        if (match) u.voice = match;
-        u.onstart = () => setLocalSpeaking(true);
-        u.onend = () => setLocalSpeaking(false);
-        u.onerror = () => setLocalSpeaking(false);
-        window.speechSynthesis.speak(u);
-      }
+      localSpeechStopRef.current?.();
+      localSpeechStopRef.current = speakLocally(
+        clean,
+        () => setLocalSpeaking(true),
+        () => setLocalSpeaking(false),
+        () => setLocalSpeaking(false),
+        {
+          preferredLanguage: nativeStateRef.current.language,
+          rate: nativeStateRef.current.voiceSpeed ?? 1.0,
+          pitch: nativeStateRef.current.voicePitch ?? 0,
+          voiceName: nativeStateRef.current.voiceName,
+        },
+      );
     },
     [bridge],
   );
@@ -1522,6 +1509,22 @@ export default function MobileApp() {
         return;
       }
 
+      if (
+        detectCreatorOwnerIntent(text) &&
+        (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')
+      ) {
+        setUserCaption('');
+        setModelCaption(CREATOR_OWNER_RESPONSE);
+        setActiveEmotion('happy');
+        lastReplyRef.current = CREATOR_OWNER_RESPONSE;
+        appendMessageLog('user', text);
+        appendMessageLog('model', CREATOR_OWNER_RESPONSE);
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(CREATOR_OWNER_RESPONSE);
+        }
+        return;
+      }
+
       // 3. If Live voice session is open, route text into Live session
       if (liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected') {
         liveSessionRef.current.sendText(text);
@@ -1697,6 +1700,8 @@ export default function MobileApp() {
       }
       bridge?.cancel();
       bridge?.stopSpeech();
+      localSpeechStopRef.current?.();
+      localSpeechStopRef.current = null;
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
       setLocalSpeaking(false);
       setTextBusy(false);

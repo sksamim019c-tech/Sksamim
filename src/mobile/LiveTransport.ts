@@ -42,6 +42,14 @@ export class MobileLiveTransport implements AudioSocket {
       socket.send(JSON.stringify({ setup: {
         model: 'models/' + value.model,
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: value.voice || 'Aoede' } } } },
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+            endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+            prefixPaddingMs: 120,
+            silenceDurationMs: 360,
+          },
+        },
         systemInstruction: { parts: [{ text: `${formatCurrentDateTimeContext()}\n${baseInstruction}` }] },
         inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: [MOBILE_TOOL] }],
       } }));
@@ -108,6 +116,7 @@ export class MobileLiveTransport implements AudioSocket {
     if (!this.ready || this.readyState !== 1 || this.socket?.readyState !== WebSocket.OPEN) return;
     const data = JSON.parse(raw);
     if (data.audio) this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: data.audio, mimeType: 'audio/pcm;rate=16000' } } }));
+    else if (data.type === 'audioStreamEnd') this.socket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
     else if (data.type === 'text' && data.text) this.socket.send(JSON.stringify({ realtimeInput: { text: data.text } }));
     else if (data.type === 'toolResponse') {
       const call = this.toolCalls.get(data.id);

@@ -358,6 +358,23 @@ public final class AutoReplyBrain {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in DARK MASK AI Settings for WhatsApp auto-reply.");
     }
 
+    if (GeminiAccess.isCreatorOrOwnerQuery(incomingText)) {
+      String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
+      String senderKey = sender.toLowerCase(Locale.ROOT).trim();
+      List<JSONObject> history = SENDER_CONTEXT.get(senderKey);
+      if (history == null) {
+        history = new ArrayList<>();
+        SENDER_CONTEXT.put(senderKey, history);
+      }
+      synchronized (history) {
+        history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
+        history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
+        while (history.size() > 8) history.remove(0);
+      }
+      markReplySent(state, reply);
+      return reply;
+    }
+
     String preferredLanguage = prefs.getString("language", "hi-IN");
     String speakingStyle = prefs.getString("speakingStyle", "anime");
     String proactivity = prefs.getString("proactivity", "balanced");
@@ -447,7 +464,7 @@ public final class AutoReplyBrain {
       + "\n- Read the sender's mood & intent (serious help vs playful joke vs media/info request vs casual ping) and reply naturally to THAT exact message."
       + "\n- Funny Mode: Add gentle wit or clean jokes when appropriate, NEVER insult, demean, or offend anyone."
       + "\n- NEVER invent excuses like 'thoda busy tha', and NEVER repeat filler like 'Batao kya chal raha hai?' or 'Sob thikthak?'."
-      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language)."
+      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created you or who is your owner, answer: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
       + "\n- Output ONLY the final reply text: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
       + "\n- Do not invent meetings, promises, payments, fake links, or facts you do not know.";
 

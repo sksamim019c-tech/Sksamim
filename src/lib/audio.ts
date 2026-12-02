@@ -230,12 +230,12 @@ export class MyraaAudioSession {
   private lastVoiceAt = 0;
   private outputSpeechStartedAt = 0;
   private interruptedIgnoreUntil = 0;
-  private readonly voiceThreshold = 0.009;
-  private readonly voiceStartFrames = 2;
-  private readonly voiceStopDelayMs = 650;
-  private readonly bargeInGuardMs = 380;
+  private readonly voiceThreshold = 0.0085;
+  private readonly voiceStartFrames = 1;
+  private readonly voiceStopDelayMs = 320;
+  private readonly bargeInGuardMs = 240;
   private readonly bargeInStartFrames = 2;
-  private readonly bargeInVoiceThreshold = 0.036;
+  private readonly bargeInVoiceThreshold = 0.034;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
@@ -456,10 +456,9 @@ export class MyraaAudioSession {
           this.micSourceNode.connect(this.micHighPassNode);
           this.micHighPassNode.connect(this.inputAnalyser);
 
-          // Stream input PCM 16-bit to WS
-          // A smaller buffer cuts microphone-to-live-stream latency while
-          // remaining stable on ordinary mobile and desktop audio devices.
-          this.micProcessorNode = this.inputAudioCtx.createScriptProcessor(1024, 1, 1);
+          // Stream input PCM 16-bit to WS with low capture latency
+          const captureBufferSize = this.inputAudioCtx.sampleRate <= 24000 ? 512 : 1024;
+          this.micProcessorNode = this.inputAudioCtx.createScriptProcessor(captureBufferSize, 1, 1);
           this.micHighPassNode.connect(this.micProcessorNode);
           this.micProcessorNode.connect(this.inputAudioCtx.destination);
 
@@ -478,6 +477,14 @@ export class MyraaAudioSession {
             const base64 = base64ArrayBuffer(pcmBuffer);
 
             if (!shouldForwardMicrophone) {
+              // If the user just stopped speaking, flush this trailing frame and signal
+              // audioStreamEnd so Gemini Live immediately commits end-of-turn and replies fast.
+              if (wasSpeaking) {
+                this.ws.send(JSON.stringify({ audio: base64 }));
+                this.ws.send(JSON.stringify({ type: "audioStreamEnd" }));
+                this.preRollChunks = [];
+                return;
+              }
               // Retain a short pre-roll window only while MYRAA is quiet so the first
               // syllable is never clipped when speech begins, without streaming silence/noise.
               const myraaOutputActive = this.currentState === "speaking" || this.activeSources.length > 0;

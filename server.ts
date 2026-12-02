@@ -2,7 +2,7 @@ import express from "express";
 import http from "http";
 import path from "path";
 import { WebSocketServer } from "ws";
-import { GoogleGenAI, Modality, Type, LiveServerMessage } from "@google/genai";
+import { GoogleGenAI, Modality, Type, LiveServerMessage, StartSensitivity, EndSensitivity } from "@google/genai";
 import dotenv from "dotenv";
 import * as fs from "fs";
 import { randomUUID } from "node:crypto";
@@ -1198,6 +1198,70 @@ async function startServer() {
     }
   });
 
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const cleanText = String(req.body?.text || "").trim().slice(0, 2400);
+      if (!cleanText) {
+        return res.status(400).json({ error: "Text is required for speech synthesis." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Gemini API key is not configured." });
+      }
+      const requestedVoice = typeof req.body?.voiceName === "string" ? req.body.voiceName.trim() : "";
+      const activeVoice = /^[A-Za-z0-9_-]{1,40}$/.test(requestedVoice)
+        ? requestedVoice
+        : runtime.settings.get().voice.voiceName || "Aoede";
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+      let lastErr: unknown = null;
+      for (const model of ttsModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: cleanText,
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: activeVoice,
+                  },
+                },
+              },
+            },
+          });
+          const parts = response.candidates?.[0]?.content?.parts || [];
+          const audioPart = parts.find((p) => p?.inlineData?.data);
+          const audioBase64 = audioPart?.inlineData?.data;
+          if (audioBase64) {
+            return res.json({
+              audioBase64,
+              mimeType: audioPart?.inlineData?.mimeType || "audio/pcm;rate=24000",
+              voiceName: activeVoice,
+              model,
+            });
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error("Gemini TTS returned no audio data.");
+    } catch (e: any) {
+      logError(`TTS_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Speech synthesis failed.")) });
+    }
+  });
+
   // The renderer never receives the worker's session token or contacts it directly.
   app.get("/api/agent-health", async (_req, res) => {
     try {
@@ -1833,7 +1897,7 @@ async function startServer() {
       ].join("\n");
       const presenceInstructions = [
         "You are DARK MASK AI (also known as MYRAA): an original, persistent intelligent presence sharing an ongoing voice conversation with the user.",
-        "IDENTITY: Whenever someone asks who you are or your name, reply naturally: 'Main DARK MASK AI hoon. Aapki personal AI assistant.' Whenever asked who developed/created/built you, answer clearly: 'I was developed by SK SEFA OFFICIAL.' Introduce yourself only when asked or appropriate.",
+        "IDENTITY: Whenever someone asks who you are or your name, reply naturally: 'Main DARK MASK AI hoon. Aapki personal AI assistant.' Whenever asked who created you or who is your owner (or who built/developed/owns you), answer with this exact sentence: 'I was created by SK Sefa Official, and my owner is SK Sefa Official.' Introduce yourself only when asked or appropriate.",
         formatCurrentDateTimeContext(),
         "HIGHEST PRIORITY CONVERSATION RULES:",
         "1. Listen carefully and respond naturally, clearly, and helpfully—never robotic or repetitive.",
@@ -1956,6 +2020,14 @@ async function startServer() {
           outputAudioTranscription: {},
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: liveVoiceName } },
+          },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+              prefixPaddingMs: 120,
+              silenceDurationMs: 360,
+            },
           },
           systemInstruction: finalInstructions,
           sessionResumption: {},
@@ -3013,6 +3085,8 @@ async function startServer() {
             session.sendRealtimeInput({
               audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" }
             });
+          } else if (msg.type === "audioStreamEnd") {
+            session.sendRealtimeInput({ audioStreamEnd: true });
           } else if (msg.type === "video" && msg.video) {
             session.sendRealtimeInput({
               video: { data: msg.video, mimeType: "image/jpeg" }

@@ -23,6 +23,8 @@ import {
   Send,
 } from "lucide-react";
 import {
+  CREATOR_OWNER_RESPONSE,
+  detectCreatorOwnerIntent,
   detectDateTimeIntent,
   formatLocalDateTimeAnswer,
   mergeTranscriptionChunk,
@@ -668,6 +670,13 @@ export default function App() {
       return;
     }
 
+    if (detectCreatorOwnerIntent(text)) {
+      setUserCaption('');
+      setModelCaption(CREATOR_OWNER_RESPONSE);
+      setActiveEmotion('happy');
+      return;
+    }
+
     setTextBusy(true);
     setUserCaption(text);
     setModelCaption('');
@@ -1081,7 +1090,13 @@ export default function App() {
         {showTextHistory && <ConversationHistory onClose={() => setShowTextHistory(false)} />}
         {state === 'disconnected' && modelCaption && <button type="button" className="text-xs text-slate-300" onClick={() => {
           if (localSpeaking) { stopLocalSpeech.current(); return; }
-          stopLocalSpeech.current = speakLocally(modelCaption, () => { setLocalSpeaking(true); setCharacterState('talking'); }, () => { setLocalSpeaking(false); setCharacterState('idle'); }, setErrorText);
+          stopLocalSpeech.current = speakLocally(
+            modelCaption,
+            () => { setLocalSpeaking(true); setCharacterState('talking'); },
+            () => { setLocalSpeaking(false); setCharacterState('idle'); },
+            setErrorText,
+            { voiceName: appSettings?.voice?.voiceName, pitch: appSettings?.voice?.pitch },
+          );
         }}>{localSpeaking ? 'Stop speech' : 'Read aloud with an installed voice'}</button>}
 
         {/* Reliable typed fallback: works even when no microphone is available. */}
