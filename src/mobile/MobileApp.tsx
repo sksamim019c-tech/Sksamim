@@ -2110,14 +2110,14 @@ export default function MobileApp() {
         />
 
         {/* COMPACT TOP HEADER BAR */}
-        <header className={`relative z-30 flex items-center justify-between gap-2 w-full max-w-4xl mx-auto rounded-xl border ${lockTheme.headerBorder} bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0`}>
+        <header className={`relative z-30 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto rounded-xl border ${lockTheme.headerBorder} bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
             <img
               src={darkMaskLogo}
               alt={BRAND_NAME}
               className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-cyan-500/40"
             />
-            <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
+            <span className="text-xs sm:text-sm font-bold tracking-[0.12em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
               {BRAND_NAME}
             </span>
           </div>
@@ -2148,7 +2148,7 @@ export default function MobileApp() {
                       ? 'Auto reply needs setup. Tap to configure'
                       : 'Auto reply active. Tap to switch off'
               }
-              className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider transition cursor-pointer shrink-0 ${
+              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider whitespace-nowrap transition cursor-pointer shrink-0 ${
                 !autoReplyState.enabled
                   ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
                   : autoReplyPaused || autoReplyNeedsSetup
@@ -2169,36 +2169,100 @@ export default function MobileApp() {
                   : autoReplyPaused
                     ? 'PAUSED'
                     : autoReplyNeedsSetup
-                      ? 'SETUP'
+                      ? 'AUTO SETUP'
                       : 'AUTO'}
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (ext.appLockPin) {
-                  if (!ext.appLockEnabled) updateExt({ appLockEnabled: true });
-                  setLockPinInput('');
-                  setLockPinError(null);
-                  setConfirmPinReset(false);
-                  setIsVaultLocked(true);
-                } else {
-                  setSettingsSection('privacy');
-                  setShowSettings(true);
-                  setNoticeText('Set a 4-8 digit PIN under Vault & Screen Lock to enable Screen Lock.');
-                }
-              }}
-              aria-label={ext.appLockPin ? 'Lock screen' : 'Setup screen lock PIN'}
-              title={ext.appLockPin ? 'Lock screen' : 'Set Security PIN'}
-              className={`flex h-[38px] w-[38px] items-center justify-center rounded-lg border cursor-pointer ${
-                ext.appLockEnabled && ext.appLockPin
-                  ? 'border-cyan-400/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/60'
-                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
-              }`}
-            >
-              <Lock size={15} />
-            </button>
+            <div ref={modelPopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowModelPopover((v) => !v)}
+                aria-expanded={showModelPopover}
+                aria-haspopup="dialog"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                aria-label="Choose AI model"
+              >
+                <Brain size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+                <span className="hidden sm:inline max-w-[5.5rem] truncate uppercase">{brainName}</span>
+                <ChevronDown size={11} className="shrink-0" />
+              </button>
+
+              <AnimatePresence>
+                {showModelPopover && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    role="dialog"
+                    aria-label="AI models"
+                    className="fixed right-3 top-16 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                        Brain AI Model
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowModelPopover(false);
+                          setSettingsSection('ai');
+                          setShowSettings(true);
+                        }}
+                        className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
+                      >
+                        All settings →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleConfigure({ model: 'auto' });
+                          setShowModelPopover(false);
+                        }}
+                        className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
+                          nativeState.model === 'auto'
+                            ? 'border-cyan-500/50 bg-cyan-500/10'
+                            : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
+                        }`}
+                      >
+                        <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
+                          {nativeState.model === 'auto' && <Check size={14} />}
+                        </span>
+                        <span>
+                          <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
+                        </span>
+                      </button>
+                      {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            handleConfigure({ model: m.id });
+                            setShowModelPopover(false);
+                          }}
+                          className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
+                            nativeState.model === m.id
+                              ? 'border-cyan-500/50 bg-cyan-500/10'
+                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
+                          }`}
+                        >
+                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
+                            {nativeState.model === m.id && <Check size={14} />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-slate-900 dark:text-white">{m.displayName}</span>
+                            <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">{m.description}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
             {/* Dark / Light Mode Toggle */}
             <button
@@ -2206,7 +2270,7 @@ export default function MobileApp() {
               onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
               aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={isDarkMode ? 'Light mode' : 'Dark mode'}
-              className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer"
+              className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer shrink-0"
             >
               {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
             </button>
@@ -2224,7 +2288,7 @@ export default function MobileApp() {
                   setShowSettings(true);
                 }
               }}
-              className={`flex h-[40px] px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer ${
+              className={`flex h-[36px] w-[36px] sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer shrink-0 ${
                 showSettings
                   ? lockTheme.activeChip
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
@@ -2240,128 +2304,7 @@ export default function MobileApp() {
           </div>
         </header>
 
-        {/* SECONDARY CLEAN FEATURE BAR (Uncrowded access to Location, Model & Prompts) */}
-        {!isInterfaceHidden && (
-          <nav
-            aria-label="Assistant modules"
-            className="relative z-30 mt-1.5 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto overflow-x-auto pb-0.5 shrink-0"
-          >
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowLocationPortal(true)}
-                aria-label="MYRAA LOCATION"
-                title="MYRAA LOCATION — Live Places & Directions"
-                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-mono font-medium whitespace-nowrap cursor-pointer transition ${lockTheme.accentPill}`}
-              >
-                <MapPin size={14} />
-                <span>Location</span>
-              </button>
-            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div ref={modelPopoverRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowModelPopover((v) => !v)}
-                  aria-expanded={showModelPopover}
-                  aria-haspopup="dialog"
-                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-2.5 py-1.5 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
-                  aria-label="Choose AI model"
-                >
-                  <Brain size={13} className="text-cyan-600 dark:text-cyan-400" />
-                  <span className="max-w-[5.5rem] truncate uppercase">{brainName}</span>
-                  <ChevronDown size={11} />
-                </button>
-
-                <AnimatePresence>
-                  {showModelPopover && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -6 }}
-                      role="dialog"
-                      aria-label="AI models"
-                      className="fixed right-3 top-24 z-50 w-[min(92vw,21rem)] rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
-                    >
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                          Brain AI Model
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowModelPopover(false);
-                            setSettingsSection('ai');
-                            setShowSettings(true);
-                          }}
-                          className="text-[10px] font-mono text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
-                        >
-                          All settings →
-                        </button>
-                      </div>
-                      <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleConfigure({ model: 'auto' });
-                            setShowModelPopover(false);
-                          }}
-                          className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
-                            nativeState.model === 'auto'
-                              ? 'border-cyan-500/50 bg-cyan-500/10'
-                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
-                          }`}
-                        >
-                          <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
-                            {nativeState.model === 'auto' && <Check size={14} />}
-                          </span>
-                          <span>
-                            <span className="block text-xs font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
-                            <span className="block text-[10px] text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
-                          </span>
-                        </button>
-                        {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => {
-                              handleConfigure({ model: m.id });
-                              setShowModelPopover(false);
-                            }}
-                            className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
-                              nativeState.model === m.id
-                                ? 'border-cyan-500/50 bg-cyan-500/10'
-                                : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
-                            }`}
-                          >
-                            <span className="mt-0.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300">
-                              {nativeState.model === m.id && <Check size={14} />}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-medium text-slate-900 dark:text-white">{m.displayName}</span>
-                              <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">{m.description}</span>
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowGuide((v) => !v)}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-2.5 py-1.5 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
-                aria-expanded={showGuide}
-              >
-                <Compass size={12} />
-                <span>Prompts</span>
-              </button>
-            </div>
-          </nav>
-        )}
 
         {/* MINIMIZED / HIDDEN ASSISTANT PILL */}
         {isInterfaceHidden && (
@@ -2413,17 +2356,28 @@ export default function MobileApp() {
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
-          <div className="flex w-full items-center justify-between px-1 shrink-0">
+          <div className="flex w-full items-center justify-between gap-2 px-1 pt-1 shrink-0">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 backdrop-blur">
               <Sparkles size={11} className="text-cyan-600 dark:text-cyan-400" />
               <span id="presence">{presenceLabel}</span>
             </span>
 
-            {nativeState.dndManual && (
-              <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-200">
-                DND
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {nativeState.dndManual && (
+                <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-700 dark:text-amber-200">
+                  DND
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowGuide((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                aria-expanded={showGuide}
+              >
+                <Compass size={11} />
+                <span>PROMPTS</span>
+              </button>
+            </div>
           </div>
 
           {/* Dedicated Flexible Holographic Stage (Zero Collision With Header or Footer) */}

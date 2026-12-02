@@ -48,6 +48,9 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -300,7 +303,30 @@ public class MainActivity extends Activity {
         callback.invoke(origin, allowed, false);
       }
     });
-    setContentView(web);
+    FrameLayout rootContainer = new FrameLayout(this);
+    rootContainer.setBackgroundColor(Color.rgb(3, 6, 15));
+    rootContainer.addView(web, new FrameLayout.LayoutParams(
+      ViewGroup.LayoutParams.MATCH_PARENT,
+      ViewGroup.LayoutParams.MATCH_PARENT
+    ));
+    rootContainer.setOnApplyWindowInsetsListener((v, insets) -> {
+      if (Build.VERSION.SDK_INT >= 30) {
+        android.graphics.Insets bars = insets.getInsets(
+          WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()
+        );
+        v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+        return WindowInsets.CONSUMED;
+      }
+      v.setPadding(
+        insets.getSystemWindowInsetLeft(),
+        insets.getSystemWindowInsetTop(),
+        insets.getSystemWindowInsetRight(),
+        insets.getSystemWindowInsetBottom()
+      );
+      return insets.consumeSystemWindowInsets();
+    });
+    setContentView(rootContainer);
+    rootContainer.requestApplyInsets();
     web.loadUrl(ORIGIN + "/assets/mobile.html");
   }
 

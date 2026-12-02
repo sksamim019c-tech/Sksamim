@@ -184,12 +184,12 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
 }
 
 const Row: React.FC<{ label: string; description?: string; children: ReactNode }> = ({ label, description, children }) => (
-  <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 sm:flex-nowrap sm:gap-4 sm:px-4">
-    <div className="min-w-0 flex-1">
+  <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-3 sm:flex-nowrap sm:gap-4 sm:px-4">
+    <div className="min-w-[165px] flex-1 basis-[175px]">
       <div className="text-xs text-slate-900 dark:text-slate-100">{label}</div>
       {description && <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">{description}</div>}
     </div>
-    <div className="shrink-0">{children}</div>
+    <div className="shrink-0 max-w-full">{children}</div>
   </div>
 );
 
@@ -238,7 +238,7 @@ function Choice<T extends string>({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/30 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/30 p-0.5">
       {options.map(([id, text]) => (
         <button
           key={id}
@@ -246,7 +246,7 @@ function Choice<T extends string>({
           role="radio"
           aria-checked={value === id}
           onClick={() => onChange(id)}
-          className={`rounded-md px-2 py-1 text-[11px] transition cursor-pointer ${
+          className={`rounded-md px-2 py-1 text-[11px] whitespace-nowrap transition cursor-pointer ${
             value === id
               ? 'bg-cyan-600 text-white dark:bg-cyan-500/20 dark:text-cyan-100'
               : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -654,7 +654,7 @@ export function MobileSettingsPanel({
         <div className="flex min-h-0 flex-1 flex-row">
           <nav
             aria-label="Settings sections"
-            className="flex w-[140px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 sm:w-52 sm:p-3"
+            className="flex w-[140px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-slate-200 dark:border-white/5 p-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:w-52 sm:p-3"
           >
             {SECTIONS.map(({ id, label, icon: Icon }) => (
               <button
@@ -679,7 +679,7 @@ export function MobileSettingsPanel({
             ))}
           </nav>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5 sm:p-6">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6">
             {section === 'general' && (
               <div className="space-y-5">
                 <Group title="Startup & appearance">

@@ -335,11 +335,14 @@ test('supports multilingual location queries and preserves Android lifecycle, li
   const locationPortalTsx = await fs.readFile('src/components/location/MyraaLocationPortal.tsx', 'utf8');
   const workflowYml = await fs.readFile('.github/workflows/android-build.yml', 'utf8');
   const buildAndroidMjs = await fs.readFile('scripts/build-android.mjs', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
 
   assert.match(mainJava, /pendingPermissionCode/);
   assert.match(mainJava, /wakeRestartRunnable/);
   assert.match(mainJava, /ERROR_RECOGNIZER_BUSY/);
   assert.match(mainJava, /pendingLocationRequestId\s*!=\s*null/);
+  assert.match(mainJava, /setOnApplyWindowInsetsListener/);
 
   assert.match(locationJava, /askLocationAssistant[\s\S]*try\s*\{[\s\S]*reverseGeocode/);
 
@@ -349,6 +352,8 @@ test('supports multilingual location queries and preserves Android lifecycle, li
 
   assert.doesNotMatch(indexCss, /\.dark-myraa-core__scanline|dm-scan/);
   assert.doesNotMatch(locationPortalTsx, /bridge\?\.requestLocationPermission\?\.\(\)/);
+  assert.doesNotMatch(mobileAppTsx, /aria-label="Assistant modules"/);
+  assert.match(settingsTsx, /min-w-\[165px\]/);
 
   assert.match(workflowYml, /ZIPALIGN.*-c/);
   assert.match(buildAndroidMjs, /zipalign.*-c/);
