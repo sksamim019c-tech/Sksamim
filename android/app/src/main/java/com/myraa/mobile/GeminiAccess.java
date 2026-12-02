@@ -407,6 +407,38 @@ public final class GeminiAccess {
     throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
   }
 
+  /** Analyze one or more base64 images with a prompt using multimodal Gemini generateContent. */
+  public String analyzeVision(
+      String key,
+      List<String> candidateModels,
+      String prompt,
+      JSONArray imageParts,
+      ConnectionObserver observer) throws Exception {
+    if (imageParts == null || imageParts.length() == 0) {
+      throw new Failure("VISION_IMAGE_MISSING", 400, "Capture or attach an image before requesting vision analysis.");
+    }
+    String cleanPrompt = (prompt == null || prompt.trim().isEmpty())
+      ? "Describe clearly what you see in this image and answer concisely."
+      : prompt.trim();
+    JSONArray parts = new JSONArray();
+    for (int i = 0; i < imageParts.length(); i++) {
+      JSONObject img = imageParts.optJSONObject(i);
+      if (img == null) continue;
+      String base64 = img.optString("data", "").trim();
+      String mime = img.optString("mimeType", "image/jpeg").trim();
+      if (base64.isEmpty()) continue;
+      if (mime.isEmpty()) mime = "image/jpeg";
+      parts.put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", mime).put("data", base64)));
+    }
+    if (parts.length() == 0) {
+      throw new Failure("VISION_IMAGE_INVALID", 400, "Image payload was empty or invalid.");
+    }
+    parts.put(new JSONObject().put("text", cleanPrompt));
+    JSONArray contents = new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts));
+    String systemInstruction = "You are DARK MASK AI (MYRAA), analyzing camera or image frames provided by the user. Describe only what is actually visible in the image(s) clearly and concisely in the user's language.";
+    return generateReply(key, candidateModels, systemInstruction, contents, 768, false, observer);
+  }
+
   private static String extractReplyText(String body) {
     if (body == null || body.isEmpty()) return "";
     try {

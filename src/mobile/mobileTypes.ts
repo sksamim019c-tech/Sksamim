@@ -78,6 +78,7 @@ export interface DeviceSnapshot {
 
 export interface PermissionStatus {
   microphone: boolean;
+  camera?: boolean;
   contacts: boolean;
   notifications: boolean;
   notificationAccess: boolean;
@@ -185,6 +186,8 @@ export interface MobileBridge {
   getDeviceSnapshot?(): string;
   getPermissionStatus?(): string;
   requestFullPermissions?(): void;
+  requestCameraAndMicPermissions?(): void;
+  analyzeVisionImage?(id: string, payloadJson: string): void;
 }
 
 export interface MobileExtendedSettings {

@@ -238,32 +238,25 @@ test('restores pre-VIP Voice, Permissions, Auto-Reply sections, Owners & Develop
   assert.match(settingsTsx, /YOUTUBE_CHANNEL_URL/);
 });
 
-test('ensures face scan, face tracking, and camera/room vision scanning features are completely removed', async () => {
+test('wires MobileBridge camera/mic permissions and multimodal Vision analysis natively while keeping Location removed', async () => {
   const fs = await import('node:fs/promises');
-  await assert.rejects(fs.access('src/lib/avatarStore.ts'));
-  await assert.rejects(fs.access('src/lib/faceTracker.ts'));
-  await assert.rejects(fs.access('src/lib/visionApi.ts'));
-  await assert.rejects(fs.access('src/components/avatar/FaceScannerModal.tsx'));
-  await assert.rejects(fs.access('src/components/avatar/LiveTalkingAvatar.tsx'));
-  await assert.rejects(fs.access('src/components/vision/MyraaVisionPortal.tsx'));
-
   const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
   const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
-  const serverTs = await fs.readFile('server.ts', 'utf8');
   const audioTs = await fs.readFile('src/lib/audio.ts', 'utf8');
   const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
-  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
-  const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
+  const mobileTypesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
 
-  assert.doesNotMatch(manifestXml, /android\.permission\.CAMERA/);
-  assert.doesNotMatch(mainJava, /requestCameraAndMicPermissions|analyzeVisionImage|RESOURCE_VIDEO_CAPTURE/);
-  assert.doesNotMatch(geminiJava, /analyzeVision|analyzeMultiImages/);
-  assert.doesNotMatch(serverTs, /\/api\/vision\/analyze|\/api\/room\/scan|\/api\/room\/ask|\/api\/tts/);
+  assert.match(manifestXml, /android\.permission\.CAMERA/);
+  assert.match(manifestXml, /android\.permission\.READ_PHONE_STATE/);
+  assert.match(mobileTypesTs, /requestCameraAndMicPermissions\?\(\):\s*void/);
+  assert.match(mobileTypesTs, /analyzeVisionImage\?\(id:\s*string,\s*payloadJson:\s*string\):\s*void/);
+  assert.match(mainJava, /requestCameraAndMicPermissions/);
+  assert.match(mainJava, /analyzeVisionImage/);
+  assert.match(mainJava, /RESOURCE_VIDEO_CAPTURE/);
+  assert.match(geminiJava, /analyzeVision\(/);
   assert.match(audioTs, /createBiquadFilter/);
-  assert.doesNotMatch(mobileAppTsx, /FaceScannerModal|LiveTalkingAvatar|MyraaVisionPortal|myraa:vision-event/);
-  assert.doesNotMatch(settingsTsx, /Your AI Avatar|id:\s*'camera'/);
-  assert.doesNotMatch(desktopAppTsx, /FaceScannerModal|LiveTalkingAvatar|MyraaVisionPortal/);
+  assert.match(mobileAppTsx, /myraa:vision-event/);
 });
 
 test('merges Live transcription deltas cleanly, formats date/time, and removes Location Analysis & Camera Access while keeping Phone Number features', async () => {
@@ -301,7 +294,7 @@ test('merges Live transcription deltas cleanly, formats date/time, and removes L
   const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
   const mobileTypesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
 
-  assert.doesNotMatch(manifestXml, /ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|ACCESS_BACKGROUND_LOCATION|android\.permission\.CAMERA/);
+  assert.doesNotMatch(manifestXml, /ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|ACCESS_BACKGROUND_LOCATION/);
   assert.match(manifestXml, /android\.permission\.READ_PHONE_STATE/);
 
   assert.doesNotMatch(mainJava, /getCurrentLocation|queryLocationService|requestLocationPermission|LocationAccess|onGeolocationPermissionsShowPrompt/);

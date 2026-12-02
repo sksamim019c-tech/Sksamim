@@ -76,8 +76,10 @@ public class MainActivity extends Activity {
   private static final int VOICE_INPUT_REQUEST = 78;
   private static final int WAKE_WORD_REQUEST = 79;
   private static final int FULL_PERMISSIONS_REQUEST = 81;
+  private static final int CAMERA_AND_MIC_REQUEST = 82;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
+  private final ExecutorService visionNetwork = Executors.newCachedThreadPool();
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
   private String pendingLiveId;
@@ -282,6 +284,9 @@ public class MainActivity extends Activity {
             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
               granted.add(res);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) &&
+                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+              granted.add(res);
             }
           }
           if (!granted.isEmpty()) request.grant(granted.toArray(new String[0]));
@@ -430,6 +435,7 @@ public class MainActivity extends Activity {
 
   private JSONObject permissionStatusJson() {
     boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    boolean camera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
     boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
     boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
@@ -442,6 +448,7 @@ public class MainActivity extends Activity {
     boolean internetAccess = isInternetConnected();
     return json(
       "microphone", mic,
+      "camera", camera,
       "contacts", contacts,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
@@ -936,6 +943,89 @@ public class MainActivity extends Activity {
         }
       });
     }
+    @JavascriptInterface public void requestCameraAndMicPermissions() {
+      runOnUiThread(() -> {
+        ArrayList<String> needed = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.CAMERA);
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+          needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (!needed.isEmpty()) {
+          pendingPermissionCode = CAMERA_AND_MIC_REQUEST;
+          requestPermissions(needed.toArray(new String[0]), CAMERA_AND_MIC_REQUEST);
+        } else {
+          emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+          emit(json("type", "camera-mic-permission", "camera", true, "microphone", true, "granted", true));
+        }
+      });
+    }
+    @JavascriptInterface public void analyzeVisionImage(final String requestId, final String payloadJson) {
+      if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
+      visionNetwork.execute(() -> {
+        try {
+          String key = KeyVault.readKey(prefs);
+          if (key == null || key.trim().isEmpty()) {
+            emit(json("type", "vision-event", "requestId", requestId, "ok", false, "error", "Add your Gemini API key in Settings before analyzing camera or image frames."));
+            return;
+          }
+          JSONObject payload = (payloadJson == null || payloadJson.trim().isEmpty()) ? new JSONObject() : new JSONObject(payloadJson);
+          String prompt = payload.optString("prompt", payload.optString("question", "")).trim();
+          String fallbackMime = payload.optString("mimeType", "image/jpeg").trim();
+          JSONArray imageParts = new JSONArray();
+          JSONArray rawImages = payload.optJSONArray("images");
+          if (rawImages != null) {
+            for (int i = 0; i < rawImages.length(); i++) {
+              Object item = rawImages.opt(i);
+              if (item instanceof String) {
+                addNormalizedImagePart(imageParts, (String) item, fallbackMime);
+              } else if (item instanceof JSONObject) {
+                JSONObject imgObj = (JSONObject) item;
+                String raw = imgObj.optString("dataUrl", imgObj.optString("imageDataUrl", imgObj.optString("imageBase64", imgObj.optString("base64", imgObj.optString("data", "")))));
+                String mime = imgObj.optString("mimeType", fallbackMime);
+                addNormalizedImagePart(imageParts, raw, mime);
+              }
+            }
+          }
+          if (imageParts.length() == 0) {
+            String singleRaw = payload.optString("imageDataUrl", payload.optString("dataUrl", payload.optString("imageBase64", payload.optString("base64", payload.optString("image", payload.optString("data", ""))))));
+            addNormalizedImagePart(imageParts, singleRaw, fallbackMime);
+          }
+          String configuredModel = payload.optString("model", prefs.getString("model", "auto"));
+          boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
+          List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, false);
+          String answer = provider.analyzeVision(key, candidates, prompt, imageParts, conn -> {});
+          emit(json("type", "vision-event", "requestId", requestId, "ok", true, "answer", answer, "text", answer));
+        } catch (GeminiAccess.Failure failure) {
+          emit(json("type", "vision-event", "requestId", requestId, "ok", false, "code", failure.code, "error", failure.getMessage()));
+        } catch (Exception err) {
+          String msg = err.getMessage();
+          emit(json("type", "vision-event", "requestId", requestId, "ok", false, "error", (msg == null || msg.trim().isEmpty()) ? "Vision image analysis failed." : msg));
+        }
+      });
+    }
+  }
+
+  private static void addNormalizedImagePart(JSONArray target, String rawInput, String defaultMime) throws JSONException {
+    if (rawInput == null) return;
+    String trimmed = rawInput.trim();
+    if (trimmed.isEmpty()) return;
+    String mime = (defaultMime == null || defaultMime.trim().isEmpty()) ? "image/jpeg" : defaultMime.trim();
+    String base64 = trimmed;
+    if (trimmed.startsWith("data:")) {
+      int comma = trimmed.indexOf(',');
+      if (comma > 5) {
+        String header = trimmed.substring(5, comma);
+        int semi = header.indexOf(';');
+        String parsedMime = (semi > 0 ? header.substring(0, semi) : header).trim();
+        if (!parsedMime.isEmpty()) mime = parsedMime;
+        base64 = trimmed.substring(comma + 1).trim();
+      }
+    }
+    if (!base64.isEmpty()) {
+      target.put(new JSONObject().put("mimeType", mime).put("data", base64));
+    }
   }
 
   private void beginDictation(String langHint) {
@@ -1419,6 +1509,13 @@ public class MainActivity extends Activity {
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
       return;
     }
+    if (request == CAMERA_AND_MIC_REQUEST) {
+      boolean hasCam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+      boolean hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+      emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
+      emit(json("type", "camera-mic-permission", "camera", hasCam, "microphone", hasMic, "granted", hasCam && hasMic));
+      return;
+    }
     if (request == WAKE_WORD_REQUEST) {
       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) maybeRestartWakeWord();
       return;
@@ -1494,6 +1591,7 @@ public class MainActivity extends Activity {
     try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();
+    visionNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();
     generation.incrementAndGet();

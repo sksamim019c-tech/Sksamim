@@ -1004,6 +1004,16 @@ export default function MobileApp() {
         return;
       }
 
+      if (event.type === 'vision-event') {
+        window.dispatchEvent(new CustomEvent('myraa:vision-event', { detail: event }));
+        return;
+      }
+
+      if (event.type === 'camera-mic-permission') {
+        window.dispatchEvent(new CustomEvent('myraa:camera-mic-permission', { detail: event }));
+        return;
+      }
+
       if (event.type === 'speech') {
         setLocalSpeaking(Boolean(event.active));
         if (!liveSessionRef.current) {
