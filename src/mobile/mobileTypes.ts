@@ -78,7 +78,6 @@ export interface DeviceSnapshot {
 
 export interface PermissionStatus {
   microphone: boolean;
-  location?: boolean;
   contacts: boolean;
   notifications: boolean;
   notificationAccess: boolean;
@@ -186,9 +185,6 @@ export interface MobileBridge {
   getDeviceSnapshot?(): string;
   getPermissionStatus?(): string;
   requestFullPermissions?(): void;
-  requestLocationPermission?(): void;
-  getCurrentLocation?(id: string): void;
-  queryLocationService?(id: string, payloadJson: string): void;
 }
 
 export interface MobileExtendedSettings {
@@ -263,7 +259,6 @@ export const DEFAULT_MOBILE_PERMISSIONS: Record<string, Decision> = {
   SCREEN_CAPTURE: 'allow',
   CLIPBOARD: 'allow',
   ACCESS_MICROPHONE: 'allow',
-  ACCESS_CAMERA: 'deny',
   DEVICE_INFO: 'allow',
   SYSTEM_CONTROL: 'allow',
 };
@@ -406,7 +401,6 @@ export const PERMISSION_METADATA: Record<string, { label: string; description: s
   SCREEN_CAPTURE: { label: 'See the screen', description: 'Reserved for desktop mode; Android build has no background screen capture.', risk: 'medium' },
   CLIPBOARD: { label: 'Clipboard', description: 'Read or paste text you explicitly share with DARK MASK AI.', risk: 'medium' },
   ACCESS_MICROPHONE: { label: 'Microphone', description: 'Listen through your microphone during Live voice sessions.', risk: 'medium' },
-  ACCESS_CAMERA: { label: 'Camera', description: 'Camera-based presence (off unless enabled).', risk: 'high' },
   DEVICE_INFO: { label: 'Device telemetry', description: 'Read battery %, network type, storage, and SIM count.', risk: 'low' },
   SYSTEM_CONTROL: { label: 'Alarms & system settings', description: 'Open Android Clock alarms/timers and system settings pages.', risk: 'low' },
 };

@@ -21,17 +21,12 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
   Send,
-  MapPin,
 } from "lucide-react";
-import { MyraaLocationPortal } from "./components/location/MyraaLocationPortal";
 import {
-  askLocationAssistant,
   detectDateTimeIntent,
-  detectLocationIntent,
   formatLocalDateTimeAnswer,
-  type LocationCoordinates,
-} from "./lib/locationApi";
-import { mergeTranscriptionChunk } from "../shared/conversation";
+  mergeTranscriptionChunk,
+} from "../shared/conversation";
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from "motion/react";
 import { Memory, MemoryCategory } from "./lib/memoryTypes";
 import { MemoryDashboard } from "./components/MemoryDashboard";
@@ -342,10 +337,6 @@ export default function App() {
   // Which character MYRAA appears as (built-in or locally imported), and the studio.
   const [activeCharacterId, setActiveCharacterId] = useState<string | undefined>(undefined);
   const [showStudio, setShowStudio] = useState(false);
-  const [showLocationPortal, setShowLocationPortal] = useState(false);
-  const [authorizedCoords, setAuthorizedCoords] = useState<LocationCoordinates | null>(null);
-  const authorizedCoordsRef = useRef<LocationCoordinates | null>(null);
-  authorizedCoordsRef.current = authorizedCoords;
   const liveTurnRef = useRef<{ role: 'user' | 'model'; text: string }>({ role: 'model', text: '' });
 
   // Server-side settings (agent, presence, companion, onboarding…) and live runtime events.
@@ -663,38 +654,6 @@ export default function App() {
       return;
     }
 
-    const locIntent = detectLocationIntent(text);
-    if (locIntent) {
-      const coords = authorizedCoordsRef.current;
-      if (!coords) {
-        setUserCaption('');
-        setModelCaption('Location permission is required to check real places around you. Opening MYRAA LOCATION — click Allow Location & Scan when ready.');
-        setShowLocationPortal(true);
-        return;
-      }
-      setTextBusy(true);
-      setUserCaption(text);
-      setModelCaption('');
-      setCharacterState('thinking');
-      try {
-        const res = await askLocationAssistant({
-          lat: coords.lat,
-          lng: coords.lng,
-          question: text,
-          category: locIntent.category,
-        });
-        setModelCaption(res.answer || 'Location data retrieved.');
-        setUserCaption('');
-      } catch (err) {
-        setErrorText(err instanceof Error ? err.message : 'Could not fetch nearby places right now.');
-        setUserCaption('');
-      } finally {
-        setTextBusy(false);
-        setCharacterState('idle');
-      }
-      return;
-    }
-
     setTextBusy(true);
     setUserCaption(text);
     setModelCaption('');
@@ -889,16 +848,6 @@ export default function App() {
           >
             <Sparkles size={14} />
             <span className="hidden md:inline">CHARACTER</span>
-          </button>
-
-          <button
-            onClick={() => setShowLocationPortal(true)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-cyan-300 hover:bg-cyan-500/10 hover:text-cyan-200 transition text-xs font-mono tracking-wider whitespace-nowrap cursor-pointer"
-            aria-label="MYRAA LOCATION"
-            title="MYRAA LOCATION — Live Nearby Places & Directions"
-          >
-            <MapPin size={14} />
-            <span className="hidden sm:inline">LOCATION</span>
           </button>
 
           {/* Real-time screen sharing toggler button */}
@@ -1346,27 +1295,6 @@ export default function App() {
           />
         )}
       </AnimatePresence>
-      <MyraaLocationPortal
-        isOpen={showLocationPortal}
-        onClose={() => setShowLocationPortal(false)}
-        authorizedCoords={authorizedCoords}
-        onCoordsAuthorized={(coords) => setAuthorizedCoords(coords)}
-        onSpeakText={(txt) => {
-          stopLocalSpeech.current();
-          stopLocalSpeech.current = speakLocally(
-            txt,
-            () => {
-              setLocalSpeaking(true);
-              setCharacterState('talking');
-            },
-            () => {
-              setLocalSpeaking(false);
-              setCharacterState('idle');
-            },
-            (msg) => setErrorText(msg),
-          );
-        }}
-      />
     </div>
     </MotionConfig>
   );

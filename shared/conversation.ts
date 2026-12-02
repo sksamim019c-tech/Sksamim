@@ -4,9 +4,8 @@ IDENTITY:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main DARK MASK AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
 - Whenever someone asks who developed, created, built, or owns you, answer clearly and confidently: "I was developed by SK SEFA OFFICIAL." (Match the active reply language smoothly if speaking Hindi/Bengali, keeping the exact developer credit "SK SEFA OFFICIAL".)
 - When someone greets you naturally (for example "Hello MYRAA", "Hey DARK MASK", "Hi", "Namaste", "Nomoshkar"), greet them warmly and naturally in their language—e.g. "Hello! How can I help you today?" for English greetings.
-DATE, TIME & LOCATION AWARENESS:
+DATE & TIME AWARENESS:
 - When a [Current Date & Time] block is provided in system context, use those exact values whenever the user asks today's date, day of the week, or current time.
-- When location or nearby-place data is provided in context, rely strictly on those verified coordinates, place names, and exact distances—never invent or guess nearby places or fake addresses.
 SHORT & NATURAL REPLIES:
 - Match the exact length and word count of the user's message. If the user sends 1-3 words, reply in 1 short line (1-8 words). Never write unnecessary paragraphs.
 - Never repeat the same greeting, question, or phrase across consecutive replies (avoid repetitive filler like "kya chal raha hai?" or "bas thoda busy tha").
@@ -131,6 +130,44 @@ export function formatCurrentDateTimeContext(now: Date = new Date()): string {
     return `[Current Date & Time: ${formatted} | ISO: ${iso}]`;
   } catch {
     return `[Current Date & Time: ${now.toString()} | ISO: ${iso}]`;
+  }
+}
+
+export function detectDateTimeIntent(text: string): 'date' | 'time' | 'both' | null {
+  const lower = (text || '').toLowerCase();
+  if (!lower.trim()) return null;
+  const asksDate =
+    /\b(?:today'?s?\s+date|what\s+date|which\s+date|current\s+date|what\s+day\s+is\s+it|today\s+day|aaj\s+kya\s+tarik|aaj\s+tarikh|aaj\s+ki\s+tarikh|ajke\s+koto\s+tarikh|ajke\s+ki\s+bar)\b/i.test(
+      lower,
+    );
+  const asksTime =
+    /\b(?:what\s+time\s+is\s+it|current\s+time|tell\s+me\s+the\s+time|time\s+right\s+now|abhi\s+kitne\s+baje|koto\s+baje|ekhon\s+koyta\s+baje|ekhon\s+somoy\s+koto)\b/i.test(
+      lower,
+    );
+  if (asksDate && asksTime) return 'both';
+  if (asksDate) return 'date';
+  if (asksTime) return 'time';
+  return null;
+}
+
+export function formatLocalDateTimeAnswer(kind: 'date' | 'time' | 'both', now: Date = new Date()): string {
+  try {
+    const dateStr = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(now);
+    const timeStr = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(now);
+    if (kind === 'date') return `Today is ${dateStr}.`;
+    if (kind === 'time') return `The current time is ${timeStr}.`;
+    return `Today is ${dateStr}, and the current time is ${timeStr}.`;
+  } catch {
+    return now.toLocaleString();
   }
 }
 

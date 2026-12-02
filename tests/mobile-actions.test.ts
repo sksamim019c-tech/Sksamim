@@ -266,16 +266,14 @@ test('ensures face scan, face tracking, and camera/room vision scanning features
   assert.doesNotMatch(desktopAppTsx, /FaceScannerModal|LiveTalkingAvatar|MyraaVisionPortal/);
 });
 
-test('merges Live transcription deltas cleanly, formats date/time, and wires foreground-only Location', async () => {
+test('merges Live transcription deltas cleanly, formats date/time, and removes Location Analysis & Camera Access while keeping Phone Number features', async () => {
   const fs = await import('node:fs/promises');
-  const { mergeTranscriptionChunk, formatCurrentDateTimeContext } = await import('../shared/conversation');
   const {
-    haversineMeters,
-    formatDistance,
-    detectLocationIntent,
+    mergeTranscriptionChunk,
+    formatCurrentDateTimeContext,
     detectDateTimeIntent,
     formatLocalDateTimeAnswer,
-  } = await import('../src/lib/locationApi');
+  } = await import('../shared/conversation');
 
   assert.equal(mergeTranscriptionChunk('', 'Hello'), 'Hello');
   assert.equal(mergeTranscriptionChunk('Hel', 'lo'), 'Hello');
@@ -290,49 +288,39 @@ test('merges Live transcription deltas cleanly, formats date/time, and wires for
   assert.equal(detectDateTimeIntent('What time is it right now?'), 'time');
   assert.match(formatLocalDateTimeAnswer('date', new Date('2026-11-28T10:30:00Z')), /2026/);
 
-  assert.equal(detectLocationIntent('Find nearest shopping mall near me')?.category, 'mall');
-  assert.equal(detectLocationIntent('Any hospital near me?')?.category, 'hospital');
-  assert.equal(detectLocationIntent('Hello MYRAA'), null);
-
-  const dist = haversineMeters(22.5726, 88.3639, 22.5769, 88.3728);
-  assert.ok(dist > 800 && dist < 1300);
-  assert.equal(formatDistance(420), '420 m');
-  assert.equal(formatDistance(1450), '1.45 km');
+  await assert.rejects(fs.access('src/lib/locationApi.ts'));
+  await assert.rejects(fs.access('src/components/location/MyraaLocationPortal.tsx'));
+  await assert.rejects(fs.access('android/app/src/main/java/com/myraa/mobile/LocationAccess.java'));
 
   const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
-  const locationJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/LocationAccess.java', 'utf8');
+  const actionsJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MobileActions.java', 'utf8');
   const serverTs = await fs.readFile('server.ts', 'utf8');
   const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
   const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
+  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
+  const mobileTypesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
 
-  assert.match(manifestXml, /android\.permission\.ACCESS_FINE_LOCATION/);
-  assert.doesNotMatch(manifestXml, /ACCESS_BACKGROUND_LOCATION/);
+  assert.doesNotMatch(manifestXml, /ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|ACCESS_BACKGROUND_LOCATION|android\.permission\.CAMERA/);
+  assert.match(manifestXml, /android\.permission\.READ_PHONE_STATE/);
 
-  assert.match(mainJava, /getCurrentLocation/);
-  assert.match(mainJava, /queryLocationService/);
-  assert.match(mainJava, /requestLocationPermission/);
-  assert.match(locationJava, /overpass-api\.de/);
-  assert.match(serverTs, /\/api\/location\/nearby/);
-  assert.match(mobileAppTsx, /MyraaLocationPortal/);
-  assert.match(mobileAppTsx, /myraa:location-event/);
-  assert.match(desktopAppTsx, /MyraaLocationPortal/);
+  assert.doesNotMatch(mainJava, /getCurrentLocation|queryLocationService|requestLocationPermission|LocationAccess|onGeolocationPermissionsShowPrompt/);
+  assert.match(mainJava, /READ_PHONE_STATE/);
+  assert.match(actionsJava, /READ_PHONE_STATE/);
+  assert.match(actionsJava, /SubscriptionManager/);
+
+  assert.doesNotMatch(serverTs, /\/api\/location\//);
+  assert.doesNotMatch(mobileAppTsx, /MyraaLocationPortal|myraa:location-event|detectLocationIntent/);
+  assert.doesNotMatch(desktopAppTsx, /MyraaLocationPortal|detectLocationIntent/);
+  assert.doesNotMatch(settingsTsx, /ACCESS_CAMERA|requestLocationPermission/);
+  assert.doesNotMatch(mobileTypesTs, /ACCESS_CAMERA|requestLocationPermission|getCurrentLocation|queryLocationService/);
 });
 
-test('supports multilingual location queries and preserves Android lifecycle, live audio readiness, and build hardening', async () => {
+test('preserves Android lifecycle, live audio readiness, responsive settings, and build hardening', async () => {
   const fs = await import('node:fs/promises');
-  const { detectLocationIntent } = await import('../src/lib/locationApi');
-
-  assert.equal(detectLocationIntent('mera location kya hai')?.category, 'all');
-  assert.equal(detectLocationIntent('asepashe dokaan kothay')?.category, 'shop');
-  assert.equal(detectLocationIntent('nearest hospital kitni door hai')?.category, 'hospital');
-  assert.equal(detectLocationIntent('Hello MYRAA'), null);
-
   const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
-  const locationJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/LocationAccess.java', 'utf8');
   const audioTs = await fs.readFile('src/lib/audio.ts', 'utf8');
   const indexCss = await fs.readFile('src/index.css', 'utf8');
-  const locationPortalTsx = await fs.readFile('src/components/location/MyraaLocationPortal.tsx', 'utf8');
   const workflowYml = await fs.readFile('.github/workflows/android-build.yml', 'utf8');
   const buildAndroidMjs = await fs.readFile('scripts/build-android.mjs', 'utf8');
   const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
@@ -341,17 +329,13 @@ test('supports multilingual location queries and preserves Android lifecycle, li
   assert.match(mainJava, /pendingPermissionCode/);
   assert.match(mainJava, /wakeRestartRunnable/);
   assert.match(mainJava, /ERROR_RECOGNIZER_BUSY/);
-  assert.match(mainJava, /pendingLocationRequestId\s*!=\s*null/);
   assert.match(mainJava, /setOnApplyWindowInsetsListener/);
-
-  assert.match(locationJava, /askLocationAssistant[\s\S]*try\s*\{[\s\S]*reverseGeocode/);
 
   assert.match(audioTs, /createBiquadFilter/);
   assert.match(audioTs, /private micReady = false/);
   assert.match(audioTs, /maybeEnterListeningState/);
 
   assert.doesNotMatch(indexCss, /\.dark-myraa-core__scanline|dm-scan/);
-  assert.doesNotMatch(locationPortalTsx, /bridge\?\.requestLocationPermission\?\.\(\)/);
   assert.doesNotMatch(mobileAppTsx, /aria-label="Assistant modules"/);
   assert.match(settingsTsx, /min-w-\[165px\]/);
 

@@ -11,9 +11,6 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -36,7 +33,6 @@ import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
-import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
@@ -80,14 +76,11 @@ public class MainActivity extends Activity {
   private static final int VOICE_INPUT_REQUEST = 78;
   private static final int WAKE_WORD_REQUEST = 79;
   private static final int FULL_PERMISSIONS_REQUEST = 81;
-  private static final int LOCATION_PERMISSION_REQUEST = 83;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
-  private final ExecutorService locationNetwork = Executors.newCachedThreadPool();
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
   private String pendingLiveId;
-  private String pendingLocationRequestId;
   private String pendingVoiceLang;
   private int pendingPermissionCode;
   private MobileActions mobileActions;
@@ -295,13 +288,6 @@ public class MainActivity extends Activity {
           else request.deny();
         });
       }
-      @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-        boolean allowed = foreground
-          && origin != null
-          && ORIGIN.equals(origin.replaceAll("/$", ""))
-          && hasLocationPermission();
-        callback.invoke(origin, allowed, false);
-      }
     });
     FrameLayout rootContainer = new FrameLayout(this);
     rootContainer.setBackgroundColor(Color.rgb(3, 6, 15));
@@ -442,15 +428,9 @@ public class MainActivity extends Activity {
     );
   }
 
-  private boolean hasLocationPermission() {
-    return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-      || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-  }
-
   private JSONObject permissionStatusJson() {
     boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
-    boolean location = hasLocationPermission();
     boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     boolean notificationAccess = WhatsAppAutoReplyService.isNotificationAccessEnabled(this);
     boolean accessibilityAccess = WhatsAppDirectReplyService.isAccessibilityEnabled(this);
@@ -463,7 +443,6 @@ public class MainActivity extends Activity {
     return json(
       "microphone", mic,
       "contacts", contacts,
-      "location", location,
       "notifications", notifications,
       "notificationAccess", notificationAccess,
       "accessibilityAccess", accessibilityAccess,
@@ -957,147 +936,6 @@ public class MainActivity extends Activity {
         }
       });
     }
-    @JavascriptInterface public void requestLocationPermission() {
-      runOnUiThread(() -> {
-        if (!hasLocationPermission()) {
-          pendingPermissionCode = LOCATION_PERMISSION_REQUEST;
-          requestPermissions(
-            new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
-            LOCATION_PERMISSION_REQUEST
-          );
-        } else {
-          emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
-        }
-      });
-    }
-    @JavascriptInterface public void getCurrentLocation(final String requestId) {
-      if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
-      runOnUiThread(() -> {
-        if (!foreground) {
-          emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Open DARK MASK AI to read your current foreground location."));
-          return;
-        }
-        if (!hasLocationPermission()) {
-          pendingLocationRequestId = requestId;
-          pendingPermissionCode = LOCATION_PERMISSION_REQUEST;
-          requestPermissions(
-            new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
-            LOCATION_PERMISSION_REQUEST
-          );
-          return;
-        }
-        fetchOneShotForegroundLocation(requestId);
-      });
-    }
-    @JavascriptInterface public void queryLocationService(final String requestId, final String payloadJson) {
-      if (requestId == null || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
-      locationNetwork.execute(() -> {
-        String key = "";
-        try {
-          key = KeyVault.readKey(prefs);
-        } catch (Exception ignored) {
-          key = "";
-        }
-        JSONObject result = LocationAccess.handleQuery(requestId, payloadJson, key, provider);
-        try { result.put("type", "location-event"); } catch (JSONException ignored) {}
-        emit(result);
-      });
-    }
-  }
-
-  private void fetchOneShotForegroundLocation(final String requestId) {
-    if (!foreground || !hasLocationPermission()) {
-      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Foreground location permission is required."));
-      return;
-    }
-    try {
-      final LocationManager lm = getSystemService(LocationManager.class);
-      if (lm == null) {
-        emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Location service is unavailable on this device."));
-        return;
-      }
-      Location bestCached = null;
-      for (String prov : Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-        try {
-          if (lm.isProviderEnabled(prov)) {
-            Location candidate = lm.getLastKnownLocation(prov);
-            if (candidate != null && (bestCached == null || candidate.getTime() > bestCached.getTime())) {
-              bestCached = candidate;
-            }
-          }
-        } catch (SecurityException ignored) {}
-      }
-      if (bestCached != null && (System.currentTimeMillis() - bestCached.getTime()) < 120_000L) {
-        emit(json(
-          "type", "location-event",
-          "requestId", requestId,
-          "ok", true,
-          "lat", bestCached.getLatitude(),
-          "lng", bestCached.getLongitude(),
-          "accuracyMeters", Math.round(bestCached.getAccuracy()),
-          "source", LocationManager.GPS_PROVIDER.equals(bestCached.getProvider()) ? "gps" : "network"
-        ));
-        return;
-      }
-      String providerName = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
-        ? LocationManager.GPS_PROVIDER
-        : (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ? LocationManager.NETWORK_PROVIDER : null);
-      if (providerName == null) {
-        emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Turn on GPS or Location in Android quick settings to detect nearby places."));
-        return;
-      }
-      if (Build.VERSION.SDK_INT >= 30) {
-        lm.getCurrentLocation(providerName, null, getMainExecutor(), loc -> {
-          if (loc != null) {
-            emit(json(
-              "type", "location-event",
-              "requestId", requestId,
-              "ok", true,
-              "lat", loc.getLatitude(),
-              "lng", loc.getLongitude(),
-              "accuracyMeters", Math.round(loc.getAccuracy()),
-              "source", LocationManager.GPS_PROVIDER.equals(loc.getProvider()) ? "gps" : "network"
-            ));
-          } else {
-            emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Could not get a GPS fix right now. Ensure location is enabled and try again."));
-          }
-        });
-      } else {
-        final LocationListener[] holder = new LocationListener[1];
-        final Runnable timeoutTask = () -> {
-          if (holder[0] != null) {
-            try { lm.removeUpdates(holder[0]); } catch (Exception ignored) {}
-            holder[0] = null;
-            emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Location lookup timed out. Ensure GPS is switched on."));
-          }
-        };
-        holder[0] = new LocationListener() {
-          @Override public void onLocationChanged(Location loc) {
-            mainHandler.removeCallbacks(timeoutTask);
-            try { lm.removeUpdates(this); } catch (Exception ignored) {}
-            holder[0] = null;
-            emit(json(
-              "type", "location-event",
-              "requestId", requestId,
-              "ok", true,
-              "lat", loc.getLatitude(),
-              "lng", loc.getLongitude(),
-              "accuracyMeters", Math.round(loc.getAccuracy()),
-              "source", LocationManager.GPS_PROVIDER.equals(loc.getProvider()) ? "gps" : "network"
-            ));
-          }
-          @Override public void onStatusChanged(String p, int s, Bundle e) {}
-          @Override public void onProviderEnabled(String p) {}
-          @Override public void onProviderDisabled(String p) {}
-        };
-        mainHandler.postDelayed(timeoutTask, 12000L);
-        lm.requestSingleUpdate(providerName, holder[0], Looper.getMainLooper());
-      }
-    } catch (SecurityException sec) {
-      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Foreground location permission is required."));
-    } catch (Exception e) {
-      emit(json("type", "location-event", "requestId", requestId, "ok", false, "error", "Could not read device location."));
-    }
   }
 
   private void beginDictation(String langHint) {
@@ -1581,23 +1419,6 @@ public class MainActivity extends Activity {
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
       return;
     }
-    if (request == LOCATION_PERMISSION_REQUEST) {
-      emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
-      if (pendingLocationRequestId != null) {
-        if (hasLocationPermission()) {
-          if (foreground) {
-            String locReqId = pendingLocationRequestId;
-            pendingLocationRequestId = null;
-            fetchOneShotForegroundLocation(locReqId);
-          }
-        } else {
-          String locReqId = pendingLocationRequestId;
-          pendingLocationRequestId = null;
-          emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
-        }
-      }
-      return;
-    }
     if (request == WAKE_WORD_REQUEST) {
       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) maybeRestartWakeWord();
       return;
@@ -1617,7 +1438,7 @@ public class MainActivity extends Activity {
     super.onPause();
     speechDictationActive = false;
     stopNativeSpeechRecognizer();
-    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingLocationRequestId != null || pendingVoiceLang != null;
+    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingVoiceLang != null;
     boolean keep = allowBackgroundLive || permissionShowing;
     if (web != null) {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);
@@ -1640,12 +1461,6 @@ public class MainActivity extends Activity {
     }
     if (pendingLiveId != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
       provisionLive(pendingLiveId);
-    }
-    if (pendingLocationRequestId != null) {
-      String locReqId = pendingLocationRequestId;
-      pendingLocationRequestId = null;
-      if (hasLocationPermission()) fetchOneShotForegroundLocation(locReqId);
-      else emit(json("type", "location-event", "requestId", locReqId, "ok", false, "error", "Location permission was denied. Allow foreground location access when prompted."));
     }
     if (pendingVoiceLang != null) {
       String lang = pendingVoiceLang;
@@ -1679,7 +1494,6 @@ public class MainActivity extends Activity {
     try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();
-    locationNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();
     generation.incrementAndGet();

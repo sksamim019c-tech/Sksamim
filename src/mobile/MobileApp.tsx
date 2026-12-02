@@ -31,7 +31,6 @@ import {
   SlidersHorizontal,
   History,
   PauseCircle,
-  MapPin,
   Lock,
   Unlock,
   Eye,
@@ -51,15 +50,11 @@ import {
 import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
-import { MyraaLocationPortal } from '../components/location/MyraaLocationPortal';
 import {
-  askLocationAssistant,
   detectDateTimeIntent,
-  detectLocationIntent,
   formatLocalDateTimeAnswer,
-  type LocationCoordinates,
-} from '../lib/locationApi';
-import { mergeTranscriptionChunk } from '../../shared/conversation';
+  mergeTranscriptionChunk,
+} from '../../shared/conversation';
 import { MemoryDashboard } from '../components/MemoryDashboard';
 import type { Memory, MemoryCategory } from '../lib/memoryTypes';
 import type { Decision } from '../lib/appApi';
@@ -351,10 +346,6 @@ export default function MobileApp() {
   const [fullBody, setFullBody] = useState(true);
   const [customModelLabel, setCustomModelLabel] = useState<string | null>(null);
   const [customModelMessage, setCustomModelMessage] = useState<string | null>(null);
-  const [showLocationPortal, setShowLocationPortal] = useState(false);
-  const [authorizedCoords, setAuthorizedCoords] = useState<LocationCoordinates | null>(null);
-  const authorizedCoordsRef = useRef<LocationCoordinates | null>(null);
-  authorizedCoordsRef.current = authorizedCoords;
 
   // Refs for stable event callbacks & DOM compatibility
   const textInputRef = useRef<HTMLInputElement>(null);
@@ -1013,11 +1004,6 @@ export default function MobileApp() {
         return;
       }
 
-      if (event.type === 'location-event') {
-        window.dispatchEvent(new CustomEvent('myraa:location-event', { detail: event }));
-        return;
-      }
-
       if (event.type === 'speech') {
         setLocalSpeaking(Boolean(event.active));
         if (!liveSessionRef.current) {
@@ -1525,53 +1511,7 @@ export default function MobileApp() {
         return;
       }
 
-      // 3. Foreground, permission-gated Location queries (near me, malls, hospitals, distance)
-      const locIntent = detectLocationIntent(text);
-      if (locIntent && (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')) {
-        const activeCoords = authorizedCoordsRef.current;
-        if (!activeCoords) {
-          const promptMsg =
-            'Location permission is required to check real places around you. Opening MYRAA LOCATION — tap Allow Location & Scan when ready.';
-          setUserCaption('');
-          setModelCaption(promptMsg);
-          setNoticeText('Allow foreground location inside MYRAA LOCATION.');
-          appendMessageLog('user', text);
-          appendMessageLog('model', promptMsg);
-          setShowLocationPortal(true);
-          return;
-        }
-        setTextBusy(true);
-        setUserCaption(text);
-        setModelCaption('');
-        setCharacterState('thinking');
-        appendMessageLog('user', text);
-        try {
-          const locRes = await askLocationAssistant({
-            lat: activeCoords.lat,
-            lng: activeCoords.lng,
-            question: text,
-            category: locIntent.category,
-          });
-          const answer = locRes.answer || 'Location data retrieved.';
-          setUserCaption('');
-          setModelCaption(answer);
-          lastReplyRef.current = answer;
-          appendMessageLog('model', answer);
-          if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
-            speakWithAssistantVoice(answer);
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Could not fetch nearby places right now.';
-          setErrorText(msg);
-          setUserCaption('');
-        } finally {
-          setTextBusy(false);
-          setCharacterState('idle');
-        }
-        return;
-      }
-
-      // 4. If Live voice session is open, route text into Live session
+      // 3. If Live voice session is open, route text into Live session
       if (liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected') {
         liveSessionRef.current.sendText(text);
         setUserCaption(text);
@@ -2868,16 +2808,6 @@ export default function MobileApp() {
                     type="button"
                     onClick={() => {
                       setShowDeviceDeck(false);
-                      setShowLocationPortal(true);
-                    }}
-                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
-                  >
-                    <MapPin size={13} /> MYRAA LOCATION
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDeviceDeck(false);
                       setShowMemoryDashboard(true);
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
@@ -3230,19 +3160,6 @@ export default function MobileApp() {
             setLockPinError(null);
             setIsVaultLocked(true);
           }}
-        />
-
-        {/* Separate Dedicated MYRAA LOCATION Intelligence Portal */}
-        <MyraaLocationPortal
-          isOpen={showLocationPortal}
-          onClose={() => setShowLocationPortal(false)}
-          permissionStatus={permissionStatus}
-          authorizedCoords={authorizedCoords}
-          onCoordsAuthorized={(coords) => {
-            setAuthorizedCoords(coords);
-            refreshBackgroundStatus();
-          }}
-          onSpeakText={speakWithAssistantVoice}
         />
 
         {/* First-run Obsidian Security Keystore Gate (allows offline bypass too) */}

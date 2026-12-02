@@ -161,7 +161,6 @@ const PRIVACY_CAPABILITIES = [
   'SCREEN_CAPTURE',
   'CLIPBOARD',
   'ACCESS_MICROPHONE',
-  'ACCESS_CAMERA',
 ];
 
 const MESSAGE_MODES: [MessageConfirmationMode, string][] = [
@@ -1731,16 +1730,6 @@ export function MobileSettingsPanel({
                         bridge?.requestFullPermissions
                           ? bridge.requestFullPermissions()
                           : setActionHint('Microphone permission prompt opens inside the Android APK.'),
-                    },
-                    {
-                      id: 'location',
-                      title: 'Location (Foreground)',
-                      granted: Boolean(permissionStatus?.location),
-                      desc: 'Checked only when you open MYRAA LOCATION or authorize a nearby-place query.',
-                      onAction: () =>
-                        bridge?.requestLocationPermission
-                          ? bridge.requestLocationPermission()
-                          : setActionHint('Location permission opens inside MYRAA LOCATION or the Android APK.'),
                     },
                     {
                       id: 'contacts',
