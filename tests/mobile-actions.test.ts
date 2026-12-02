@@ -335,3 +335,43 @@ test('preserves Android lifecycle, live audio readiness, responsive settings, an
   assert.match(workflowYml, /ZIPALIGN.*-c/);
   assert.match(buildAndroidMjs, /zipalign.*-c/);
 });
+
+test('locks native mobile viewport zoom and integrates the 3D Golden Arc Reactor scene', async () => {
+  const fs = await import('node:fs/promises');
+  const mobileHtml = await fs.readFile('mobile.html', 'utf8');
+  const indexHtml = await fs.readFile('index.html', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const mobileMainTsx = await fs.readFile('src/mobile/main.tsx', 'utf8');
+  const webMainTsx = await fs.readFile('src/main.tsx', 'utf8');
+  const viewportLockTs = await fs.readFile('src/lib/mobileViewportLock.ts', 'utf8');
+  const indexCss = await fs.readFile('src/index.css', 'utf8');
+  const reactorGeometryTs = await fs.readFile('src/components/reactorGeometry.ts', 'utf8');
+  const visualizerTsx = await fs.readFile('src/components/MyraaCoreVisualizer.tsx', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const desktopAppTsx = await fs.readFile('src/App.tsx', 'utf8');
+
+  assert.match(mobileHtml, /user-scalable=no/);
+  assert.match(mobileHtml, /viewport-fit=cover/);
+  assert.match(indexHtml, /user-scalable=no/);
+  assert.match(indexHtml, /viewport-fit=cover/);
+
+  assert.match(mainJava, /setSupportZoom\(false\)/);
+  assert.match(mainJava, /setBuiltInZoomControls\(false\)/);
+  assert.match(mainJava, /setDisplayZoomControls\(false\)/);
+
+  assert.match(mobileMainTsx, /installNativeAppViewportGuard\(\)/);
+  assert.match(webMainTsx, /installNativeAppViewportGuard\(\)/);
+  assert.match(viewportLockTs, /data-allow-3d-touch/);
+  assert.match(indexCss, /overscroll-behavior:\s*none/);
+  assert.match(indexCss, /touch-action:\s*manipulation/);
+
+  assert.match(reactorGeometryTs, /buildGoldenArcReactor/);
+  assert.match(reactorGeometryTs, /InstancedMesh/);
+  assert.match(visualizerTsx, /RoomEnvironment/);
+  assert.match(visualizerTsx, /OrbitControls/);
+  assert.match(visualizerTsx, /buildGoldenArcReactor/);
+  assert.match(visualizerTsx, /data-allow-3d-touch="true"/);
+  assert.match(mobileAppTsx, /reactorExploded/);
+  assert.match(desktopAppTsx, /reactorExploded/);
+});
+

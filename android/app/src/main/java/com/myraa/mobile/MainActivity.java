@@ -198,10 +198,18 @@ public class MainActivity extends Activity {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry.");
       return;
     }
-    web.setBackgroundColor(Color.rgb(3, 3, 10));
+    web.setBackgroundColor(Color.rgb(2, 5, 10));
+    web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+    web.setVerticalScrollBarEnabled(false);
+    web.setHorizontalScrollBarEnabled(false);
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
+    settings.setSupportZoom(false);
+    settings.setBuiltInZoomControls(false);
+    settings.setDisplayZoomControls(false);
+    settings.setUseWideViewPort(true);
+    settings.setLoadWithOverviewMode(true);
     settings.setAllowFileAccess(false);
     settings.setAllowContentAccess(false);
     settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);

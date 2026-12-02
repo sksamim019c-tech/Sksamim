@@ -1,13 +1,17 @@
 /**
- * MYRAA's 3D Holographic Neural Orb Stage.
- * Renders a Three.js luminous geodesic wireframe + particle neural sphere
- * inspired by JARVIS holographic interfaces, reacting to voice/FFT energy
- * and gracefully adapting to both Dark and Light themes (with 2D fallback).
+ * MYRAA's Futuristic 3D Golden Arc Reactor & Holographic Neural Core Stage.
+ * Renders an 8-tier PBR gold, copper, obsidian, and cyan crystal 3D assembly
+ * with studio RoomEnvironment reflections, OrbitControls touch drag,
+ * smooth Explode / Assemble kinematics, and audio FFT reactivity.
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { Layers, Minimize2, RotateCcw } from "lucide-react";
 import { MyraaAudioSession, LiveState } from "../lib/audio";
 import type { CharacterActivity } from "../character/behaviour/behaviours";
+import { buildGoldenArcReactor, resolveReactorPalette } from "./reactorGeometry";
 
 export type MyraaEmotion =
   | "idle"
@@ -33,88 +37,47 @@ export interface MyraaCoreVisualizerProps {
   animateBackground?: boolean;
   isDarkMode?: boolean;
   statusLabel?: string;
+  exploded?: boolean;
+  onExplodedChange?: (exploded: boolean) => void;
+  modelName?: string;
 }
 
-function getThemePalette(themeColor: string, isDarkMode: boolean) {
-  switch (themeColor) {
-    case "violet":
-      return {
-        primary: isDarkMode ? 0x38bdf8 : 0x0284c7,
-        secondary: isDarkMode ? 0xa855f7 : 0x7e22ce,
-        glowCss: "from-violet-600/25 via-cyan-500/10 to-transparent",
-        textAccent: isDarkMode ? "#67e8f9" : "#0369a1",
-      };
-    case "crimson":
-      return {
-        primary: isDarkMode ? 0xfb7185 : 0xe11d48,
-        secondary: isDarkMode ? 0xf97316 : 0xc2410c,
-        glowCss: "from-rose-600/25 via-orange-500/10 to-transparent",
-        textAccent: isDarkMode ? "#fda4af" : "#be123c",
-      };
-    case "emerald":
-      return {
-        primary: isDarkMode ? 0x34d399 : 0x059669,
-        secondary: isDarkMode ? 0x22d3ee : 0x0e7490,
-        glowCss: "from-emerald-500/25 via-teal-500/10 to-transparent",
-        textAccent: isDarkMode ? "#6ee7b7" : "#047857",
-      };
-    case "gold":
-      return {
-        primary: isDarkMode ? 0xfbbf24 : 0xd97706,
-        secondary: isDarkMode ? 0x38bdf8 : 0x0284c7,
-        glowCss: "from-amber-500/25 via-yellow-500/10 to-transparent",
-        textAccent: isDarkMode ? "#fcd34d" : "#b45309",
-      };
-    case "rose":
-      return {
-        primary: isDarkMode ? 0xf472b6 : 0xdb2777,
-        secondary: isDarkMode ? 0x22d3ee : 0x0284c7,
-        glowCss: "from-pink-500/25 via-cyan-500/10 to-transparent",
-        textAccent: isDarkMode ? "#f9a8d4" : "#be185d",
-      };
-    case "obsidian":
-      return {
-        primary: isDarkMode ? 0x38bdf8 : 0x0284c7,
-        secondary: isDarkMode ? 0x818cf8 : 0x4f46e5,
-        glowCss: "from-sky-500/25 via-indigo-500/15 to-transparent",
-        textAccent: isDarkMode ? "#7dd3fc" : "#0369a1",
-      };
-    case "celestial":
-      return {
-        primary: isDarkMode ? 0x38bdf8 : 0x0284c7,
-        secondary: isDarkMode ? 0x22d3ee : 0x0ea5e9,
-        glowCss: "from-sky-500/25 via-cyan-500/15 to-transparent",
-        textAccent: isDarkMode ? "#67e8f9" : "#0369a1",
-      };
-    default:
-      return {
-        primary: isDarkMode ? 0x22d3ee : 0x0284c7,
-        secondary: isDarkMode ? 0x38bdf8 : 0x0ea5e9,
-        glowCss: "from-cyan-500/25 via-sky-500/10 to-transparent",
-        textAccent: isDarkMode ? "#67e8f9" : "#0369a1",
-      };
+const DEFAULT_CAM_POS = new THREE.Vector3(0, 1.35, 4.35);
+const EXPLODED_CAM_POS = new THREE.Vector3(0, 1.15, 5.35);
+const DEFAULT_TARGET = new THREE.Vector3(0, 0, 0);
+
+function detectSoftwareWebGL(): boolean {
+  if (typeof document === "undefined") return true;
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (!gl) return true;
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || "");
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
   }
 }
 
-function createGlowSpriteTexture(isDarkMode: boolean): THREE.CanvasTexture {
-  const size = 64;
+function createContactShadowTexture(isDarkMode: boolean): THREE.CanvasTexture {
+  const size = 128;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    const half = size / 2;
-    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    const c = size / 2;
+    const grad = ctx.createRadialGradient(c, c, 4, c, c, c);
     if (isDarkMode) {
-      grad.addColorStop(0, "rgba(255,255,255,1)");
-      grad.addColorStop(0.28, "rgba(165,243,252,0.92)");
-      grad.addColorStop(0.62, "rgba(34,211,238,0.28)");
-      grad.addColorStop(1, "rgba(0,0,0,0)");
+      grad.addColorStop(0, "rgba(34, 211, 238, 0.28)");
+      grad.addColorStop(0.42, "rgba(217, 155, 38, 0.14)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
     } else {
-      grad.addColorStop(0, "rgba(2,132,199,1)");
-      grad.addColorStop(0.35, "rgba(14,165,233,0.8)");
-      grad.addColorStop(0.7, "rgba(56,189,248,0.2)");
-      grad.addColorStop(1, "rgba(255,255,255,0)");
+      grad.addColorStop(0, "rgba(15, 23, 42, 0.22)");
+      grad.addColorStop(0.55, "rgba(2, 132, 199, 0.1)");
+      grad.addColorStop(1, "rgba(255, 255, 255, 0)");
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
@@ -131,14 +94,31 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
   themeColor,
   activeEmotion = "idle",
   characterState,
+  reflectionStrength = 1,
   characterId,
   animateBackground = true,
   isDarkMode = true,
   statusLabel,
+  exploded: controlledExploded,
+  onExplodedChange,
+  modelName,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [internalExploded, setInternalExploded] = useState(false);
+  const [resetNonce, setResetNonce] = useState(0);
+
+  const isExploded = controlledExploded ?? internalExploded;
+  const setExploded = useCallback(
+    (next: boolean) => {
+      if (controlledExploded === undefined) {
+        setInternalExploded(next);
+      }
+      onExplodedChange?.(next);
+    },
+    [controlledExploded, onExplodedChange],
+  );
 
   const liveStateRef = useRef({
     state,
@@ -146,6 +126,8 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     animateBackground,
     isDarkMode,
     session,
+    isExploded,
+    reflectionStrength,
   });
   liveStateRef.current = {
     state,
@@ -153,7 +135,27 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     animateBackground,
     isDarkMode,
     session,
+    isExploded,
+    reflectionStrength,
   };
+
+  const resetRequestedRef = useRef(false);
+  const prevExplodedRef = useRef(isExploded);
+  const cameraLerpActiveRef = useRef(false);
+
+  useEffect(() => {
+    if (prevExplodedRef.current !== isExploded) {
+      prevExplodedRef.current = isExploded;
+      cameraLerpActiveRef.current = true;
+    }
+  }, [isExploded]);
+
+  useEffect(() => {
+    if (resetNonce > 0) {
+      resetRequestedRef.current = true;
+      cameraLerpActiveRef.current = true;
+    }
+  }, [resetNonce]);
 
   const activity: CharacterActivity = useMemo(() => {
     if (characterState === "talking") return "talking";
@@ -169,19 +171,27 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
   }, [activity, activeEmotion, characterId]);
 
   const palette = useMemo(
-    () => getThemePalette(themeColor, isDarkMode),
+    () => resolveReactorPalette(themeColor, isDarkMode),
     [themeColor, isDarkMode],
   );
 
-  // Primary Three.js WebGL holographic orb
+  const textAccent = useMemo(() => {
+    if (themeColor === "crimson") return isDarkMode ? "#fda4af" : "#be123c";
+    if (themeColor === "emerald") return isDarkMode ? "#6ee7b7" : "#047857";
+    if (themeColor === "gold") return isDarkMode ? "#fcd34d" : "#b45309";
+    return isDarkMode ? "#67e8f9" : "#0369a1";
+  }, [themeColor, isDarkMode]);
+
+  // Primary Three.js PBR WebGL Golden Reactor Stage
   useEffect(() => {
     const container = stageRef.current;
     if (!container || webglFailed) return;
 
+    const isSoftwareGl = detectSoftwareWebGL();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !isSoftwareGl,
         alpha: true,
         powerPreference: "high-performance",
       });
@@ -192,157 +202,120 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
 
     const width = Math.max(container.clientWidth, 240);
     const height = Math.max(container.clientHeight, 240);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = isDarkMode ? 1.18 : 1.05;
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
     renderer.domElement.style.display = "block";
+    renderer.domElement.style.touchAction = "none";
     renderer.domElement.setAttribute("aria-hidden", "true");
     container.appendChild(renderer.domElement);
 
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setWebglFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 40);
-    camera.position.set(0, 0, 4.35);
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
+    pmremGenerator.dispose();
 
-    const orbGroup = new THREE.Group();
-    scene.add(orbGroup);
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 45);
+    camera.position.copy(liveStateRef.current.isExploded ? EXPLODED_CAM_POS : DEFAULT_CAM_POS);
+    camera.lookAt(DEFAULT_TARGET);
 
-    // 1. Outer neural geodesic wireframe shell (organic deformable copy)
-    const outerIco = new THREE.IcosahedronGeometry(1.12, 3);
-    const outerPosAttr = outerIco.attributes.position as THREE.BufferAttribute;
-    const outerBase = new Float32Array(outerPosAttr.array.length);
-    outerBase.set(outerPosAttr.array);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.065;
+    controls.enablePan = false;
+    controls.enableZoom = true;
+    controls.minDistance = 2.85;
+    controls.maxDistance = 8.4;
+    controls.minPolarAngle = 0.28;
+    controls.maxPolarAngle = Math.PI - 0.35;
+    controls.autoRotate = false;
 
-    const outerWireGeo = new THREE.WireframeGeometry(outerIco);
-    const outerWireBase = new Float32Array(
-      (outerWireGeo.attributes.position as THREE.BufferAttribute).array.length,
+    let userInteracting = false;
+    const onControlStart = () => {
+      userInteracting = true;
+      cameraLerpActiveRef.current = false;
+      resetRequestedRef.current = false;
+    };
+    const onControlEnd = () => {
+      userInteracting = false;
+    };
+    controls.addEventListener("start", onControlStart);
+    controls.addEventListener("end", onControlEnd);
+
+    // 3-Point Studio Lighting + Cyan Core Light for Gold PBR Contrast
+    const hemiLight = new THREE.HemisphereLight(
+      isDarkMode ? 0x67e8f9 : 0xe0f2fe,
+      isDarkMode ? 0x111827 : 0x64748b,
+      isDarkMode ? 0.65 : 0.9,
     );
-    outerWireBase.set((outerWireGeo.attributes.position as THREE.BufferAttribute).array);
+    scene.add(hemiLight);
 
-    const blendMode = isDarkMode ? THREE.AdditiveBlending : THREE.NormalBlending;
-    const outerWireMat = new THREE.LineBasicMaterial({
-      color: palette.primary,
+    const keyLight = new THREE.DirectionalLight(0xffe6b3, isDarkMode ? 2.4 : 2.1);
+    keyLight.position.set(3.4, 5.2, 4.0);
+    keyLight.castShadow = !isSoftwareGl;
+    keyLight.shadow.mapSize.width = 1024;
+    keyLight.shadow.mapSize.height = 1024;
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 16;
+    keyLight.shadow.camera.left = -2.4;
+    keyLight.shadow.camera.right = 2.4;
+    keyLight.shadow.camera.top = 2.4;
+    keyLight.shadow.camera.bottom = -2.4;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(palette.cyanCore, isDarkMode ? 1.8 : 1.1);
+    rimLight.position.set(-4.2, 2.2, -3.6);
+    scene.add(rimLight);
+
+    const coreLight = new THREE.PointLight(palette.cyanCore, isDarkMode ? 3.2 : 1.6, 5.5, 2);
+    coreLight.position.set(0, 0, 0);
+    scene.add(coreLight);
+
+    // Soft contact shadow plane directly beneath the reactor
+    const contactShadowTex = createContactShadowTexture(isDarkMode);
+    const contactShadowGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
       transparent: true,
-      opacity: isDarkMode ? 0.54 : 0.48,
-      blending: blendMode,
+      opacity: isDarkMode ? 0.62 : 0.42,
       depthWrite: false,
     });
-    const outerMesh = new THREE.LineSegments(outerWireGeo, outerWireMat);
-    orbGroup.add(outerMesh);
+    const contactShadowMesh = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+    contactShadowMesh.position.y = -1.25;
+    scene.add(contactShadowMesh);
 
-    // 2. Inner high-density neural lattice core
-    const innerIco = new THREE.IcosahedronGeometry(0.76, 2);
-    const innerWireGeo = new THREE.WireframeGeometry(innerIco);
-    const innerWireBase = new Float32Array(
-      (innerWireGeo.attributes.position as THREE.BufferAttribute).array.length,
-    );
-    innerWireBase.set((innerWireGeo.attributes.position as THREE.BufferAttribute).array);
+    // Precision Golden 8-tier Arc Reactor assembly
+    const reactor = buildGoldenArcReactor(palette, isDarkMode, isSoftwareGl);
+    scene.add(reactor.root);
 
-    const innerWireMat = new THREE.LineBasicMaterial({
-      color: palette.secondary,
-      transparent: true,
-      opacity: isDarkMode ? 0.68 : 0.6,
-      blending: blendMode,
-      depthWrite: false,
-    });
-    const innerMesh = new THREE.LineSegments(innerWireGeo, innerWireMat);
-    orbGroup.add(innerMesh);
-
-    // 3. Soft glowing inner plasma sphere
-    const coreSphereGeo = new THREE.SphereGeometry(0.42, 24, 24);
-    const coreSphereMat = new THREE.MeshBasicMaterial({
-      color: palette.primary,
-      transparent: true,
-      opacity: isDarkMode ? 0.16 : 0.12,
-      blending: blendMode,
-      depthWrite: false,
-    });
-    const coreSphere = new THREE.Mesh(coreSphereGeo, coreSphereMat);
-    orbGroup.add(coreSphere);
-
-    // 4. Orbital holographic containment rings
-    const ringPoints: THREE.Vector3[] = [];
-    for (let i = 0; i < 96; i++) {
-      const a = (i / 96) * Math.PI * 2;
-      ringPoints.push(new THREE.Vector3(Math.cos(a) * 1.48, Math.sin(a) * 1.48, 0));
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
     }
-    const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPoints);
-    const ringMatA = new THREE.LineBasicMaterial({
-      color: palette.primary,
-      transparent: true,
-      opacity: isDarkMode ? 0.24 : 0.22,
-      depthWrite: false,
-    });
-    const ringMatB = new THREE.LineBasicMaterial({
-      color: palette.secondary,
-      transparent: true,
-      opacity: isDarkMode ? 0.18 : 0.18,
-      depthWrite: false,
-    });
-    const ringA = new THREE.LineLoop(ringGeo, ringMatA);
-    ringA.rotation.set(1.15, 0.35, 0);
-    const ringB = new THREE.LineLoop(ringGeo, ringMatB);
-    ringB.scale.setScalar(1.08);
-    ringB.rotation.set(-0.92, 0.68, 0.4);
-    orbGroup.add(ringA, ringB);
-
-    // 5. Floating luminous neural nodes & stardust cloud
-    const particleCount = 340;
-    const pPositions = new Float32Array(particleCount * 3);
-    const pBaseDirs = new Float32Array(particleCount * 3);
-    const pRadii = new Float32Array(particleCount);
-    const pPhases = new Float32Array(particleCount);
-
-    for (let i = 0; i < particleCount; i++) {
-      const u = Math.random();
-      const v = Math.random();
-      const theta = u * 2 * Math.PI;
-      const phi = Math.acos(2 * v - 1);
-      const dx = Math.sin(phi) * Math.cos(theta);
-      const dy = Math.sin(phi) * Math.sin(theta);
-      const dz = Math.cos(phi);
-      const radius = i < 230 ? 0.88 + Math.random() * 0.42 : 1.32 + Math.random() * 0.55;
-      pBaseDirs[i * 3] = dx;
-      pBaseDirs[i * 3 + 1] = dy;
-      pBaseDirs[i * 3 + 2] = dz;
-      pRadii[i] = radius;
-      pPhases[i] = Math.random() * Math.PI * 2;
-      pPositions[i * 3] = dx * radius;
-      pPositions[i * 3 + 1] = dy * radius;
-      pPositions[i * 3 + 2] = dz * radius;
-    }
-
-    const particleGeo = new THREE.BufferGeometry();
-    particleGeo.setAttribute("position", new THREE.BufferAttribute(pPositions, 3));
-    const glowTexture = createGlowSpriteTexture(isDarkMode);
-    const particleMat = new THREE.PointsMaterial({
-      size: 0.105,
-      map: glowTexture,
-      color: palette.primary,
-      transparent: true,
-      opacity: isDarkMode ? 0.92 : 0.85,
-      blending: blendMode,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    const particles = new THREE.Points(particleGeo, particleMat);
-    orbGroup.add(particles);
 
     const spectrum = new Uint8Array(64);
     let smoothVolume = 0;
-    let pointerX = 0;
-    let pointerY = 0;
+    let explodeProgress = liveStateRef.current.isExploded ? 1 : 0;
     let rafId = 0;
-    let startTime = performance.now();
-
-    const onPointerMove = (ev: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      pointerX = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
-      pointerY = ((ev.clientY - rect.top) / rect.height - 0.5) * 2;
-    };
-    container.addEventListener("pointermove", onPointerMove, { passive: true });
+    let timeoutId = 0;
+    let disposed = false;
+    let prevNow = performance.now();
+    let elapsed = 0;
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -355,12 +328,42 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     });
     resizeObserver.observe(container);
 
-    const tick = (now: number) => {
-      rafId = requestAnimationFrame(tick);
-      const { state: s, characterState: cState, animateBackground: anim, session: sess } =
-        liveStateRef.current;
+    const afterDraw = (cb: () => void) => {
+      try {
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (disposed) return;
+          const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (status === gl.UNSIGNALED) {
+            timeoutId = window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            timeoutId = window.setTimeout(cb, 80);
+          }
+        };
+        timeoutId = window.setTimeout(poll, 5);
+      } catch {
+        timeoutId = window.setTimeout(cb, 80);
+      }
+    };
 
-      const t = ((now - startTime) * 0.001) * (anim ? 1 : 0.25);
+    const tick = (now: number) => {
+      if (disposed) return;
+      const dt = Math.min((now - prevNow) * 0.001, 0.08);
+      prevNow = now;
+
+      const {
+        state: s,
+        characterState: cState,
+        animateBackground: anim,
+        session: sess,
+        isExploded: targetExp,
+      } = liveStateRef.current;
+
+      const speedScale = anim ? 1 : 0.15;
+      elapsed += dt * speedScale;
 
       const analyser =
         s === "speaking" || cState === "talking"
@@ -380,104 +383,115 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
           audioEnergy = 0;
         }
       } else if (cState === "talking") {
-        audioEnergy = 0.28 + Math.sin(t * 9) * 0.14;
+        audioEnergy = 0.28 + Math.sin(elapsed * 8.5) * 0.14;
       } else if (cState === "thinking") {
-        audioEnergy = 0.16 + Math.sin(t * 4.2) * 0.08;
+        audioEnergy = 0.18 + Math.sin(elapsed * 4.5) * 0.09;
       } else if (s === "listening") {
-        audioEnergy = 0.14 + Math.sin(t * 5) * 0.06;
+        audioEnergy = 0.14 + Math.sin(elapsed * 5.0) * 0.06;
       }
 
-      smoothVolume += (audioEnergy - smoothVolume) * 0.16;
+      smoothVolume += (audioEnergy - smoothVolume) * Math.min(1, dt * 10);
 
-      // Deform outer holographic wireframe smoothly for an organic neural sphere silhouette
-      const outerAttr = outerWireGeo.attributes.position as THREE.BufferAttribute;
-      const outerArr = outerAttr.array as Float32Array;
-      const waveAmp = 0.045 + smoothVolume * 0.16;
-      const waveSpeed = cState === "thinking" ? 3.2 : 1.7;
+      // Smooth exponential damping for Explode / Assemble layer separation
+      const targetExplodeVal = targetExp ? 1 : 0;
+      explodeProgress = THREE.MathUtils.damp(explodeProgress, targetExplodeVal, 5.2, dt);
 
-      for (let i = 0; i < outerArr.length; i += 3) {
-        const bx = outerWireBase[i];
-        const by = outerWireBase[i + 1];
-        const bz = outerWireBase[i + 2];
-        const ripple =
-          Math.sin(bx * 3.1 + t * waveSpeed) *
-          Math.cos(by * 3.3 - t * (waveSpeed * 0.8)) *
-          Math.sin(bz * 2.9 + t * 1.1);
-        const factor = 1 + ripple * waveAmp + smoothVolume * 0.09;
-        outerArr[i] = bx * factor;
-        outerArr[i + 1] = by * factor;
-        outerArr[i + 2] = bz * factor;
+      const spinRate =
+        cState === "thinking" ? 0.62 : cState === "talking" ? 0.38 : anim ? 0.18 : 0.0;
+
+      if (!userInteracting && anim) {
+        reactor.root.rotation.y += dt * spinRate;
       }
-      outerAttr.needsUpdate = true;
+      reactor.root.position.y = anim ? Math.sin(elapsed * 1.4) * 0.045 : 0;
 
-      // Pulse inner core lattice in opposite harmonic phase
-      const innerAttr = innerWireGeo.attributes.position as THREE.BufferAttribute;
-      const innerArr = innerAttr.array as Float32Array;
-      const innerAmp = 0.03 + smoothVolume * 0.12;
-      for (let i = 0; i < innerArr.length; i += 3) {
-        const bx = innerWireBase[i];
-        const by = innerWireBase[i + 1];
-        const bz = innerWireBase[i + 2];
-        const ripple = Math.cos(bx * 4.0 - t * 2.1) * Math.sin(by * 3.7 + t * 1.8);
-        const factor = 1 + ripple * innerAmp + smoothVolume * 0.12;
-        innerArr[i] = bx * factor;
-        innerArr[i + 1] = by * factor;
-        innerArr[i + 2] = bz * factor;
+      for (let i = 0; i < reactor.layers.length; i++) {
+        const layer = reactor.layers[i];
+        const targetY = layer.baseY + layer.explodeDeltaY * explodeProgress;
+        layer.group.position.y = targetY;
+        if (anim && layer.spinFactor !== 0) {
+          layer.group.rotation.y += dt * layer.spinFactor * (0.35 + smoothVolume * 0.9);
+        }
       }
-      innerAttr.needsUpdate = true;
 
-      // Particle burst & orbit dynamics
-      const pAttr = particleGeo.attributes.position as THREE.BufferAttribute;
+      // Pulse inner core plasma & wireframe lattice cleanly without allocations
+      const coreScale = 0.94 + Math.sin(elapsed * 2.6) * 0.05 + smoothVolume * 0.34;
+      reactor.plasmaCoreMesh.scale.setScalar(coreScale);
+      reactor.plasmaCoreMat.emissiveIntensity =
+        (isDarkMode ? 1.75 : 1.05) + smoothVolume * 1.8 + explodeProgress * 0.35;
+      reactor.coreHaloRingMat.emissiveIntensity =
+        (isDarkMode ? 1.3 : 0.85) + smoothVolume * 1.25;
+      coreLight.intensity = (isDarkMode ? 2.8 : 1.4) + smoothVolume * 3.0;
+
+      if (anim) {
+        reactor.innerWireMesh.rotation.y -= dt * (0.45 + smoothVolume * 0.8);
+        reactor.innerWireMesh.rotation.x = Math.sin(elapsed * 0.8) * 0.25;
+        reactor.outerFieldRings[0].rotation.z += dt * 0.24;
+        reactor.outerFieldRings[1].rotation.z -= dt * 0.19;
+      }
+
+      // Update particle cloud radii
+      const pAttr = reactor.particles.geometry.attributes.position as THREE.BufferAttribute;
       const pArr = pAttr.array as Float32Array;
-      for (let i = 0; i < particleCount; i++) {
-        const ph = pPhases[i];
-        const baseR = pRadii[i];
+      for (let i = 0; i < reactor.particleCount; i++) {
+        const ph = reactor.particlePhases[i];
+        const baseR = reactor.particleRadii[i];
         const breath =
-          Math.sin(t * 1.8 + ph) * 0.045 +
-          smoothVolume * (i < 230 ? 0.22 : 0.42);
+          (anim ? Math.sin(elapsed * 1.7 + ph) * 0.04 : 0) +
+          smoothVolume * (i < 150 ? 0.16 : 0.34) +
+          explodeProgress * 0.18;
         const r = baseR + breath;
-        pArr[i * 3] = pBaseDirs[i * 3] * r;
-        pArr[i * 3 + 1] = pBaseDirs[i * 3 + 1] * r;
-        pArr[i * 3 + 2] = pBaseDirs[i * 3 + 2] * r;
+        pArr[i * 3] = reactor.particleBaseDirs[i * 3] * r;
+        pArr[i * 3 + 1] = reactor.particleBaseDirs[i * 3 + 1] * r;
+        pArr[i * 3 + 2] = reactor.particleBaseDirs[i * 3 + 2] * r;
       }
       pAttr.needsUpdate = true;
 
-      const spinRate = cState === "thinking" ? 0.55 : cState === "talking" ? 0.34 : 0.16;
-      orbGroup.rotation.y = t * spinRate + pointerX * 0.25;
-      orbGroup.rotation.x = Math.sin(t * 0.45) * 0.14 - pointerY * 0.2;
-      innerMesh.rotation.y = -t * spinRate * 1.3;
-      ringA.rotation.z = t * 0.25;
-      ringB.rotation.z = -t * 0.18;
+      // Smooth camera transition for Explode/Assemble or Reset View (cancels if user drags)
+      if (cameraLerpActiveRef.current && !userInteracting) {
+        const destCam = targetExp ? EXPLODED_CAM_POS : DEFAULT_CAM_POS;
+        const alpha = 1 - Math.exp(-4.5 * dt);
+        camera.position.lerp(destCam, alpha);
+        controls.target.lerp(DEFAULT_TARGET, alpha);
+        if (camera.position.distanceTo(destCam) < 0.015) {
+          camera.position.copy(destCam);
+          controls.target.copy(DEFAULT_TARGET);
+          cameraLerpActiveRef.current = false;
+          resetRequestedRef.current = false;
+        }
+      }
 
-      const coreScale = 0.85 + Math.sin(t * 2.5) * 0.06 + smoothVolume * 0.42;
-      coreSphere.scale.setScalar(coreScale);
-      coreSphereMat.opacity = (isDarkMode ? 0.14 : 0.11) + smoothVolume * 0.22;
-      outerWireMat.opacity = (isDarkMode ? 0.46 : 0.42) + smoothVolume * 0.36;
-      particleMat.size = 0.095 + smoothVolume * 0.045;
-
+      controls.update();
       renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        afterDraw(() => {
+          if (!disposed) tick(performance.now());
+        });
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
-    rafId = requestAnimationFrame(tick);
+    if (isSoftwareGl) {
+      tick(performance.now());
+    } else {
+      rafId = requestAnimationFrame(tick);
+    }
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
+      clearTimeout(timeoutId);
       resizeObserver.disconnect();
-      container.removeEventListener("pointermove", onPointerMove);
-      outerIco.dispose();
-      outerWireGeo.dispose();
-      outerWireMat.dispose();
-      innerIco.dispose();
-      innerWireGeo.dispose();
-      innerWireMat.dispose();
-      coreSphereGeo.dispose();
-      coreSphereMat.dispose();
-      ringGeo.dispose();
-      ringMatA.dispose();
-      ringMatB.dispose();
-      particleGeo.dispose();
-      particleMat.dispose();
-      glowTexture.dispose();
+      controls.removeEventListener("start", onControlStart);
+      controls.removeEventListener("end", onControlEnd);
+      controls.dispose();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+      reactor.dispose();
+      contactShadowGeo.dispose();
+      contactShadowMat.dispose();
+      contactShadowTex.dispose();
+      envTarget.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -485,7 +499,7 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     };
   }, [palette, isDarkMode, webglFailed]);
 
-  // 2D fallback holographic sphere if WebGL is unavailable on device
+  // 2D fallback canvas if WebGL is unavailable on device (honors reduced motion)
   useEffect(() => {
     if (!webglFailed) return;
     const canvas = fallbackCanvasRef.current;
@@ -498,6 +512,9 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
       const w = (canvas.width = canvas.offsetWidth || 300);
       const h = (canvas.height = canvas.offsetHeight || 300);
       ctx.clearRect(0, 0, w, h);
+      if (!liveStateRef.current.animateBackground) {
+        return;
+      }
       const cx = w / 2;
       const cy = h / 2;
       const r = Math.min(w, h) * 0.28;
@@ -507,10 +524,15 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(t * (i % 2 === 0 ? 0.4 : -0.35) + i * 0.52);
-        ctx.strokeStyle = isDarkMode
-          ? "rgba(34, 211, 238, 0.34)"
-          : "rgba(2, 132, 199, 0.34)";
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle =
+          i % 2 === 0
+            ? isDarkMode
+              ? "rgba(245, 158, 11, 0.45)"
+              : "rgba(217, 119, 6, 0.45)"
+            : isDarkMode
+              ? "rgba(34, 211, 238, 0.36)"
+              : "rgba(2, 132, 199, 0.36)";
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.ellipse(0, 0, r * (0.95 + (i % 3) * 0.08), r * 0.45, 0, 0, Math.PI * 2);
         ctx.stroke();
@@ -520,7 +542,7 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [webglFailed, isDarkMode]);
+  }, [webglFailed, isDarkMode, animateBackground]);
 
   const computedStatus = useMemo(() => {
     if (statusLabel) return statusLabel;
@@ -532,40 +554,142 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
 
   return (
     <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden select-none">
-      {/* Ambient radial backlight matching active theme & mode */}
+      {/* Subtle radial gold & cyan depth glow behind 3D reactor */}
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
         <div
-          className={`w-[340px] h-[340px] sm:w-[440px] sm:h-[440px] rounded-full blur-[110px] opacity-60 bg-radial ${palette.glowCss} transition-all duration-700`}
+          className={`w-[280px] h-[280px] sm:w-[400px] sm:h-[400px] rounded-full blur-[95px] transition-opacity duration-700 ${
+            isDarkMode
+              ? "bg-[radial-gradient(circle,rgba(34,211,238,0.18)_0%,rgba(217,155,38,0.14)_45%,transparent_75%)] opacity-90"
+              : "bg-[radial-gradient(circle,rgba(2,132,199,0.15)_0%,rgba(217,119,6,0.1)_48%,transparent_75%)] opacity-80"
+          }`}
         />
       </div>
 
-      {/* Interactive 3D Three.js Holographic Sphere Canvas */}
+      {/* Top-left crisp core specification panel (Video 2 inspired, solid/alpha no blur over WebGL) */}
+      <div className="pointer-events-none absolute top-2 left-2 sm:top-3 sm:left-4 z-20 rounded-lg border border-amber-500/25 bg-white/85 dark:bg-[#050911]/82 px-2.5 py-2 text-[10px] font-mono shadow-sm">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-amber-500/20 pb-1 mb-1">
+          <span className="font-semibold tracking-[0.14em] text-amber-700 dark:text-amber-300">
+            ARC CORE
+          </span>
+          <span className="text-[9px] tracking-wider text-cyan-700 dark:text-cyan-300 tabular-nums">
+            {isExploded ? "EXPLODED" : "ASSEMBLED"}
+          </span>
+        </div>
+        <div className="space-y-0.5 text-[9px] text-slate-600 dark:text-slate-400 tabular-nums">
+          <div className="flex items-center justify-between gap-4">
+            <span>TIERS</span>
+            <span className="text-slate-900 dark:text-slate-200">08 · PBR GOLD</span>
+          </div>
+          {modelName && (
+            <div className="flex items-center justify-between gap-4">
+              <span>ENGINE</span>
+              <span className="max-w-[90px] truncate text-slate-900 dark:text-cyan-200 uppercase">
+                {modelName}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Desktop / Tablet right-side technical neural architecture panel (hidden on narrow phones so center 3D stays 100% clear) */}
+      <div className="hidden md:block pointer-events-none absolute top-3 right-4 z-20 w-52 rounded-lg border border-cyan-500/20 bg-white/85 dark:bg-[#050911]/82 px-3 py-2.5 text-[10px] font-mono shadow-sm">
+        <div className="border-b border-slate-200 dark:border-cyan-500/20 pb-1 mb-1.5 text-[9px] font-semibold tracking-[0.16em] text-cyan-700 dark:text-cyan-300">
+          CORE ARCHITECTURE
+        </div>
+        <div className="space-y-1 text-[9px] leading-relaxed text-slate-600 dark:text-slate-400 tabular-nums">
+          <div className="flex justify-between">
+            <span>CROWN APERTURE</span>
+            <span className="text-amber-700 dark:text-amber-300">TIER 01</span>
+          </div>
+          <div className="flex justify-between">
+            <span>TOROIDAL COILS</span>
+            <span className="text-amber-700 dark:text-amber-300">12X CU-AU</span>
+          </div>
+          <div className="flex justify-between">
+            <span>RADIAL ARMS</span>
+            <span className="text-amber-700 dark:text-amber-300">06X BEVEL</span>
+          </div>
+          <div className="flex justify-between">
+            <span>PLASMA MATRIX</span>
+            <span className="text-cyan-700 dark:text-cyan-300">{computedStatus.toUpperCase()}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>COOLING STATOR</span>
+            <span className="text-amber-700 dark:text-amber-300">16X FINS</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive 3D Three.js Golden Arc Reactor Canvas */}
       {!webglFailed ? (
         <div
           ref={stageRef}
-          className="relative z-10 w-full h-full max-w-[460px] max-h-[460px] cursor-grab active:cursor-grabbing"
+          data-allow-3d-touch="true"
+          className="relative z-10 w-full flex-1 min-h-[160px] max-w-[540px] cursor-grab active:cursor-grabbing touch-none"
         />
       ) : (
         <canvas
           id="myraa-hologram-living-canvas"
           ref={fallbackCanvasRef}
-          className="relative z-10 w-full h-full max-w-[440px] max-h-[440px] pointer-events-none"
+          className="relative z-10 w-full flex-1 min-h-[160px] max-w-[440px] pointer-events-none"
         />
       )}
 
-      {/* Subtle holographic readout halo below orb (matches JARVIS reference cue) */}
-      <div className="pointer-events-none relative z-20 -mt-6 flex flex-col items-center gap-0.5 text-center">
-        <span
-          className="font-mono text-[11px] tracking-[0.22em] font-medium lowercase"
-          style={{ color: palette.textAccent }}
-        >
-          {computedStatus}
-        </span>
-        <span className="font-display text-[10px] tracking-[0.34em] uppercase text-slate-500 dark:text-slate-400/80">
-          DARK MASK AI
-        </span>
+      {/* Video 2-inspired compact control strip + readout cleanly below the 3D reactor */}
+      <div className="relative z-20 flex flex-col items-center gap-1.5 pb-1 shrink-0">
+        <div className="flex items-center gap-1.5" role="group" aria-label="3D core view controls">
+          <button
+            type="button"
+            onClick={() => setExploded(false)}
+            aria-pressed={!isExploded}
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10px] font-mono font-semibold tracking-wider whitespace-nowrap transition cursor-pointer ${
+              !isExploded
+                ? "border-amber-500/60 bg-amber-500/18 text-amber-800 dark:text-amber-200"
+                : "border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 text-slate-700 dark:text-slate-300 hover:border-amber-400/50"
+            }`}
+          >
+            <Minimize2 size={11} />
+            <span>ASSEMBLE</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExploded(true)}
+            aria-pressed={isExploded}
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10px] font-mono font-semibold tracking-wider whitespace-nowrap transition cursor-pointer ${
+              isExploded
+                ? "border-cyan-500/65 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200"
+                : "border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 text-slate-700 dark:text-slate-300 hover:border-cyan-400/50"
+            }`}
+          >
+            <Layers size={11} />
+            <span>EXPLODE</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setResetNonce((n) => n + 1)}
+            aria-label="Reset 3D camera view"
+            title="Reset 3D camera view"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
+          >
+            <RotateCcw size={11} />
+            <span className="hidden sm:inline">RESET</span>
+          </button>
+        </div>
+
+        <div className="pointer-events-none flex flex-col items-center gap-0.5 text-center">
+          <span
+            className="font-mono text-[10px] tracking-[0.24em] font-medium lowercase"
+            style={{ color: textAccent }}
+          >
+            {computedStatus}
+          </span>
+          <span className="font-display text-[9px] tracking-[0.34em] uppercase text-slate-500 dark:text-amber-200/70">
+            DARK MASK AI
+          </span>
+        </div>
       </div>
     </div>
   );
 };
-

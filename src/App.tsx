@@ -334,6 +334,7 @@ export default function App() {
   const [themeColor, setThemeColor] = useState<string>("charcoal");
   const [userCaption, setUserCaption] = useState<string>("");
   const [characterState, setCharacterState] = useState<"idle" | "thinking" | "talking">("idle");
+  const [reactorExploded, setReactorExploded] = useState(false);
   // Which character MYRAA appears as (built-in or locally imported), and the studio.
   const [activeCharacterId, setActiveCharacterId] = useState<string | undefined>(undefined);
   const [showStudio, setShowStudio] = useState(false);
@@ -638,6 +639,19 @@ export default function App() {
 
     setErrorText(null);
     setTextMessage("");
+    const explodeMatch = /\b(explode|disassemble|expand|open|separate)\b.*\b(model|reactor|core|arc)\b/i.exec(text);
+    const assembleMatch = /\b(assemble|collapse|retract|reset)\b.*\b(model|reactor|core|arc)\b/i.exec(text);
+    if (explodeMatch || assembleMatch) {
+      const shouldExplode = Boolean(explodeMatch);
+      setReactorExploded(shouldExplode);
+      setUserCaption(text);
+      setModelCaption(
+        shouldExplode
+          ? "Exploding the 3D Golden Arc Reactor assembly."
+          : "Assembling the 3D Golden Arc Reactor core."
+      );
+      return;
+    }
     const local = parseDesktopCharacterCommand(text);
     if (local) {
       if (local.action === 'follow_cursor') { handleAppSettingsChange({ character: { eyeFollowCursor: true } }); setModelCaption('Cursor following enabled.'); return; }
@@ -772,7 +786,7 @@ export default function App() {
     <div
       id="myraa-holographic-desktop"
       data-ui-motion={uiMotion ? 'full' : 'reduced'}
-      className={`relative w-full h-screen overflow-hidden bg-[#020205] text-white ${getAmbientStyles()} theme-transition flex flex-col justify-between p-6 sm:p-10 select-none`}
+      className={`relative w-full max-w-full h-[100dvh] max-h-[100dvh] overflow-hidden bg-[#02050a] text-white ${getAmbientStyles()} theme-transition flex flex-col justify-between p-3 sm:p-6 md:p-8 select-none`}
     >
       {showStudio && (
         <CharacterStudio
@@ -785,16 +799,15 @@ export default function App() {
         />
       )}
 
-      {/* Ambient Background Gradients matching Frosted Glass theme */}
-      <div className="absolute top-[-10%] left-[-10%] w-[500px] h-[500px] bg-purple-900/15 rounded-full blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[600px] h-[600px] bg-cyan-900/15 rounded-full blur-[150px] pointer-events-none" />
-      <div className="absolute top-[20%] right-[10%] w-[300px] h-[300px] bg-indigo-800/10 rounded-full blur-[100px] pointer-events-none" />
+      {/* Subtle gold & cyan obsidian studio lighting (GPU-safe radial overlays) */}
+      <div className="absolute -top-24 -left-24 w-[420px] h-[420px] bg-amber-500/8 rounded-full blur-[110px] pointer-events-none" />
+      <div className="absolute -bottom-24 -right-24 w-[480px] h-[480px] bg-cyan-500/8 rounded-full blur-[120px] pointer-events-none" />
 
-      {/* Decorative grid pattern background */}
-      <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.012)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.012)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-40" />
+      {/* Precision gold & cyan technical grid */}
+      <div className="absolute inset-0 bg-[linear-gradient(rgba(232,184,75,0.032)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.028)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none opacity-75" />
 
-      {/* HOLOGRAPHIC STAGE: Holographic Core (Clear of header & footer) */}
-      <div className="absolute inset-x-0 top-24 bottom-44 z-10 pointer-events-auto select-none">
+      {/* HOLOGRAPHIC STAGE: 3D Golden Arc Reactor Core (Clear of header & footer) */}
+      <div className="absolute inset-x-0 top-20 bottom-44 z-10 pointer-events-auto select-none">
         <MyraaCoreVisualizer
           session={audioSession}
           state={state}
@@ -804,19 +817,22 @@ export default function App() {
           reflectionStrength={settings.characterShine / 50}
           characterId={activeCharacterId}
           animateBackground={uiMotion}
+          exploded={reactorExploded}
+          onExplodedChange={setReactorExploded}
+          modelName={events.selection?.brain || 'Auto'}
         />
       </div>
 
       {/* HEADER SECTION - Clean uncrowded layout */}
-      <header className="relative z-30 flex flex-wrap items-center justify-between gap-2.5 w-full max-w-6xl mx-auto rounded-2xl border border-white/10 bg-slate-950/85 px-4 py-2.5 shadow-lg backdrop-blur-xl select-none shrink-0">
+      <header className="relative z-30 flex flex-wrap items-center justify-between gap-2 w-full max-w-6xl mx-auto rounded-2xl border border-amber-400/20 bg-[#050a14] px-3 sm:px-4 py-2 sm:py-2.5 shadow-lg select-none shrink-0">
         <div className="flex items-center gap-2.5 shrink-0">
           <img
             src={darkMaskLogo}
             alt="DARK MASK AI logo"
             referrerPolicy="no-referrer"
-            className="h-7 w-7 rounded-lg object-cover ring-1 ring-white/15"
+            className="h-7 w-7 rounded-lg object-cover ring-1 ring-amber-400/45"
           />
-          <span className="text-sm font-semibold tracking-[0.22em] text-slate-100 uppercase font-sans whitespace-nowrap">
+          <span className="text-xs sm:text-sm font-semibold tracking-[0.2em] text-amber-50 uppercase font-sans whitespace-nowrap">
             {BRAND_NAME}
           </span>
         </div>
@@ -1051,7 +1067,7 @@ export default function App() {
       </section>
 
       {/* FOOTER INTERFACE WITH WAVEFORM AND CONTROLS */}
-      <footer className="relative z-10 w-full max-w-xl mx-auto flex flex-col items-center gap-2 mt-auto rounded-2xl border border-white/10 bg-slate-950/90 p-3 shadow-2xl backdrop-blur-xl">
+      <footer className="relative z-10 w-full max-w-xl mx-auto flex flex-col items-center gap-2 mt-auto rounded-2xl border border-amber-400/20 bg-[#050a14] p-2.5 sm:p-3 shadow-2xl">
         <details className="w-full"><summary className="cursor-pointer text-xs text-slate-300">Character controls</summary><div role="group" aria-label="Character controls" className="flex w-full flex-wrap items-center justify-center gap-2 pt-2 text-xs">
 
           {([

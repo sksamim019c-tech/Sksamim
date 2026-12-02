@@ -3,7 +3,10 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import {ApiKeyGate} from './components/ApiKeyGate.tsx';
 import {CrashGuard} from './components/CrashGuard.tsx';
+import {installNativeAppViewportGuard} from './lib/mobileViewportLock';
 import './index.css';
+
+installNativeAppViewportGuard();
 
 // The desktop companion window loads the same bundle with ?mode=companion and
 // renders only the character, without the app shell or key gate.

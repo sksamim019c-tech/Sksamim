@@ -344,6 +344,7 @@ export default function MobileApp() {
 
   const [avatarLoaded, setAvatarLoaded] = useState(false);
   const [fullBody, setFullBody] = useState(true);
+  const [reactorExploded, setReactorExploded] = useState(false);
   const [customModelLabel, setCustomModelLabel] = useState<string | null>(null);
   const [customModelMessage, setCustomModelMessage] = useState<string | null>(null);
 
@@ -1529,7 +1530,25 @@ export default function MobileApp() {
         return;
       }
 
-      // 3. Atmosphere theme commands (mirrors web app)
+      // 3. Atmosphere theme & 3D Arc Core kinematics commands
+      const explodeMatch = /\b(explode|disassemble|expand|open|separate)\b.*\b(model|reactor|core|arc)\b/i.exec(text);
+      const assembleMatch = /\b(assemble|collapse|retract|reset)\b.*\b(model|reactor|core|arc)\b/i.exec(text);
+      if (explodeMatch || assembleMatch) {
+        const shouldExplode = Boolean(explodeMatch);
+        setReactorExploded(shouldExplode);
+        appendMessageLog('user', text);
+        const msg = shouldExplode
+          ? 'Exploding the 3D Golden Arc Reactor assembly.'
+          : 'Assembling the 3D Golden Arc Reactor core.';
+        appendMessageLog('model', msg);
+        setModelCaption(msg);
+        setNoticeText(msg);
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(msg);
+        }
+        return;
+      }
+
       const themeMatch = /\b(?:atmosphere|background|theme)\b.*\b(violet|crimson|emerald|celestial|gold|rose|charcoal)\b/i.exec(text);
       if (themeMatch) {
         const chosen = themeMatch[1].toLowerCase();
@@ -1776,14 +1795,14 @@ export default function MobileApp() {
       case 'celestial':
         return 'bg-gradient-to-b from-sky-950/45 via-[#051024] to-[#02050c]';
       case 'gold':
-        return 'bg-gradient-to-b from-amber-950/35 via-[#120c04] to-[#040302]';
+        return 'bg-gradient-to-b from-[#171104] via-[#090702] to-[#02050a]';
       case 'rose':
         return 'bg-gradient-to-b from-pink-950/40 via-[#14050e] to-[#040204]';
       case 'obsidian':
-        return 'bg-gradient-to-b from-[#071124] via-[#030712] to-[#010308]';
+        return 'bg-gradient-to-b from-[#060913] via-[#03050c] to-[#02050a]';
       case 'charcoal':
       default:
-        return 'bg-gradient-to-b from-slate-900/60 via-[#04060d] to-[#020307]';
+        return 'bg-gradient-to-b from-[#070a12] via-[#03050b] to-[#02050a]';
     }
   };
 
@@ -2046,28 +2065,28 @@ export default function MobileApp() {
       <div
         id="myraa-holographic-desktop"
         data-ui-motion={uiMotion ? 'full' : 'reduced'}
-        className={`relative w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-2.5 sm:p-5 select-none ${
-          isDarkMode ? `bg-[#03060f] text-slate-100 ${getAmbientStyles(true)}` : `text-slate-900 ${getAmbientStyles(false)}`
+        className={`relative w-full max-w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-2.5 sm:p-5 select-none ${
+          isDarkMode ? `bg-[#02050a] text-slate-100 ${getAmbientStyles(true)}` : `text-slate-900 ${getAmbientStyles(false)}`
         }`}
       >
-        {/* Ambient grid lines in Dark mode */}
+        {/* Ambient technical grid & subtle gold-cyan studio vignette in Dark mode */}
         <div
           className={`absolute inset-0 pointer-events-none ${
             isDarkMode
-              ? 'bg-[linear-gradient(rgba(34,211,238,0.025)_1px,transparent_1px),linear-gradient(90deg,rgba(56,189,248,0.025)_1px,transparent_1px)] bg-[size:32px_32px] opacity-60'
+              ? 'bg-[linear-gradient(rgba(232,184,75,0.032)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.028)_1px,transparent_1px)] bg-[size:32px_32px] opacity-75'
               : 'opacity-0'
           }`}
         />
 
         {/* COMPACT TOP HEADER BAR */}
-        <header className={`relative z-30 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto rounded-xl border ${lockTheme.headerBorder} bg-white/88 dark:bg-slate-950/85 px-2.5 py-2 shadow-lg backdrop-blur-xl select-none shrink-0`}>
+        <header className={`relative z-30 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto rounded-xl border ${isDarkMode ? 'border-amber-400/20 bg-[#050a14]' : `${lockTheme.headerBorder} bg-white/95`} px-2.5 py-2 shadow-lg select-none shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
             <img
               src={darkMaskLogo}
               alt={BRAND_NAME}
-              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-cyan-500/40"
+              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/45"
             />
-            <span className="text-xs sm:text-sm font-bold tracking-[0.12em] text-slate-900 dark:text-cyan-50 uppercase font-display truncate">
+            <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-amber-50 uppercase font-display truncate">
               {BRAND_NAME}
             </span>
           </div>
@@ -2356,6 +2375,9 @@ export default function MobileApp() {
                 reflectionStrength={ext.characterShine / 50}
                 animateBackground={uiMotion}
                 isDarkMode={isDarkMode}
+                exploded={reactorExploded}
+                onExplodedChange={setReactorExploded}
+                modelName={brainName}
               />
             )}
           </div>
@@ -2528,7 +2550,7 @@ export default function MobileApp() {
 
         {/* COMPACT SQUARE QUICK CONTROLS + COMPOSER DOCK (Fits entire screen with zero cutoff) */}
         <footer
-          className={`relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-slate-950/90 p-2 sm:p-2.5 shadow-2xl backdrop-blur-xl shrink-0 ${
+          className={`relative z-20 w-full max-w-xl mx-auto flex flex-col items-center gap-2 rounded-xl border border-slate-200/90 dark:border-amber-400/20 bg-white/95 dark:bg-[#050a14] p-2 sm:p-2.5 shadow-2xl shrink-0 ${
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
