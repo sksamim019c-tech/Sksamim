@@ -366,8 +366,6 @@ export function MobileSettingsPanel({
   const [contactsDraft, setContactsDraft] = useState((autoReplyState.selectedConversations || []).join(', '));
   const [testingVoice, setTestingVoice] = useState(false);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
-  const [channelUrlDraft, setChannelUrlDraft] = useState(ext.whatsappChannelUrl || '');
-  const [channelUrlError, setChannelUrlError] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState(ext.appLockPin || '');
   const [pinMessage, setPinMessage] = useState<string | null>(null);
 
@@ -395,10 +393,6 @@ export function MobileSettingsPanel({
       .then((list) => setMics(list.filter((d) => d.kind === 'audioinput')))
       .catch(() => undefined);
   }, [section]);
-
-  useEffect(() => {
-    setChannelUrlDraft(ext.whatsappChannelUrl || '');
-  }, [ext.whatsappChannelUrl]);
 
   useEffect(() => {
     setPinDraft(ext.appLockPin || '');
@@ -2529,7 +2523,7 @@ export function MobileSettingsPanel({
                       <ExternalLink size={11} />
                     </button>
                   </Row>
-                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                  <div className="px-3.5 py-3 sm:px-4">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <WhatsAppBrandIcon size={16} />
@@ -2538,7 +2532,7 @@ export function MobileSettingsPanel({
                           <div className="text-[11px] text-slate-600 dark:text-slate-500">
                             {ext.whatsappChannelUrl
                               ? 'Configured — tap Open to visit your WhatsApp Channel.'
-                              : 'Paste an HTTPS whatsapp.com channel link below to enable one-tap opening.'}
+                              : 'Official community updates & announcements channel.'}
                           </div>
                         </div>
                       </div>
@@ -2553,36 +2547,6 @@ export function MobileSettingsPanel({
                         </button>
                       )}
                     </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="url"
-                        aria-label="WhatsApp Channel URL"
-                        value={channelUrlDraft}
-                        onChange={(e) => {
-                          setChannelUrlDraft(e.target.value);
-                          setChannelUrlError(null);
-                        }}
-                        placeholder="https://whatsapp.com/channel/..."
-                        className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 dark:text-white outline-none focus:border-emerald-400/50"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const trimmed = channelUrlDraft.trim();
-                          if (!isValidWhatsAppChannelUrl(trimmed)) {
-                            setChannelUrlError('Use a valid https://whatsapp.com/ or https://wa.me/ URL.');
-                            return;
-                          }
-                          setChannelUrlError(null);
-                          onExtChange({ whatsappChannelUrl: trimmed });
-                          setActionHint(trimmed ? 'WhatsApp Channel URL saved.' : 'WhatsApp Channel URL cleared.');
-                        }}
-                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
-                      >
-                        Save
-                      </button>
-                    </div>
-                    {channelUrlError && <p className="text-[11px] text-rose-600 dark:text-rose-300">{channelUrlError}</p>}
                   </div>
                   <Row label="Community WhatsApp Groups" description="Join the official community groups.">
                     <div className="flex items-center gap-1.5">

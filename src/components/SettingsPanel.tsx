@@ -444,7 +444,7 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
   closeRef.current = onClose;
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
-  const [channelUrlDraft, setChannelUrlDraft] = useState<string>(() => {
+  const [channelUrlDraft] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem("darkmask.whatsapp.channel.url") ?? "";
       return isValidWhatsAppChannelUrl(saved) ? saved : "";
@@ -452,19 +452,6 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
       return "";
     }
   });
-  const [channelError, setChannelError] = useState<string | null>(null);
-  const saveChannelUrl = (nextUrl: string) => {
-    const trimmed = nextUrl.trim();
-    if (!isValidWhatsAppChannelUrl(trimmed)) {
-      setChannelError("Use an HTTPS WhatsApp link (whatsapp.com, chat.whatsapp.com, or wa.me).");
-      return;
-    }
-    setChannelError(null);
-    setChannelUrlDraft(trimmed);
-    try {
-      window.localStorage.setItem("darkmask.whatsapp.channel.url", trimmed);
-    } catch {}
-  };
 
   useEffect(() => {
     if (isOpen) setSection(initialSection);
@@ -751,14 +738,14 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                           <ExternalLink size={12} className="text-slate-400" />
                         </a>
                       </Row>
-                      <div className="space-y-2 px-4 py-3">
+                      <div className="px-4 py-3">
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
                             <WhatsAppBrandIcon size={16} />
                             <div>
                               <div className="text-xs text-slate-100">Official WhatsApp Channel</div>
                               <div className="text-[11px] text-slate-500">
-                                {channelUrlDraft ? "Channel link configured" : "Paste your official WhatsApp Channel URL when ready"}
+                                {channelUrlDraft ? "Channel link configured" : "Official community updates & announcements channel"}
                               </div>
                             </div>
                           </div>
@@ -774,17 +761,6 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                             </a>
                           )}
                         </div>
-                        <div className="flex gap-2">
-                          <input
-                            type="url"
-                            aria-label="Official WhatsApp Channel URL"
-                            value={channelUrlDraft}
-                            onChange={(e) => saveChannelUrl(e.target.value)}
-                            placeholder="https://whatsapp.com/channel/..."
-                            className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-400/50"
-                          />
-                        </div>
-                        {channelError && <p className="text-[11px] text-rose-300">{channelError}</p>}
                       </div>
                       <Row label="WhatsApp Community Groups" description="Connect with users & creators">
                         <div className="flex items-center gap-2">
