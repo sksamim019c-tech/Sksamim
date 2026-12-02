@@ -54,34 +54,34 @@ jobs:
 
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/cmdline-tools/bin:$SDK_ROOT/platform-tools:$PATH"
 
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          if ! command -v sdkmanager >/dev/null 2>&1; then
-            echo "ERROR: sdkmanager not found."
-            exit 1
+          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ] || \
+             [ ! -x "$SDK_ROOT/build-tools/35.0.0/aapt2" ] || \
+             [ ! -x "$SDK_ROOT/build-tools/35.0.0/zipalign" ] || \
+             [ ! -x "$SDK_ROOT/build-tools/35.0.0/apksigner" ]; then
+            if ! command -v sdkmanager >/dev/null 2>&1; then
+              echo "ERROR: sdkmanager not found."
+              exit 1
+            fi
+
+            { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
+
+            sdkmanager \
+              "platform-tools" \
+              "platforms;android-35" \
+              "build-tools;35.0.0"
+          else
+            echo "Android 35 platform and build-tools 35.0.0 already present."
           fi
-
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
 
           test -f "$SDK_ROOT/platforms/android-35/android.jar"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt2"
+          test -x "$SDK_ROOT/build-tools/35.0.0/zipalign"
           test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
-
-      - name: Cache npm Packages
-        uses: actions/cache@v4
-        with:
-          path: .npm-cache
-          key: ${{ runner.os }}-node22-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node22-
 
       - name: Locate DARK MYRAA Project
         shell: bash
@@ -136,6 +136,14 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found: $PROJECT_DIR"
 
+      - name: Cache npm Packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.npm-cache
+          key: ${{ runner.os }}-node22-${{ hashFiles('**/package-lock.json', '**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node22-
+
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
@@ -146,7 +154,7 @@ jobs:
           npm --version
 
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund --prefer-offline || npm install --no-audit --no-fund
           else
             npm install --no-audit --no-fund
           fi
@@ -177,13 +185,15 @@ jobs:
         run: |
           set -euo pipefail
 
+          mkdir -p artifacts/android
+
           HAS_TEST=$(node -e "
             const p = require('./package.json');
             console.log(p.scripts?.['test:mobile-actions'] ? '1' : '0');
           ")
 
           if [ "$HAS_TEST" = "1" ]; then
-            npm run test:mobile-actions
+            npm run test:mobile-actions 2>&1 | tee -a artifacts/android/build-checks.log
           else
             echo "Mobile regression tests not configured. Skipping."
           fi
@@ -194,7 +204,7 @@ jobs:
           ")
 
           if [ "$HAS_V2" = "1" ]; then
-            npm run test:v2
+            npm run test:v2 2>&1 | tee -a artifacts/android/build-checks.log
           fi
 
       - name: Clean Previous APK Artifacts
@@ -310,29 +320,33 @@ jobs:
 
               html_files = [
                   n for n in names
-                  if n.endswith('/mobile.html') or n == 'mobile.html'
+                  if n == 'assets/mobile.html' or n.endswith('/mobile.html') or n == 'mobile.html'
               ]
 
               if not html_files:
                   raise SystemExit('Missing mobile.html inside APK')
 
-              if 'resources.arsc' in names:
-                  arsc = apk.getinfo('resources.arsc')
+              if 'resources.arsc' not in names:
+                  raise SystemExit('Missing resources.arsc')
 
-                  if arsc.compress_type != zipfile.ZIP_STORED:
-                      raise SystemExit('resources.arsc is compressed')
+              arsc = apk.getinfo('resources.arsc')
+              if arsc.compress_type != zipfile.ZIP_STORED:
+                  raise SystemExit('resources.arsc is compressed')
 
           print('APK ZIP integrity verified.')
           print('Mobile HTML found:', html_files[0])
           PYEOF
 
           TOOLS_DIR="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -d "$TOOLS_DIR" ]; then
+            TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -r | head -n 1)
+          fi
 
           ZIPALIGN="$TOOLS_DIR/zipalign"
           APKSIGNER="$TOOLS_DIR/apksigner"
           AAPT2="$TOOLS_DIR/aapt2"
 
-          "$ZIPALIGN" -c -v 4 "$DEST"
+          "$ZIPALIGN" -c -v 4 "$DEST" >/dev/null
           "$APKSIGNER" verify --verbose "$DEST"
 
           "$AAPT2" dump badging "$DEST" \
