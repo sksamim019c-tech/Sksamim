@@ -540,6 +540,9 @@ public class MainActivity extends Activity {
       "backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs),
       "autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs),
       "duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
+      "smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs),
+      "adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs),
+      "memoryContactsCount", AutoReplyBrain.getContactMemoryCount(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
@@ -819,6 +822,8 @@ public class MainActivity extends Activity {
         boolean backgroundServiceEnabled = input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
         boolean autoDetectEnabled = input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
         boolean duplicateProtectionEnabled = input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
+        boolean smartMemoryEnabled = input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
+        boolean adaptiveToneEnabled = input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
@@ -827,7 +832,9 @@ public class MainActivity extends Activity {
           .putBoolean("whatsappDirectReplyEnabled", directReplyEnabled)
           .putBoolean(AutoReplyBrain.KEY_BACKGROUND_SERVICE_ENABLED, backgroundServiceEnabled)
           .putBoolean(AutoReplyBrain.KEY_AUTO_DETECT_ENABLED, autoDetectEnabled)
-          .putBoolean(AutoReplyBrain.KEY_DUPLICATE_PROTECTION_ENABLED, duplicateProtectionEnabled);
+          .putBoolean(AutoReplyBrain.KEY_DUPLICATE_PROTECTION_ENABLED, duplicateProtectionEnabled)
+          .putBoolean(AutoReplyBrain.KEY_SMART_MEMORY_ENABLED, smartMemoryEnabled)
+          .putBoolean(AutoReplyBrain.KEY_ADAPTIVE_TONE_ENABLED, adaptiveToneEnabled);
 
         if (input.has("pausedUntil")) {
           edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, input.optLong("pausedUntil", 0L));
@@ -878,6 +885,10 @@ public class MainActivity extends Activity {
     }
     @JavascriptInterface public void clearWhatsAppAutoReplyLog() {
       prefs.edit().putString("whatsapp_autoreply_log", "[]").commit();
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void clearWhatsAppContactMemory() {
+      AutoReplyBrain.clearAllContactMemory(prefs);
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
     }
     @JavascriptInterface public void openNotificationAccessSettings() {
@@ -1264,12 +1275,22 @@ public class MainActivity extends Activity {
         String proactivity = prefs.getString("proactivity", "balanced");
         String smartIntent = GeminiAccess.detectSmartIntent(text);
         String smartContextNote = "";
-        boolean useGoogleSearch = "search".equals(smartIntent);
+        boolean useGoogleSearch = "search".equals(smartIntent) || "website".equals(smartIntent);
         if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
           String ytQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
           String ytUrl = AutoReplyBrain.searchYouTubeLink(ytQuery);
           smartContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + ytQuery + "\": " + ytUrl
             + "\nShare this exact verified link naturally in your reply. Never invent another video ID.";
+        } else if ("website".equals(smartIntent)) {
+          String webQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
+          String verifiedLinks = AutoReplyBrain.searchWebsiteLinks(webQuery);
+          String snippet = AutoReplyBrain.searchWebSnippet(webQuery);
+          if (!verifiedLinks.isEmpty()) {
+            smartContextNote = "\nVERIFIED WEBSITE LINKS FOR \"" + webQuery + "\":\n" + verifiedLinks
+              + "\nShare only real verified website URL(s) clearly and concisely.";
+          } else if (!snippet.isEmpty()) {
+            smartContextNote = "\nWEB SEARCH REFERENCE: " + snippet;
+          }
         } else if (useGoogleSearch) {
           String snippet = AutoReplyBrain.searchWebSnippet(GeminiAccess.extractMediaSearchQuery(text, smartIntent));
           if (!snippet.isEmpty()) {
@@ -1283,7 +1304,7 @@ public class MainActivity extends Activity {
           + GeminiAccess.buildTurnDirective(text, preferredLang)
           + smartContextNote
           + buildMemoryContextSnippet()
-          + "\nDeveloper identity rule: If asked who created you or who is your owner (or who built/developed/owns you), always answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
+          + "\nDeveloper identity rule: If asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
           + "\nYou are on Android. You can open installed apps, check battery/network/device status, set alarms or timers, open system settings (Wi-Fi, Bluetooth, Display, Battery, Sound), search YouTube/web, and prepare WhatsApp drafts through mobile_action when requested. Do not claim an action occurred unless it ran.";
 
         String configuredModel = prefs.getString("model", "gemini-3.5-flash");
@@ -1444,7 +1465,7 @@ public class MainActivity extends Activity {
       .setTransferMode(AudioTrack.MODE_STREAM)
       .build();
 
-    if (Build.VERSION.SDK_INT >= 23) {
+    if (Build.VERSION.SDK_INT >= 23 && (pitchStep > 0 || Math.abs(voiceSpeed - 1.0f) > 0.01f)) {
       try {
         PlaybackParams params = new PlaybackParams();
         params.setSpeed(Math.max(0.70f, Math.min(1.50f, voiceSpeed)));
@@ -1533,6 +1554,15 @@ public class MainActivity extends Activity {
     });
   }
 
+  private String readKeySafely() {
+    try {
+      String value = KeyVault.readKey(prefs);
+      return value == null ? "" : value;
+    } catch (Exception ignored) {
+      return "";
+    }
+  }
+
   private void speakText(final String text) {
     if (text == null || text.trim().isEmpty()) return;
     final String trimmed = text.trim();
@@ -1540,7 +1570,7 @@ public class MainActivity extends Activity {
     final int token = stopActiveSpeechInternal();
     if (!foreground || prefs.getBoolean("dndManual", false)) return;
 
-    final String key = KeyVault.readKey(prefs);
+    final String key = readKeySafely();
     if (!key.isEmpty() && isInternetConnected()) {
       final String voiceName = prefs.getString("voiceName", "Aoede");
       final float voiceSpeed = getConfiguredVoiceSpeed();
@@ -1638,7 +1668,7 @@ public class MainActivity extends Activity {
               + personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
-              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created you or who is your owner (or who built/developed/owns you), always answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
+              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
               + "\nYou are DARK MASK AI on Android. Listen carefully, respond naturally and warmly in the user's language (for example, 'Hello! How can I help you today?'), and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {

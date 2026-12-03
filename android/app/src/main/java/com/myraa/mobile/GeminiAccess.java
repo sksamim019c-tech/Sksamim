@@ -9,7 +9,7 @@ import java.util.*;
 
 /** Metadata-only credential checks and safe errors. Provider bodies never reach UI/logs. */
 public final class GeminiAccess {
-  public static final String CREATOR_OWNER_RESPONSE = "I was created by SK Sefa Official, and my owner is SK Sefa Official.";
+  public static final String CREATOR_OWNER_RESPONSE = "My creator and developer is SK Sefa Official.";
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
@@ -670,16 +670,17 @@ public final class GeminiAccess {
     String lower = text.toLowerCase(Locale.ROOT);
     if (detectRequestedLanguageOverride(lower) != null) return "translate";
     if (lower.matches(".*\\b(song|songs|gaan|gan|gana|music|lofi|dj|remix|playlist|singer|shunte)\\b.*")) return "song";
-    if (lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial|youtube\\s+link)\\b.*")) return "video";
-    if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast)\\b.*")) return "funny";
-    if (lower.matches(".*\\b(search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\\s+is|what\\s+is|link\\s+bhejo|link\\s+dao)\\b.*")) return "search";
+    if (lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial|youtube\\s+link|yt\\s+link)\\b.*")) return "video";
+    if (lower.matches(".*\\b(website|site|url|web\\s+link|official\\s+link|website\\s+link|link\\s+bhejo|link\\s+bhej|link\\s+dao|link\\s+de|link\\s+do|links|site\\s+batao|website\\s+batao)\\b.*")) return "website";
+    if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast|shayari|meme)\\b.*")) return "funny";
+    if (lower.matches(".*\\b(search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\\s+is|what\\s+is)\\b.*")) return "search";
     return "chat";
   }
 
   public static String extractMediaSearchQuery(String text, String intent) {
     if (text == null) return "";
     String cleaned = text.trim()
-      .replaceAll("(?i)\\b(please|pls|plz|bhai|yaar|bro|dost|mujhe|mereko|amake|amar|ekta|ek|ko|ki|ka|ke|mein|me|te|er|send|bhejo|bhej|bhej\\s+do|pathao|dao|de|de\\s+do|do|link|youtube|yt|sunne\\s+ka\\s+mann\\s+hai|sunne\\s+ka\\s+man\\s+hai|dekhne\\s+ka\\s+mann\\s+hai|sunao|shunte\\s+chai|chai|chahiye|search\\s+karke|search\\s+koro|search\\s+karo|karo|koro|lagao|chalao|play)\\b", " ")
+      .replaceAll("(?i)\\b(please|pls|plz|bhai|yaar|bro|dost|mujhe|mereko|amake|amar|ekta|ek|ko|ki|ka|ke|mein|me|te|er|send|bhejo|bhej|bhej\\s+do|pathao|dao|de|de\\s+do|do|link|links|youtube|yt|website|site|official|url|sunne\\s+ka\\s+mann\\s+hai|sunne\\s+ka\\s+man\\s+hai|dekhne\\s+ka\\s+mann\\s+hai|sunao|shunte\\s+chai|chai|chahiye|search\\s+karke|search\\s+koro|search\\s+karo|karo|koro|lagao|chalao|play|batao|bata)\\b", " ")
       .replaceAll("[?!.,\"']+", " ")
       .replaceAll("\\s+", " ")
       .trim();
@@ -837,7 +838,7 @@ public final class GeminiAccess {
       : "lively".equals(proactivity)
         ? "Be warm, witty, and natural while keeping replies concise and free of repetition."
         : "Keep conversations warm, clear, and natural, responding directly to greetings (like 'Hello! How can I help you today?') and matching the user's length.";
-    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created you or who is your owner (or who built/developed/owns you), answer with this exact sentence: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
+    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
       + "\n" + langRule
       + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES (5 MODES):"
       + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."

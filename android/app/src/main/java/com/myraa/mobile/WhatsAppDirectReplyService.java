@@ -84,9 +84,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     if (!WHATSAPP_PKG.equals(pkg) && !WHATSAPP_BIZ_PKG.equals(pkg)) return;
 
     long now = System.currentTimeMillis();
-    if ((now - lastEventCheckAt) < 180L && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+    if ((now - lastEventCheckAt) < 75L && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
       mainHandler.removeCallbacks(trailingScanRunnable);
-      mainHandler.postDelayed(trailingScanRunnable, 200L);
+      mainHandler.postDelayed(trailingScanRunnable, 90L);
       return;
     }
     mainHandler.removeCallbacks(trailingScanRunnable);
@@ -271,7 +271,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String incomingText,
       String reply,
       int attempt) {
-    final long[] delaysMs = new long[] { 160L, 260L, 420L };
+    final long[] delaysMs = new long[] { 65L, 140L, 280L };
     if (attempt >= delaysMs.length) {
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", "Typed into WhatsApp chat; Send button unavailable.");
       return;

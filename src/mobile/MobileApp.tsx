@@ -121,6 +121,9 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   keyConfigured: false,
   batteryOptimizationIgnored: false,
   foregroundServiceRunning: false,
+  smartMemoryEnabled: true,
+  adaptiveToneEnabled: true,
+  memoryContactsCount: 0,
   logs: [],
 };
 
@@ -1986,6 +1989,8 @@ export default function MobileApp() {
           backgroundServiceEnabled: next.backgroundServiceEnabled !== false,
           autoDetectEnabled: next.autoDetectEnabled !== false,
           duplicateProtectionEnabled: next.duplicateProtectionEnabled !== false,
+          smartMemoryEnabled: next.smartMemoryEnabled !== false,
+          adaptiveToneEnabled: next.adaptiveToneEnabled !== false,
         };
         if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
@@ -2034,6 +2039,24 @@ export default function MobileApp() {
         }
         return next;
       });
+    }
+  }, [bridge]);
+
+  const handleClearContactMemory = useCallback(() => {
+    if (bridge?.clearWhatsAppContactMemory) {
+      bridge.clearWhatsAppContactMemory();
+      setNoticeText('Cleared saved per-contact WhatsApp AI memory.');
+    } else {
+      setAutoReplyState((prev) => {
+        const next = { ...prev, memoryContactsCount: 0 };
+        try {
+          window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+        } catch {
+          /* ignore */
+        }
+        return next;
+      });
+      setNoticeText('Cleared saved per-contact WhatsApp AI memory.');
     }
   }, [bridge]);
 
@@ -3187,6 +3210,7 @@ export default function MobileApp() {
           permissionStatus={permissionStatus}
           onConfigureAutoReply={handleConfigureAutoReply}
           onClearAutoReplyLog={handleClearAutoReplyLog}
+          onClearContactMemory={handleClearContactMemory}
           onMinimizeToBackground={handleMinimizeToBackground}
           onHideInterface={handleHideInterface}
           onRefreshBackgroundStatus={refreshBackgroundStatus}

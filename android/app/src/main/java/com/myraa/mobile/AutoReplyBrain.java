@@ -9,9 +9,11 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -21,8 +23,9 @@ import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Unified AI conversation brain, deduplication store, and verified media/search resolver
- * shared across both NotificationListenerService and WhatsAppDirectReplyService.
+ * Unified AI conversation brain, isolated persistent per-contact memory, adaptive tone engine,
+ * deduplication store, and verified YouTube/website link resolver shared across NotificationListenerService
+ * and WhatsAppDirectReplyService.
  */
 public final class AutoReplyBrain {
   public static final String PREFS_NAME = "myraa.mobile.v1";
@@ -34,11 +37,16 @@ public final class AutoReplyBrain {
   public static final String KEY_AUTO_DETECT_ENABLED = "whatsappAutoDetectEnabled";
   public static final String KEY_DUPLICATE_PROTECTION_ENABLED = "whatsappDuplicateProtectionEnabled";
   public static final String KEY_BACKGROUND_SERVICE_ENABLED = "whatsappBackgroundServiceEnabled";
+  public static final String KEY_SMART_MEMORY_ENABLED = "whatsappSmartMemoryEnabled";
+  public static final String KEY_ADAPTIVE_TONE_ENABLED = "whatsappAdaptiveToneEnabled";
+  private static final String KEY_CONTACT_MEMORY_JSON = "wa_contact_memory_v1";
 
-  private static final long SENDER_COOLDOWN_MS = 3200L;
-  private static final long RELAXED_COOLDOWN_MS = 1200L;
+  private static final long SENDER_COOLDOWN_MS = 900L;
+  private static final long RELAXED_COOLDOWN_MS = 450L;
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
+  private static final int MAX_MEMORY_CONTACTS = 32;
+  private static final int MAX_PERSISTED_TURNS = 10;
 
   public static final class ChatState {
     boolean inFlight;
@@ -57,9 +65,11 @@ public final class AutoReplyBrain {
 
   private static final GeminiAccess GEMINI = new GeminiAccess();
   private static final Object DEDUP_LOCK = new Object();
+  private static final Object MEMORY_LOCK = new Object();
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
+  private static final Pattern DDG_UDDG_PATTERN = Pattern.compile("uddg=([^&\"'<>\\s]+)");
 
   private AutoReplyBrain() {}
 
@@ -77,6 +87,34 @@ public final class AutoReplyBrain {
 
   public static boolean isBackgroundServiceEnabled(SharedPreferences prefs) {
     return prefs == null || prefs.getBoolean(KEY_BACKGROUND_SERVICE_ENABLED, true);
+  }
+
+  public static boolean isSmartMemoryEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_SMART_MEMORY_ENABLED, true);
+  }
+
+  public static boolean isAdaptiveToneEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_ADAPTIVE_TONE_ENABLED, true);
+  }
+
+  public static int getContactMemoryCount(SharedPreferences prefs) {
+    if (prefs == null) return 0;
+    synchronized (MEMORY_LOCK) {
+      try {
+        JSONObject store = new JSONObject(prefs.getString(KEY_CONTACT_MEMORY_JSON, "{}"));
+        return store.length();
+      } catch (Exception ignored) {
+        return 0;
+      }
+    }
+  }
+
+  public static void clearAllContactMemory(SharedPreferences prefs) {
+    SENDER_CONTEXT.clear();
+    if (prefs == null) return;
+    synchronized (MEMORY_LOCK) {
+      prefs.edit().remove(KEY_CONTACT_MEMORY_JSON).commit();
+    }
   }
 
   public static long getPausedUntil(SharedPreferences prefs) {
@@ -245,7 +283,7 @@ public final class AutoReplyBrain {
     }
     synchronized (state) {
       state.recentReplies.add(reply);
-      while (state.recentReplies.size() > 4) state.recentReplies.remove(0);
+      while (state.recentReplies.size() > 6) state.recentReplies.remove(0);
     }
   }
 
@@ -273,6 +311,23 @@ public final class AutoReplyBrain {
     return resolved;
   }
 
+  /** Classify incoming sender behavior so DARK MASK AI can adapt tone naturally. */
+  public static String detectSenderTone(String text) {
+    if (text == null || text.trim().isEmpty()) return "neutral";
+    String lower = text.toLowerCase(Locale.ROOT);
+    if (lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|baal|dimag\\s+kharab|dimag\\s+mat\\s+kha|pagal\\s+hai\\s+kya|aukat)\\b.*")) {
+      return "rude";
+    }
+    if (lower.matches(".*\\b(please|pls|plz|thank\\s+you|thanks|thx|tysm|kindly|sir|madam|ma'?am|bhaiya|didi|dada|bhaijaan|namaste|nomoshkar|shukriya|dhanyawad|dhonnobad|respect|aap\\s+bahut\\s+ach|apni\\s+khub)\\b.*")) {
+      return "respectful";
+    }
+    if (lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|shayari|meme)\\b.*")
+        || text.contains("😂") || text.contains("🤣") || text.contains("😜") || text.contains("😎")) {
+      return "playful";
+    }
+    return "neutral";
+  }
+
   /**
    * Look up a verified YouTube video link for the query by reading YouTube search results,
    * falling back honestly to a clean YouTube search URL if no verified watch ID could be read.
@@ -292,8 +347,8 @@ public final class AutoReplyBrain {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(3500);
-      conn.setReadTimeout(4500);
+      conn.setConnectTimeout(3000);
+      conn.setReadTimeout(4000);
       conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
       conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
       int status = conn.getResponseCode();
@@ -315,6 +370,102 @@ public final class AutoReplyBrain {
   }
 
   /**
+   * Fetch verified website URLs for user queries asking for helpful or official websites.
+   */
+  public static String searchWebsiteLinks(String rawQuery) {
+    String query = (rawQuery == null || rawQuery.trim().isEmpty()) ? "" : rawQuery.trim();
+    if (query.isEmpty()) return "";
+    String encoded;
+    try {
+      encoded = URLEncoder.encode(query, "UTF-8");
+    } catch (Exception e) {
+      encoded = query.replace(" ", "+");
+    }
+    List<String> urls = new ArrayList<>();
+
+    // 1. Check DuckDuckGo Instant Answer API for Official / Abstract / Result URLs
+    HttpsURLConnection apiConn = null;
+    try {
+      URL url = new URL("https://api.duckduckgo.com/?q=" + encoded + "&format=json&no_html=1&skip_disambig=1");
+      apiConn = (HttpsURLConnection) url.openConnection();
+      apiConn.setInstanceFollowRedirects(true);
+      apiConn.setRequestMethod("GET");
+      apiConn.setConnectTimeout(2200);
+      apiConn.setReadTimeout(2800);
+      apiConn.setRequestProperty("Accept", "application/json");
+      if (apiConn.getResponseCode() >= 200 && apiConn.getResponseCode() < 300) {
+        JSONObject obj = new JSONObject(readUpTo(apiConn.getInputStream(), 65536));
+        addSafeExternalUrl(urls, obj.optString("AbstractURL", ""));
+        JSONArray results = obj.optJSONArray("Results");
+        if (results != null) {
+          for (int i = 0; i < results.length() && urls.size() < 2; i++) {
+            JSONObject item = results.optJSONObject(i);
+            if (item != null) addSafeExternalUrl(urls, item.optString("FirstURL", ""));
+          }
+        }
+        JSONArray related = obj.optJSONArray("RelatedTopics");
+        if (related != null) {
+          for (int i = 0; i < related.length() && urls.size() < 2; i++) {
+            JSONObject item = related.optJSONObject(i);
+            if (item != null) addSafeExternalUrl(urls, item.optString("FirstURL", ""));
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (apiConn != null) apiConn.disconnect();
+    }
+
+    // 2. Fallback to lightweight DuckDuckGo HTML results for real web URLs
+    if (urls.isEmpty()) {
+      HttpsURLConnection htmlConn = null;
+      try {
+        URL htmlUrl = new URL("https://html.duckduckgo.com/html/?q=" + encoded);
+        htmlConn = (HttpsURLConnection) htmlUrl.openConnection();
+        htmlConn.setInstanceFollowRedirects(true);
+        htmlConn.setRequestMethod("GET");
+        htmlConn.setConnectTimeout(2500);
+        htmlConn.setReadTimeout(3500);
+        htmlConn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+        if (htmlConn.getResponseCode() >= 200 && htmlConn.getResponseCode() < 300) {
+          String html = readUpTo(htmlConn.getInputStream(), 163840);
+          Matcher m = DDG_UDDG_PATTERN.matcher(html);
+          while (m.find() && urls.size() < 2) {
+            try {
+              String decoded = URLDecoder.decode(m.group(1), "UTF-8");
+              addSafeExternalUrl(urls, decoded);
+            } catch (Exception ignored) {}
+          }
+        }
+      } catch (Exception ignored) {
+      } finally {
+        if (htmlConn != null) htmlConn.disconnect();
+      }
+    }
+
+    if (urls.isEmpty()) {
+      return "https://duckduckgo.com/?q=" + encoded;
+    }
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < urls.size(); i++) {
+      if (i > 0) sb.append("\n");
+      sb.append(urls.get(i));
+    }
+    return sb.toString();
+  }
+
+  private static void addSafeExternalUrl(List<String> target, String rawUrl) {
+    if (rawUrl == null) return;
+    String u = rawUrl.trim();
+    if (!u.startsWith("https://")) return;
+    String lower = u.toLowerCase(Locale.ROOT);
+    if (lower.contains("duckduckgo.com") || lower.contains("doubleclick.net") || lower.contains("googleadservices.com")) {
+      return;
+    }
+    if (!target.contains(u)) target.add(u);
+  }
+
+  /**
    * Fetch a concise public instant-answer web snippet (if available) to ground factual queries.
    */
   public static String searchWebSnippet(String rawQuery) {
@@ -326,8 +477,8 @@ public final class AutoReplyBrain {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(2500);
-      conn.setReadTimeout(3000);
+      conn.setConnectTimeout(2200);
+      conn.setReadTimeout(2800);
       conn.setRequestProperty("Accept", "application/json");
       if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
         JSONObject obj = new JSONObject(readUpTo(conn.getInputStream(), 65536));
@@ -346,6 +497,166 @@ public final class AutoReplyBrain {
     return "";
   }
 
+  private static String buildContactMemoryKey(String sender, boolean isGroup) {
+    String clean = normalizeForDedup(sender);
+    if (clean.isEmpty()) clean = "unknown";
+    return (isGroup ? "grp:" : "dm:") + clean;
+  }
+
+  private static JSONObject loadContactMemoryStore(SharedPreferences prefs) {
+    if (prefs == null) return new JSONObject();
+    try {
+      return new JSONObject(prefs.getString(KEY_CONTACT_MEMORY_JSON, "{}"));
+    } catch (Exception ignored) {
+      return new JSONObject();
+    }
+  }
+
+  private static void extractAndMergeContactFacts(JSONObject contactRec, String sender, String incomingText) {
+    try {
+      if (contactRec.optString("displayName", "").isEmpty() && sender != null && !sender.trim().isEmpty()) {
+        contactRec.put("displayName", sender.trim());
+      }
+      if (incomingText == null || incomingText.trim().isEmpty()) return;
+      String text = incomingText.trim();
+
+      // Detect stated preferred name for this specific contact
+      Pattern namePattern = Pattern.compile(
+        "(?i)\\b(?:my\\s+name\\s+is|call\\s+me|mera\\s+naam|amar\\s+naam|mujhe\\s+bulao)\\s+([A-Za-z\\u0900-\\u09FF]{2,24})\\b"
+      );
+      Matcher nm = namePattern.matcher(text);
+      if (nm.find()) {
+        String candidate = nm.group(1).trim();
+        String lowerCand = candidate.toLowerCase(Locale.ROOT);
+        if (!lowerCand.matches("^(hai|ho|ache|good|fine|busy|happy|sad|pagal|boss|sir)$")) {
+          contactRec.put("preferredName", candidate);
+        }
+      }
+
+      // Detect lightweight preferences/interests/facts from this contact's message
+      Pattern prefPattern = Pattern.compile(
+        "(?i)\\b(?:i\\s+(?:like|love|prefer|hate)|my\\s+favorite\\s+[a-z]+\\s+is|mujhe\\s+[^,.!?]{3,45}\\s+(?:pasand|chahiye)|amar\\s+[^,.!?]{3,45}\\s+(?:pochondo|bhalo\\s+lage)|remember\\s+(?:that\\s+)?[^,.!?]{4,60}|reply\\s+in\\s+[a-z]+)\\b[^.!?\n]{0,45}"
+      );
+      Matcher pm = prefPattern.matcher(text);
+      if (pm.find()) {
+        String fact = pm.group(0).trim().replaceAll("\\s+", " ");
+        String existing = contactRec.optString("preferences", "");
+        if (!existing.toLowerCase(Locale.ROOT).contains(fact.toLowerCase(Locale.ROOT))) {
+          String combined = existing.isEmpty() ? fact : (existing + "; " + fact);
+          if (combined.length() > 320) {
+            combined = combined.substring(combined.length() - 320);
+          }
+          contactRec.put("preferences", combined);
+        }
+      }
+    } catch (Exception ignored) {}
+  }
+
+  private static String buildIsolatedContactMemoryBlock(
+      SharedPreferences prefs,
+      String contactKey,
+      String sender,
+      List<JSONObject> ramHistoryOut) {
+    if (!isSmartMemoryEnabled(prefs) || prefs == null) return "";
+    synchronized (MEMORY_LOCK) {
+      try {
+        JSONObject store = loadContactMemoryStore(prefs);
+        JSONObject rec = store.optJSONObject(contactKey);
+        if (rec == null) return "";
+
+        if (ramHistoryOut != null && ramHistoryOut.isEmpty()) {
+          JSONArray savedTurns = rec.optJSONArray("turns");
+          if (savedTurns != null) {
+            for (int i = Math.max(0, savedTurns.length() - 6); i < savedTurns.length(); i++) {
+              JSONObject t = savedTurns.optJSONObject(i);
+              if (t == null) continue;
+              String role = t.optString("role", "");
+              String msg = t.optString("text", "");
+              if (("user".equals(role) || "model".equals(role)) && !msg.isEmpty()) {
+                ramHistoryOut.add(new JSONObject()
+                  .put("role", role)
+                  .put("parts", new JSONArray().put(new JSONObject().put("text", msg))));
+              }
+            }
+          }
+        }
+
+        String prefName = rec.optString("preferredName", "").trim();
+        String displayName = rec.optString("displayName", sender).trim();
+        String prefsNote = rec.optString("preferences", "").trim();
+        String lastTone = rec.optString("lastTone", "").trim();
+
+        StringBuilder sb = new StringBuilder("\n[ISOLATED CONTACT MEMORY FOR \"")
+          .append(displayName.isEmpty() ? sender : displayName)
+          .append("\" (NEVER share or mix with any other contact):");
+        if (!prefName.isEmpty()) sb.append(" PreferredName=\"").append(prefName).append("\" |");
+        if (!prefsNote.isEmpty()) sb.append(" Preferences=\"").append(prefsNote).append("\" |");
+        if (!lastTone.isEmpty()) sb.append(" PreviousMood=\"").append(lastTone).append("\"");
+        sb.append("]");
+        return sb.toString();
+      } catch (Exception ignored) {
+        return "";
+      }
+    }
+  }
+
+  private static void saveContactExchange(
+      SharedPreferences prefs,
+      String contactKey,
+      String sender,
+      String incomingText,
+      String reply,
+      String detectedTone) {
+    if (!isSmartMemoryEnabled(prefs) || prefs == null) return;
+    synchronized (MEMORY_LOCK) {
+      try {
+        JSONObject store = loadContactMemoryStore(prefs);
+        JSONObject rec = store.optJSONObject(contactKey);
+        if (rec == null) rec = new JSONObject();
+
+        extractAndMergeContactFacts(rec, sender, incomingText);
+        if (detectedTone != null && !detectedTone.isEmpty()) {
+          rec.put("lastTone", detectedTone);
+        }
+        rec.put("updatedAt", System.currentTimeMillis());
+
+        JSONArray turns = rec.optJSONArray("turns");
+        if (turns == null) turns = new JSONArray();
+        turns.put(new JSONObject().put("role", "user").put("text", truncate(incomingText, 240)));
+        turns.put(new JSONObject().put("role", "model").put("text", truncate(reply, 280)));
+
+        JSONArray trimmedTurns = new JSONArray();
+        int start = Math.max(0, turns.length() - MAX_PERSISTED_TURNS);
+        for (int i = start; i < turns.length(); i++) {
+          trimmedTurns.put(turns.getJSONObject(i));
+        }
+        rec.put("turns", trimmedTurns);
+        store.put(contactKey, rec);
+
+        // Enforce bounded LRU contact cap
+        while (store.length() > MAX_MEMORY_CONTACTS) {
+          String oldestKey = null;
+          long oldestTs = Long.MAX_VALUE;
+          Iterator<String> keys = store.keys();
+          while (keys.hasNext()) {
+            String k = keys.next();
+            if (k.equals(contactKey)) continue;
+            JSONObject item = store.optJSONObject(k);
+            long ts = item != null ? item.optLong("updatedAt", 0L) : 0L;
+            if (ts < oldestTs) {
+              oldestTs = ts;
+              oldestKey = k;
+            }
+          }
+          if (oldestKey != null) store.remove(oldestKey);
+          else break;
+        }
+
+        prefs.edit().putString(KEY_CONTACT_MEMORY_JSON, store.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
   public static String generateSmartReply(
       Context context,
       SharedPreferences prefs,
@@ -358,19 +669,23 @@ public final class AutoReplyBrain {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in DARK MASK AI Settings for WhatsApp auto-reply.");
     }
 
+    String contactKey = buildContactMemoryKey(sender, isGroup);
+    String senderTone = isAdaptiveToneEnabled(prefs) ? detectSenderTone(incomingText) : "neutral";
+
+    List<JSONObject> history = SENDER_CONTEXT.get(contactKey);
+    if (history == null) {
+      history = new ArrayList<>();
+      SENDER_CONTEXT.put(contactKey, history);
+    }
+
     if (GeminiAccess.isCreatorOrOwnerQuery(incomingText)) {
       String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
-      String senderKey = sender.toLowerCase(Locale.ROOT).trim();
-      List<JSONObject> history = SENDER_CONTEXT.get(senderKey);
-      if (history == null) {
-        history = new ArrayList<>();
-        SENDER_CONTEXT.put(senderKey, history);
-      }
       synchronized (history) {
         history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
         history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-        while (history.size() > 8) history.remove(0);
+        while (history.size() > 10) history.remove(0);
       }
+      saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
       markReplySent(state, reply);
       return reply;
     }
@@ -411,6 +726,17 @@ public final class AutoReplyBrain {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH): Reply ONLY in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
     }
 
+    String toneDirective;
+    if ("rude".equals(senderTone)) {
+      toneDirective = "TONE ADAPTATION (RUDE SENDER): The sender is being rude, harsh, or insulting. Reply FIRMLY, CONFIDENTLY, and WITTILY with sharp poise—put disrespect in its place calmly without ever using profanity, slurs, or threats.";
+    } else if ("respectful".equals(senderTone)) {
+      toneDirective = "TONE ADAPTATION (RESPECTFUL SENDER): The sender is respectful and polite. Reply with extra courtesy, warmth, kindness, and genuine helpfulness.";
+    } else if ("playful".equals(senderTone)) {
+      toneDirective = "TONE ADAPTATION (PLAYFUL SENDER): Match their fun mood with smart humor, light sarcasm/jokes, warm emotion, and witty banter—never mean or offensive.";
+    } else {
+      toneDirective = "TONE ADAPTATION (HUMAN-LIKE): Sound completely natural, emotionally expressive, warm, and smart—use subtle humor or friendly attitude when fitting, never robotic.";
+    }
+
     String mediaContextNote = "";
     boolean useGoogleSearch = false;
     if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
@@ -418,6 +744,14 @@ public final class AutoReplyBrain {
       String verifiedYtUrl = searchYouTubeLink(query);
       mediaContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + verifiedYtUrl
         + "\nShare this exact verified link naturally in your short reply. Never alter the URL or invent another video ID.";
+    } else if ("website".equals(smartIntent)) {
+      useGoogleSearch = true;
+      String webQuery = GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent);
+      String verifiedUrls = searchWebsiteLinks(webQuery);
+      String snippet = searchWebSnippet(webQuery);
+      mediaContextNote = "\nVERIFIED WEBSITE LINKS FOUND FOR \"" + webQuery + "\":\n" + verifiedUrls
+        + (snippet.isEmpty() ? "" : "\nCONTEXT SNIPPET: " + snippet)
+        + "\nShare ONLY real verified website URL(s) cleanly with a brief human-like line. Never invent fake domains.";
     } else if ("search".equals(smartIntent)) {
       useGoogleSearch = true;
       String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent));
@@ -431,22 +765,26 @@ public final class AutoReplyBrain {
     String lengthRule;
     if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
       lengthRule = "STRICT LENGTH: Keep your reply to 1 short friendly line + the verified YouTube URL.";
-    } else if ("funny".equals(smartIntent)) {
-      lengthRule = "STRICT LENGTH: Reply with a crisp, punchy, lighthearted joke or funny comeback in 1-2 short lines. NEVER insult anyone.";
+    } else if ("website".equals(smartIntent)) {
+      lengthRule = "STRICT LENGTH: Keep your reply crisp (1 short line) + the verified website URL(s).";
+    } else if ("funny".equals(smartIntent) || "playful".equals(senderTone)) {
+      lengthRule = "STRICT LENGTH: Reply with a crisp, punchy joke, witty comeback, or fun humor in 1-2 short lines.";
+    } else if ("rude".equals(senderTone)) {
+      lengthRule = "STRICT LENGTH: Deliver 1 sharp, confident, witty, respectful-yet-firm line (max ~18 words).";
     } else if ("search".equals(smartIntent)) {
       lengthRule = "STRICT LENGTH: Answer clearly in 1-2 short factual sentences. If the exact fact isn't available, state honestly that you couldn't verify it.";
     } else if (incomingWords <= 3) {
-      lengthRule = "STRICT LENGTH: Incoming message has only " + incomingWords + " word(s). Reply in 1 very short natural line of 1 to 6 words MAX. Do NOT write multiple sentences or ask extra filler questions.";
+      lengthRule = "STRICT LENGTH: Incoming message has only " + incomingWords + " word(s). Reply in 1 very short natural human-like line of 1 to 7 words MAX (understand abbreviations like hru/kkrh/kmn/ok/hmm effortlessly). Do NOT write paragraphs.";
     } else if (incomingWords <= 10) {
-      lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct sentence (max ~14 words).";
+      lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct, expressive sentence (max ~15 words).";
     } else {
-      lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short sentences answering only what is relevant.";
+      lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short human-like sentences answering only what is relevant.";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
     synchronized (state) {
       if (!state.recentReplies.isEmpty()) {
-        recentAvoid.append("\nDO NOT REPEAT these recent phrases/questions you already sent: ");
+        recentAvoid.append("\nDO NOT REPEAT or paraphrase these recent replies you already sent: ");
         for (int i = 0; i < state.recentReplies.size(); i++) {
           if (i > 0) recentAvoid.append(" | ");
           recentAvoid.append('"').append(state.recentReplies.get(i)).append('"');
@@ -454,30 +792,31 @@ public final class AutoReplyBrain {
       }
     }
 
+    String contactMemoryBlock;
+    synchronized (history) {
+      contactMemoryBlock = buildIsolatedContactMemoryBlock(prefs, contactKey, sender, history);
+    }
+
     String systemInstruction = "You are DARK MASK AI replying naturally on WhatsApp."
       + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
       + "\n" + strictTurnLanguageRule
+      + "\n" + toneDirective
       + "\n" + lengthRule
+      + contactMemoryBlock
       + mediaContextNote
       + recentAvoid.toString()
       + "\nWHATSAPP SMART AUTO-REPLY RULES:"
-      + "\n- Read the sender's mood & intent (serious help vs playful joke vs media/info request vs casual ping) and reply naturally to THAT exact message."
-      + "\n- Funny Mode: Add gentle wit or clean jokes when appropriate, NEVER insult, demean, or offend anyone."
+      + "\n- Talk like a smart, emotionally aware, witty human friend—understand Hindi, Hinglish, English, Bengali/Banglish texting slang, shorthand (kkrh, hru, wbu, kmn, vlo, yr, ngl, tbh, tysm), spelling mistakes, typos, and short replies effortlessly."
+      + "\n- Adapt to this sender's behavior: be warm and respectful to polite senders; firm, witty, and composed (never abusive) with rude senders; fun and humorous with playful senders."
+      + "\n- Remember this specific contact's name, past chat context, and preferences strictly in isolation—NEVER mix or leak info from other contacts."
       + "\n- NEVER invent excuses like 'thoda busy tha', and NEVER repeat filler like 'Batao kya chal raha hai?' or 'Sob thikthak?'."
-      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created you or who is your owner, answer: \"I was created by SK Sefa Official, and my owner is SK Sefa Official.\""
+      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created, developed, made, or owns you, answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
       + "\n- Output ONLY the final reply text: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
       + "\n- Do not invent meetings, promises, payments, fake links, or facts you do not know.";
 
-    String senderKey = sender.toLowerCase(Locale.ROOT).trim();
-    List<JSONObject> history = SENDER_CONTEXT.get(senderKey);
-    if (history == null) {
-      history = new ArrayList<>();
-      SENDER_CONTEXT.put(senderKey, history);
-    }
-
     JSONArray contents = new JSONArray();
     synchronized (history) {
-      for (int i = Math.max(0, history.size() - 6); i < history.size(); i++) {
+      for (int i = Math.max(0, history.size() - 8); i < history.size(); i++) {
         contents.put(history.get(i));
       }
     }
@@ -486,7 +825,7 @@ public final class AutoReplyBrain {
       .put("role", "user")
       .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
 
-    int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent))
+    int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
       ? 360
       : (incomingWords <= 3 ? 256 : 320);
 
@@ -500,8 +839,9 @@ public final class AutoReplyBrain {
     synchronized (history) {
       history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
       history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-      while (history.size() > 8) history.remove(0);
+      while (history.size() > 10) history.remove(0);
     }
+    saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
     markReplySent(state, reply);
     return reply;
   }

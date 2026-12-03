@@ -103,6 +103,7 @@ interface MobileSettingsPanelProps {
   permissionStatus: PermissionStatus | null;
   onConfigureAutoReply: (patch: AutoReplyPatch) => void;
   onClearAutoReplyLog: () => void;
+  onClearContactMemory?: () => void;
   onMinimizeToBackground: () => void;
   onHideInterface: () => void;
   onRefreshBackgroundStatus: () => void;
@@ -346,6 +347,7 @@ export function MobileSettingsPanel({
   permissionStatus,
   onConfigureAutoReply,
   onClearAutoReplyLog,
+  onClearContactMemory,
   onMinimizeToBackground,
   onHideInterface,
   onRefreshBackgroundStatus,
@@ -1623,6 +1625,36 @@ export function MobileSettingsPanel({
                       </div>
                     )}
                   </div>
+
+                  <ToggleRow
+                    label="Per-contact AI memory"
+                    description="Remembers each contact's name, preferences, and past chat context separately."
+                    checked={autoReplyState.smartMemoryEnabled !== false}
+                    onChange={(smartMemoryEnabled) => onConfigureAutoReply({ smartMemoryEnabled })}
+                  />
+
+                  <ToggleRow
+                    label="Behavior & humor adaptation"
+                    description="Understands Hindi, Hinglish, and English slang or typos; replies warmly to polite senders, stays firm and witty with rude ones, and shares YouTube or web links when asked."
+                    checked={autoReplyState.adaptiveToneEnabled !== false}
+                    onChange={(adaptiveToneEnabled) => onConfigureAutoReply({ adaptiveToneEnabled })}
+                  />
+
+                  <Row
+                    label={`Saved contact profiles (${autoReplyState.memoryContactsCount ?? 0})`}
+                    description="Stored locally per contact; clears remembered names and per-chat preferences."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearContactMemory?.();
+                        setActionHint('Cleared saved WhatsApp contact memory.');
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                    >
+                      Clear Memory
+                    </button>
+                  </Row>
 
                   <div className="px-3.5 py-3 sm:px-4 space-y-2">
                     <div className="flex items-center justify-between">

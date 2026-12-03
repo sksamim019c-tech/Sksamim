@@ -83,7 +83,7 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   assert.equal(isWritingRequest('ekta WhatsApp reply likhe dao boss ke'), true);
   assert.equal(isWritingRequest('kemon acho'), false);
   assert.match(MYRAA_PERSONALITY, /Main DARK MASK AI hoon\. Aapki personal AI assistant\./);
-  assert.match(MYRAA_PERSONALITY, /I was created by SK Sefa Official, and my owner is SK Sefa Official\./);
+  assert.match(MYRAA_PERSONALITY, /My creator and developer is SK Sefa Official\./);
 });
 
 test('detects smart intents (video, song, funny, search, translate) and language override requests',()=>{
@@ -382,7 +382,7 @@ test('unifies natural Gemini TTS voice, accelerates Live VAD/audioStreamEnd, and
   const fs = await import('node:fs/promises');
   assert.equal(
     CREATOR_OWNER_RESPONSE,
-    'I was created by SK Sefa Official, and my owner is SK Sefa Official.',
+    'My creator and developer is SK Sefa Official.',
   );
 
   for (const query of [
@@ -421,10 +421,29 @@ test('unifies natural Gemini TTS voice, accelerates Live VAD/audioStreamEnd, and
   assert.match(liveTransportTs, /audioStreamEnd:\s*true/);
   assert.match(geminiJava, /synthesizeSpeech\(/);
   assert.match(geminiJava, /isCreatorOrOwnerQuery\(/);
-  assert.match(geminiJava, /I was created by SK Sefa Official, and my owner is SK Sefa Official\./);
+  assert.match(geminiJava, /My creator and developer is SK Sefa Official\./);
   assert.match(mainJava, /playGeminiPcmAudio\(/);
+  assert.match(mainJava, /readKeySafely\(/);
+  assert.match(mainJava, /clearWhatsAppContactMemory\(/);
   assert.match(mainJava, /isCreatorOrOwnerQuery\(/);
   assert.match(brainJava, /isCreatorOrOwnerQuery\(/);
+  assert.match(brainJava, /KEY_SMART_MEMORY_ENABLED/);
+  assert.match(brainJava, /KEY_ADAPTIVE_TONE_ENABLED/);
+  assert.match(brainJava, /detectSenderTone\(/);
+  assert.match(brainJava, /searchWebsiteLinks\(/);
+  assert.match(brainJava, /clearAllContactMemory\(/);
+
+  const mobileTypesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
+  assert.match(mobileTypesTs, /clearWhatsAppContactMemory\?\(\):\s*void/);
+  assert.match(mobileAppTsx, /smartMemoryEnabled/);
+  assert.match(settingsTsx, /Per-contact AI memory/);
+  assert.match(settingsTsx, /Behavior & humor adaptation/);
+
+  for (const content of [MYRAA_PERSONALITY, serverTs, geminiJava, mainJava, brainJava]) {
+    assert.doesNotMatch(content, /Harish/i);
+  }
 });
 
 

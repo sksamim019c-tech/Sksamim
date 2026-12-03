@@ -45,7 +45,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
   public static volatile boolean listenerConnected;
 
-  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+  private final ExecutorService executor = Executors.newFixedThreadPool(3);
 
   public static boolean isNotificationAccessEnabled(Context context) {
     if (context == null) return false;

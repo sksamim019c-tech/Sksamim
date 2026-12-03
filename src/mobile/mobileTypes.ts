@@ -37,6 +37,9 @@ export interface WhatsAppAutoReplyState {
   keyConfigured?: boolean;
   batteryOptimizationIgnored: boolean;
   foregroundServiceRunning?: boolean;
+  smartMemoryEnabled?: boolean;
+  adaptiveToneEnabled?: boolean;
+  memoryContactsCount?: number;
   logs: WhatsAppAutoReplyLogItem[];
 }
 
@@ -106,6 +109,8 @@ export interface AutoReplyPatch {
   pauseMinutes?: number;
   ruleMode?: 'all' | 'only_selected' | 'except_selected';
   selectedConversations?: string[];
+  smartMemoryEnabled?: boolean;
+  adaptiveToneEnabled?: boolean;
 }
 
 export interface NativeState {
@@ -176,6 +181,7 @@ export interface MobileBridge {
   configureWhatsAppAutoReply?(json: string): void;
   getWhatsAppAutoReplyState?(): string;
   clearWhatsAppAutoReplyLog?(): void;
+  clearWhatsAppContactMemory?(): void;
   openNotificationAccessSettings?(): void;
   openAccessibilitySettings?(): void;
   openBatteryOptimizationSettings?(): void;
