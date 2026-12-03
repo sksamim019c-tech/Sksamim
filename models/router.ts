@@ -257,26 +257,43 @@ export class ModelRouter {
   }
 
   async *stream(task: ModelTask, request: GenerateRequest, options: RouteRequirements & { signal?: AbortSignal; timeoutMs?: number } = {}): AsyncIterable<StreamChunk & { modelId: string }> {
-    const [model] = this.candidates(task, { ...options, vision: request.messages.some((m) => m.parts.some((p) => p.type === "image")) });
-    const adapter = this.registry.adapterFor(model);
-    if (!adapter?.stream) {
-      const response = await this.generate(task, request, options);
-      yield { textDelta: response.text, done: true, usage: response.usage, modelId: response.modelId };
-      return;
-    }
-    const release = await this.limiter.acquire(model.id, options.signal);
-    try {
-      for await (const chunk of adapter.stream(model, request, { signal: options.signal, timeoutMs: options.timeoutMs ?? 60_000 })) {
-        yield { ...chunk, modelId: model.id };
+    const candidates = this.candidates(task, { ...options, vision: request.messages.some((m) => m.parts.some((p) => p.type === "image")) }).slice(0, 3);
+    let lastError: ModelError | null = null;
+    for (const [index, model] of candidates.entries()) {
+      const adapter = this.registry.adapterFor(model);
+      if (!adapter) continue;
+      if (!adapter.stream) {
+        const response = await this.generate(task, request, { ...options, modelId: model.id });
+        yield { textDelta: response.text, done: true, usage: response.usage, modelId: response.modelId };
+        return;
       }
-      this.network.markSuccess();
-    } catch (error) {
-      const modelError = error instanceof ModelError ? error : new ModelError("SERVER", String(error));
-      this.usage.recordFailure(model.id, request.purpose, modelError.code, modelError.message);
-      throw modelError;
-    } finally {
-      release();
+      const release = await this.limiter.acquire(model.id, options.signal, 2_500);
+      let emitted = false;
+      try {
+        const isLast = index === candidates.length - 1;
+        const timeoutMs = isLast ? options.timeoutMs ?? 45_000 : Math.min(options.timeoutMs ?? 45_000, 18_000);
+        for await (const chunk of adapter.stream(model, request, { signal: options.signal, timeoutMs })) {
+          if (chunk.textDelta) emitted = true;
+          yield { ...chunk, modelId: model.id };
+        }
+        this.markHealthy(model.id);
+        this.network.markSuccess();
+        return;
+      } catch (error) {
+        const modelError = error instanceof ModelError ? error : new ModelError("SERVER", String(error));
+        lastError = modelError;
+        this.usage.recordFailure(model.id, request.purpose, modelError.code, modelError.message);
+        this.markFailure(model.id, modelError);
+        if (modelError.code === "NETWORK") await this.network.markNetworkFailure();
+        if (emitted || modelError.code === "CANCELLED" || !modelError.fallbackEligible || index + 1 >= candidates.length) {
+          throw modelError;
+        }
+        log.warn(`stream fallback from ${model.id} (${modelError.code}) to next candidate`);
+      } finally {
+        release();
+      }
     }
+    throw lastError || new ModelError("UNAVAILABLE", "No model could stream the request.");
   }
 
   async embed(texts: string[], signal?: AbortSignal): Promise<number[][]> {

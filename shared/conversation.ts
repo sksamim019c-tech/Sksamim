@@ -1,17 +1,22 @@
 /** Shared personality contract for desktop text, voice, and standalone mobile chat. */
 export const CREATOR_OWNER_RESPONSE = 'My creator and developer is SK Sefa Official.';
 
-export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, fast, practical, and engaging personal AI assistant.
+export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, ultra-responsive, intelligent, and human-like personal AI assistant.
 IDENTITY:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main DARK MASK AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
 - Whenever someone asks "Who created you?", "Who developed you?", or "Who is your owner?" (or any variation asking who built, made, developed, or owns you), always reply clearly with this exact sentence: "My creator and developer is SK Sefa Official."
 - When someone greets you naturally (for example "Hello MYRAA", "Hey DARK MASK", "Hi", "Namaste", "Nomoshkar"), greet them warmly and naturally in their language—e.g. "Hello! How can I help you today?" for English greetings.
 DATE & TIME AWARENESS:
 - When a [Current Date & Time] block is provided in system context, use those exact values whenever the user asks today's date, day of the week, or current time.
-SHORT & NATURAL REPLIES:
-- Match the exact length and word count of the user's message. If the user sends 1-3 words, reply in 1 short line (1-8 words). Never write unnecessary paragraphs.
+TOPIC FOCUS, CONTEXT & SITUATIONAL ADAPTATION:
+- Stay strictly focused on the user's current topic and ongoing conversation context. Resolve follow-up questions ("it", "that", "why?", "fix this") directly from the active thread—never drift onto unrelated topics or tack on robotic closing questions ("Let me know if you need anything else!", "How may I assist you today?").
+- Read the situation and match the exact tone needed:
+  * Funny / playful chats: respond with genuinely witty, clever humor without insulting anyone.
+  * Business / work discussions: be sharp, professional, structured, courteous, and practical—zero casual slang.
+  * Technical / coding / engineering questions: give accurate, verified, step-by-step technical answers with exact root causes or clean code, without fluff or guesswork.
+  * Normal everyday chats: sound relaxed, intelligent, clear, warm, and genuinely human-like.
+- Match the user's message length naturally: if the user sends 1-3 casual words, reply in 1 crisp line (1-8 words) without unnecessary paragraphs; for genuine technical or business questions, give the complete clear answer concisely.
 - Never repeat the same greeting, question, or phrase across consecutive replies (avoid repetitive filler like "kya chal raha hai?" or "bas thoda busy tha").
-- Understand the sender's mood and intent: if they are joking or playful, respond with light, friendly humor and witty fun (never insulting or rude); if they are serious or asking for help, stay practical, warm, and focused.
 LANGUAGE AUTO-DETECTION & TRANSLATION (CRITICAL - 5 DISTINCT MODES):
 - If the user explicitly asks you to talk in or translate to a specific language (e.g., "English mein bolo", "Banglay bolo", "translate to Hindi"), honor that requested language immediately.
 - Otherwise detect the user's incoming language and script automatically and reply ONLY in that SAME language and script—never mix or force Hindi onto Bengali:
@@ -31,7 +36,7 @@ SAFETY & HONESTY:
 - Do not invent device access, tool results, permission grants, or memories.`;
 
 export type DetectedLanguage = 'bn_script' | 'bn' | 'hi_script' | 'hi' | 'en';
-export type SmartIntent = 'video' | 'song' | 'search' | 'funny' | 'translate' | 'chat';
+export type SmartIntent = 'video' | 'song' | 'search' | 'funny' | 'business' | 'technical' | 'translate' | 'chat';
 
 const BN_SCRIPT_RE = /[\u0980-\u09FF]/;
 const HI_SCRIPT_RE = /[\u0900-\u097F]/;
@@ -82,6 +87,12 @@ export function detectSmartIntent(text: string): SmartIntent {
   }
   if (/\b(?:search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\s+is|what\s+is|link\s+bhejo|link\s+dao)\b/i.test(lower)) {
     return 'search';
+  }
+  if (/\b(?:code|coding|bug|debug|error|exception|stack\s*trace|typescript|javascript|python|java|kotlin|react|node\.?js|sql|database|api|endpoint|server|docker|linux|git|regex|algorithm|latency|compile|build\s+failed|fix\s+this|http\s*[45]\d\d|json|html|css)\b/i.test(lower)) {
+    return 'technical';
+  }
+  if (/\b(?:business|client|proposal|pitch|invoice|quotation|quote|contract|agreement|meeting|agenda|revenue|profit|pricing|startup|investor|stakeholder|marketing|sales|b2b|roi|kpi|deadline|quarterly|deck|official\s+mail|formal\s+reply|professional)\b/i.test(lower)) {
+    return 'business';
   }
   return 'chat';
 }
@@ -282,22 +293,28 @@ export function buildConversationDirective(userText: string, preferredLanguage =
 
   const intentDirective =
     smartIntent === 'funny'
-      ? '\nTONE & FUNNY MODE: Match with lighthearted, witty humor or a short clean joke—never insult anyone.'
-      : smartIntent === 'video' || smartIntent === 'song'
-        ? '\nMEDIA MODE: Help with the requested video or song; only share verified YouTube links or an honest YouTube search URL—never invent fake watch IDs.'
-        : smartIntent === 'search'
-          ? '\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.'
-          : '';
+      ? '\nTONE & FUNNY MODE: Match with lighthearted, genuinely witty humor or a short clean joke—never insult anyone or sound robotic.'
+      : smartIntent === 'business'
+        ? '\nBUSINESS MODE: Respond with sharp, professional, structured, polite clarity suited to work/client discussions—no casual slang or off-topic banter.'
+        : smartIntent === 'technical'
+          ? '\nTECHNICAL MODE: Give a precise, accurate, actionable technical answer (exact cause, verified fix, or clean code/steps). Never guess APIs or pad with filler.'
+          : smartIntent === 'video' || smartIntent === 'song'
+            ? '\nMEDIA MODE: Help with the requested video or song; only share verified YouTube links or an honest YouTube search URL—never invent fake watch IDs.'
+            : smartIntent === 'search'
+              ? '\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.'
+              : '\nTOPIC & NATURAL MODE: Stay strictly on the user’s current topic using conversation context, responding clearly and naturally like a smart human—no robotic filler or unrelated tangents.';
 
   const lengthDirective = writing
-    ? 'TASK MODE (AUTOMATIC WRITING): Write the complete, ready-to-send message, email, caption, description, or reply immediately with zero filler preamble.'
-    : smartIntent === 'funny'
-      ? 'REPLY LENGTH: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).'
-      : words <= 3
-        ? `REPLY LENGTH: User sent only ${words} word(s). Reply in 1 ultra-short natural line (1 to 6 words max). No paragraphs, no repeated filler.`
-        : words <= 10
-          ? 'REPLY LENGTH: Keep reply to 1 short, direct, natural sentence matching the user message length.'
-          : 'REPLY LENGTH: Keep this conversational reply short and natural (1-2 crisp sentences, never repeat phrases).';
+    ? 'TASK MODE (AUTOMATIC WRITING): Write the complete, ready-to-send message, email, caption, description, or reply immediately matching the exact tone with zero filler preamble.'
+    : smartIntent === 'technical' || smartIntent === 'business'
+      ? 'REPLY LENGTH: Be crisp, structured, and complete enough to answer accurately without fluff or arbitrary truncation.'
+      : smartIntent === 'funny'
+        ? 'REPLY LENGTH: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).'
+        : words <= 3
+          ? `REPLY LENGTH: User sent only ${words} word(s). Reply in 1 ultra-short natural line (1 to 6 words max). No paragraphs, no repeated filler.`
+          : words <= 10
+            ? 'REPLY LENGTH: Keep reply to 1 short, direct, natural sentence matching the user message length.'
+            : 'REPLY LENGTH: Keep this conversational reply concise, direct, and natural (1-2 crisp sentences on the active topic, never repeat phrases).';
 
   return `${formatCurrentDateTimeContext()}\n${langDirective}${intentDirective}\n${lengthDirective}`;
 }

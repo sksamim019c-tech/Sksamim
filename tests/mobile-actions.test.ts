@@ -446,4 +446,41 @@ test('unifies natural Gemini TTS voice, accelerates Live VAD/audioStreamEnd, and
   }
 });
 
+test('adapts tone situationally (business, technical, funny, normal), enforces topic lock, and configures low-latency model routing', async () => {
+  const fs = await import('node:fs/promises');
+
+  assert.equal(detectSmartIntent('Fix this TypeScript API bug in my React component'), 'technical');
+  assert.equal(detectSmartIntent('Prepare a client pricing proposal and Q3 ROI strategy'), 'business');
+  assert.equal(detectSmartIntent('ekta funny joke bolo bhai'), 'funny');
+
+  const businessDir = buildConversationDirective('Prepare a client pricing proposal for tomorrow meeting', 'en-US');
+  assert.match(businessDir, /BUSINESS MODE/i);
+  assert.match(businessDir, /professional|executive/i);
+
+  const techDir = buildConversationDirective('How do I fix a CORS error in Express server?', 'en-US');
+  assert.match(techDir, /TECHNICAL MODE/i);
+  assert.match(techDir, /accurate/i);
+
+  const normalDir = buildConversationDirective('bhai kya haal hai', 'hi-IN');
+  assert.match(normalDir, /TOPIC & NATURAL MODE/i);
+
+  const geminiClientTs = await fs.readFile('models/providers/gemini/client.ts', 'utf8');
+  const routerTs = await fs.readFile('models/router.ts', 'utf8');
+  const textConvTs = await fs.readFile('memory/textConversation.ts', 'utf8');
+  const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+
+  assert.match(geminiClientTs, /gemini-4/);
+  assert.match(geminiClientTs, /ThinkingLevel\.LOW/);
+  assert.match(geminiClientTs, /User-Agent/);
+  assert.match(routerTs, /stream fallback from/);
+  assert.match(textConvTs, /recallFast/);
+  assert.match(geminiJava, /"technical"/);
+  assert.match(geminiJava, /"business"/);
+  assert.match(geminiJava, /"LOW"/);
+  assert.match(mainJava, /structuredTask/);
+  assert.match(brainJava, /"technical"\.equals\(smartIntent\)/);
+  assert.match(brainJava, /"business"\.equals\(smartIntent\)/);
+});
 

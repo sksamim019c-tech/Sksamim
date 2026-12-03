@@ -214,7 +214,7 @@ export class MyraaAudioSession {
   private micProcessorNode: ScriptProcessorNode | null = null;
   private ambientNoiseFloor = 0.003;
   private preRollChunks: string[] = [];
-  private readonly maxPreRollChunks = 8;
+  private readonly maxPreRollChunks = 5;
   
   // Visualisers
   public inputAnalyser: AnalyserNode | null = null;
@@ -232,7 +232,7 @@ export class MyraaAudioSession {
   private interruptedIgnoreUntil = 0;
   private readonly voiceThreshold = 0.0085;
   private readonly voiceStartFrames = 1;
-  private readonly voiceStopDelayMs = 320;
+  private readonly voiceStopDelayMs = 220;
   private readonly bargeInGuardMs = 240;
   private readonly bargeInStartFrames = 2;
   private readonly bargeInVoiceThreshold = 0.034;

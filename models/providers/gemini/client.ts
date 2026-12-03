@@ -46,7 +46,14 @@ export class GeminiProvider implements ModelProvider {
     if (!this.client || this.clientKey !== key) {
       // The key is always passed explicitly so a stray GOOGLE_API_KEY in the
       // environment can never silently take precedence.
-      this.client = new GoogleGenAI({ apiKey: key });
+      this.client = new GoogleGenAI({
+        apiKey: key,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
       this.clientKey = key;
     }
     return this.client;
@@ -86,11 +93,28 @@ export class GeminiProvider implements ModelProvider {
     const { signal, timedOut, cleanup, cancelledByCaller } = composeSignal(context);
     try {
       const config = this.buildConfig(model, request, signal);
-      const stream = await this.ai().models.generateContentStream({
-        model: model.modelName,
-        contents: toContents(request.messages),
-        config,
-      });
+      let stream: AsyncIterable<GenerateContentResponse>;
+      try {
+        stream = await this.ai().models.generateContentStream({
+          model: model.modelName,
+          contents: toContents(request.messages),
+          config,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (config.thinkingConfig && /thinking/i.test(message) && Number((error as { status?: number }).status) === 400) {
+          this.noThinking.add(model.id);
+          const retryConfig = { ...config };
+          delete retryConfig.thinkingConfig;
+          stream = await this.ai().models.generateContentStream({
+            model: model.modelName,
+            contents: toContents(request.messages),
+            config: retryConfig,
+          });
+        } else {
+          throw error;
+        }
+      }
       let usage: GenerateResponse["usage"] | undefined;
       for await (const chunk of stream) {
         if (signal.aborted) throw new ModelError("CANCELLED", "Cancelled.", { retryable: false });
@@ -140,9 +164,14 @@ export class GeminiProvider implements ModelProvider {
   }
 
   private buildConfig(model: ModelDefinition, request: GenerateRequest, signal: AbortSignal): GenerateContentConfig {
+    const lowerName = model.modelName.toLowerCase();
+    const isGemini4 = lowerName.startsWith("gemini-4");
+    const isGemini25 = lowerName.startsWith("gemini-2.5");
+    const isLite = lowerName.includes("lite");
+    const isPro = lowerName.includes("pro");
     const config: GenerateContentConfig = { abortSignal: signal };
     if (request.system) config.systemInstruction = request.system;
-    if (request.temperature !== undefined) config.temperature = request.temperature;
+    if (request.temperature !== undefined && !isGemini4) config.temperature = request.temperature;
     const maxOutput = request.maxOutputTokens ?? model.maxOutputTokens;
     if (maxOutput) config.maxOutputTokens = maxOutput;
     if (request.responseSchema) {
@@ -168,8 +197,18 @@ export class GeminiProvider implements ModelProvider {
     const level = request.reasoning && request.reasoning !== "off"
       ? request.reasoning
       : request.reasoning === "off" ? "minimal" : String(model.options?.thinkingLevel || "");
-    if (model.capabilities.reasoning && level && THINKING[level] && !this.noThinking.has(model.id)) {
-      config.thinkingConfig = { thinkingLevel: THINKING[level] };
+    if (model.capabilities.reasoning && level && !this.noThinking.has(model.id)) {
+      if (isGemini25 && !isPro && (level === "minimal" || level === "off")) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      } else if (isGemini4) {
+        const safeLevel = level === "minimal" ? "low" : level;
+        if (THINKING[safeLevel]) config.thinkingConfig = { thinkingLevel: THINKING[safeLevel] };
+      } else {
+        const safeLevel = isPro && level === "minimal" ? "low" : level;
+        if (!isLite && THINKING[safeLevel]) {
+          config.thinkingConfig = { thinkingLevel: THINKING[safeLevel] };
+        }
+      }
     }
     return config;
   }

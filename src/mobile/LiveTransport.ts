@@ -46,8 +46,8 @@ export class MobileLiveTransport implements AudioSocket {
           automaticActivityDetection: {
             startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
             endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-            prefixPaddingMs: 120,
-            silenceDurationMs: 360,
+            prefixPaddingMs: 100,
+            silenceDurationMs: 260,
           },
         },
         systemInstruction: { parts: [{ text: `${formatCurrentDateTimeContext()}\n${baseInstruction}` }] },

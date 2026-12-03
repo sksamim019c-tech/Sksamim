@@ -347,8 +347,8 @@ public final class AutoReplyBrain {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(3000);
-      conn.setReadTimeout(4000);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2400);
       conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
       conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
       int status = conn.getResponseCode();
@@ -390,8 +390,8 @@ public final class AutoReplyBrain {
       apiConn = (HttpsURLConnection) url.openConnection();
       apiConn.setInstanceFollowRedirects(true);
       apiConn.setRequestMethod("GET");
-      apiConn.setConnectTimeout(2200);
-      apiConn.setReadTimeout(2800);
+      apiConn.setConnectTimeout(1600);
+      apiConn.setReadTimeout(2000);
       apiConn.setRequestProperty("Accept", "application/json");
       if (apiConn.getResponseCode() >= 200 && apiConn.getResponseCode() < 300) {
         JSONObject obj = new JSONObject(readUpTo(apiConn.getInputStream(), 65536));
@@ -424,8 +424,8 @@ public final class AutoReplyBrain {
         htmlConn = (HttpsURLConnection) htmlUrl.openConnection();
         htmlConn.setInstanceFollowRedirects(true);
         htmlConn.setRequestMethod("GET");
-        htmlConn.setConnectTimeout(2500);
-        htmlConn.setReadTimeout(3500);
+        htmlConn.setConnectTimeout(1800);
+        htmlConn.setReadTimeout(2400);
         htmlConn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
         if (htmlConn.getResponseCode() >= 200 && htmlConn.getResponseCode() < 300) {
           String html = readUpTo(htmlConn.getInputStream(), 163840);
@@ -477,8 +477,8 @@ public final class AutoReplyBrain {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(2200);
-      conn.setReadTimeout(2800);
+      conn.setConnectTimeout(1600);
+      conn.setReadTimeout(2000);
       conn.setRequestProperty("Accept", "application/json");
       if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
         JSONObject obj = new JSONObject(readUpTo(conn.getInputStream(), 65536));
@@ -731,10 +731,14 @@ public final class AutoReplyBrain {
       toneDirective = "TONE ADAPTATION (RUDE SENDER): The sender is being rude, harsh, or insulting. Reply FIRMLY, CONFIDENTLY, and WITTILY with sharp poise—put disrespect in its place calmly without ever using profanity, slurs, or threats.";
     } else if ("respectful".equals(senderTone)) {
       toneDirective = "TONE ADAPTATION (RESPECTFUL SENDER): The sender is respectful and polite. Reply with extra courtesy, warmth, kindness, and genuine helpfulness.";
-    } else if ("playful".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (PLAYFUL SENDER): Match their fun mood with smart humor, light sarcasm/jokes, warm emotion, and witty banter—never mean or offensive.";
+    } else if ("business".equals(smartIntent)) {
+      toneDirective = "TONE ADAPTATION (BUSINESS): Reply with sharp, professional, courteous, well-structured clarity suited to client/work chat—no casual slang or playful teasing.";
+    } else if ("technical".equals(smartIntent)) {
+      toneDirective = "TONE ADAPTATION (TECHNICAL): Reply with precise, accurate, verified technical clarity and direct next steps—no fluff or guessing.";
+    } else if ("playful".equals(senderTone) || "funny".equals(smartIntent)) {
+      toneDirective = "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood with smart humor, light sarcasm/jokes, warm emotion, and witty banter—never mean or offensive.";
     } else {
-      toneDirective = "TONE ADAPTATION (HUMAN-LIKE): Sound completely natural, emotionally expressive, warm, and smart—use subtle humor or friendly attitude when fitting, never robotic.";
+      toneDirective = "TONE ADAPTATION (HUMAN-LIKE): Stay focused on the exact current topic, sounding natural, emotionally expressive, clear, and smart—never robotic or off-topic.";
     }
 
     String mediaContextNote = "";
@@ -748,7 +752,7 @@ public final class AutoReplyBrain {
       useGoogleSearch = true;
       String webQuery = GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent);
       String verifiedUrls = searchWebsiteLinks(webQuery);
-      String snippet = searchWebSnippet(webQuery);
+      String snippet = verifiedUrls.contains("duckduckgo.com/?q=") ? searchWebSnippet(webQuery) : "";
       mediaContextNote = "\nVERIFIED WEBSITE LINKS FOUND FOR \"" + webQuery + "\":\n" + verifiedUrls
         + (snippet.isEmpty() ? "" : "\nCONTEXT SNIPPET: " + snippet)
         + "\nShare ONLY real verified website URL(s) cleanly with a brief human-like line. Never invent fake domains.";
@@ -767,6 +771,8 @@ public final class AutoReplyBrain {
       lengthRule = "STRICT LENGTH: Keep your reply to 1 short friendly line + the verified YouTube URL.";
     } else if ("website".equals(smartIntent)) {
       lengthRule = "STRICT LENGTH: Keep your reply crisp (1 short line) + the verified website URL(s).";
+    } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
+      lengthRule = "STRICT LENGTH: Be concise, structured, and accurate so the answer solves the point clearly in 1-3 crisp lines.";
     } else if ("funny".equals(smartIntent) || "playful".equals(senderTone)) {
       lengthRule = "STRICT LENGTH: Reply with a crisp, punchy joke, witty comeback, or fun humor in 1-2 short lines.";
     } else if ("rude".equals(senderTone)) {
@@ -776,9 +782,9 @@ public final class AutoReplyBrain {
     } else if (incomingWords <= 3) {
       lengthRule = "STRICT LENGTH: Incoming message has only " + incomingWords + " word(s). Reply in 1 very short natural human-like line of 1 to 7 words MAX (understand abbreviations like hru/kkrh/kmn/ok/hmm effortlessly). Do NOT write paragraphs.";
     } else if (incomingWords <= 10) {
-      lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct, expressive sentence (max ~15 words).";
+      lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct, expressive sentence (max ~15 words) staying strictly on topic.";
     } else {
-      lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short human-like sentences answering only what is relevant.";
+      lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short human-like sentences answering only what is relevant to the current topic.";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
@@ -827,7 +833,7 @@ public final class AutoReplyBrain {
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
       ? 360
-      : (incomingWords <= 3 ? 256 : 320);
+      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 440 : (incomingWords <= 3 ? 256 : 320));
 
     String reply = cleanOutgoingReply(
       GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, null)

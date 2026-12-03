@@ -1264,7 +1264,7 @@ public class MainActivity extends Activity {
         if (key.isEmpty()) throw new Exception("Add your Gemini API key in Settings.");
         JSONArray history = new JSONArray(prefs.getString("history", "[]"));
         JSONArray contents = new JSONArray();
-        for (int i = Math.max(0, history.length() - 20); i < history.length(); i++) {
+        for (int i = Math.max(0, history.length() - 16); i < history.length(); i++) {
           JSONObject turn = history.getJSONObject(i);
           contents.put(json("role", turn.getString("role"), "parts", new JSONArray().put(json("text", turn.getString("text")))));
         }
@@ -1284,12 +1284,18 @@ public class MainActivity extends Activity {
         } else if ("website".equals(smartIntent)) {
           String webQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
           String verifiedLinks = AutoReplyBrain.searchWebsiteLinks(webQuery);
-          String snippet = AutoReplyBrain.searchWebSnippet(webQuery);
-          if (!verifiedLinks.isEmpty()) {
+          if (!verifiedLinks.isEmpty() && !verifiedLinks.contains("duckduckgo.com/?q=")) {
             smartContextNote = "\nVERIFIED WEBSITE LINKS FOR \"" + webQuery + "\":\n" + verifiedLinks
               + "\nShare only real verified website URL(s) clearly and concisely.";
-          } else if (!snippet.isEmpty()) {
-            smartContextNote = "\nWEB SEARCH REFERENCE: " + snippet;
+          } else {
+            String snippet = AutoReplyBrain.searchWebSnippet(webQuery);
+            if (!verifiedLinks.isEmpty()) {
+              smartContextNote = "\nVERIFIED WEBSITE LINKS FOR \"" + webQuery + "\":\n" + verifiedLinks
+                + (snippet.isEmpty() ? "" : "\nWEB SEARCH REFERENCE: " + snippet)
+                + "\nShare only real verified website URL(s) clearly and concisely.";
+            } else if (!snippet.isEmpty()) {
+              smartContextNote = "\nWEB SEARCH REFERENCE: " + snippet;
+            }
           }
         } else if (useGoogleSearch) {
           String snippet = AutoReplyBrain.searchWebSnippet(GeminiAccess.extractMediaSearchQuery(text, smartIntent));
@@ -1313,8 +1319,9 @@ public class MainActivity extends Activity {
           throw new Exception("Invalid saved model identifier.");
         }
         final boolean writingTask = GeminiAccess.isWritingTask(text);
-        final int maxTokens = writingTask ? 2048 : (useGoogleSearch ? 768 : 640);
-        final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !writingTask && !useGoogleSearch);
+        final boolean structuredTask = writingTask || "technical".equals(smartIntent) || "business".equals(smartIntent);
+        final int maxTokens = writingTask ? 2048 : (structuredTask ? 1400 : (useGoogleSearch ? 768 : 512));
+        final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !structuredTask && !useGoogleSearch);
         final String reply = provider.streamReply(
           key,
           candidatesToTry,
@@ -1669,7 +1676,7 @@ public class MainActivity extends Activity {
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
               + buildMemoryContextSnippet()
               + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
-              + "\nYou are DARK MASK AI on Android. Listen carefully, respond naturally and warmly in the user's language (for example, 'Hello! How can I help you today?'), and match the user's length (short questions get crisp 1-2 sentence replies). Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
+              + "\nYou are DARK MASK AI on Android. Respond immediately and naturally without filler intros or robotic closings. Stay strictly locked onto the user's current topic and resolve follow-ups ('that', 'why', 'uska') from context without drifting. Adapt your tone to the situation: funny/playful -> genuinely witty, business -> sharp and professional, technical -> accurate and clear, normal chat -> warm, natural, human. Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly. Use the mobile_action tool for opening installed apps, checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",

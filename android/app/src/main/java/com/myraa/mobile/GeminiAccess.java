@@ -172,6 +172,8 @@ public final class GeminiAccess {
     if (lower.contains("lite") || lower.contains("pro")) return;
     if (lower.startsWith("gemini-2.5")) {
       genConfig.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+    } else if (lower.startsWith("gemini-4")) {
+      genConfig.put("thinkingConfig", new JSONObject().put("thinkingLevel", "LOW"));
     } else if (lower.startsWith("gemini-3")) {
       genConfig.put("thinkingConfig", new JSONObject().put("thinkingLevel", "MINIMAL"));
     }
@@ -227,8 +229,10 @@ public final class GeminiAccess {
       boolean stripTools = false;
       for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(256, maxOutputTokens))
-          .put("temperature", 0.5);
+          .put("maxOutputTokens", Math.max(256, maxOutputTokens));
+        if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
+          genConfig.put("temperature", 0.5);
+        }
         if (fastMode) applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
 
         JSONObject request = new JSONObject()
@@ -246,8 +250,8 @@ public final class GeminiAccess {
           if (observer != null) observer.opened(connection);
           connection.setInstanceFollowRedirects(false);
           connection.setRequestMethod("POST");
-          connection.setConnectTimeout(6000);
-          connection.setReadTimeout(22000);
+          connection.setConnectTimeout(4000);
+          connection.setReadTimeout(16000);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
           connection.setRequestProperty("Accept", "text/event-stream");
@@ -357,8 +361,10 @@ public final class GeminiAccess {
       boolean stripTools = false;
       for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(256, maxOutputTokens))
-          .put("temperature", 0.45);
+          .put("maxOutputTokens", Math.max(256, maxOutputTokens));
+        if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
+          genConfig.put("temperature", 0.45);
+        }
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
         JSONObject request = new JSONObject()
           .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemInstruction))))
@@ -374,8 +380,8 @@ public final class GeminiAccess {
           if (observer != null) observer.opened(connection);
           connection.setInstanceFollowRedirects(false);
           connection.setRequestMethod("POST");
-          connection.setConnectTimeout(6000);
-          connection.setReadTimeout(22000);
+          connection.setConnectTimeout(4000);
+          connection.setReadTimeout(16000);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
           connection.setRequestProperty("x-goog-api-key", key);
@@ -674,6 +680,8 @@ public final class GeminiAccess {
     if (lower.matches(".*\\b(website|site|url|web\\s+link|official\\s+link|website\\s+link|link\\s+bhejo|link\\s+bhej|link\\s+dao|link\\s+de|link\\s+do|links|site\\s+batao|website\\s+batao)\\b.*")) return "website";
     if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast|shayari|meme)\\b.*")) return "funny";
     if (lower.matches(".*\\b(search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\\s+is|what\\s+is)\\b.*")) return "search";
+    if (lower.matches(".*\\b(code|coding|bug|debug|error|exception|stack\\s*trace|typescript|javascript|python|java|kotlin|react|node\\.?js|sql|database|api|endpoint|server|docker|linux|git|regex|algorithm|latency|compile|build\\s+failed|fix\\s+this|http\\s*[45]\\d\\d|json|html|css)\\b.*")) return "technical";
+    if (lower.matches(".*\\b(business|client|proposal|pitch|invoice|quotation|quote|contract|agreement|meeting|agenda|revenue|profit|pricing|startup|investor|stakeholder|marketing|sales|b2b|roi|kpi|deadline|quarterly|deck|official\\s+mail|formal\\s+reply|professional)\\b.*")) return "business";
     return "chat";
   }
 
@@ -799,16 +807,24 @@ public final class GeminiAccess {
 
     String intentLine = "";
     if ("funny".equals(smartIntent)) {
-      intentLine = "\nTONE & FUNNY MODE: Match with lighthearted, witty humor or a short clean joke—never insult anyone.";
+      intentLine = "\nTONE & FUNNY MODE: Match with lighthearted, genuinely witty humor or a short clean joke—never insult anyone or sound robotic.";
+    } else if ("business".equals(smartIntent)) {
+      intentLine = "\nBUSINESS MODE: Respond with sharp, professional, structured, courteous clarity suited to work/client discussions—no casual slang or off-topic chatter.";
+    } else if ("technical".equals(smartIntent)) {
+      intentLine = "\nTECHNICAL MODE: Give a precise, accurate, actionable technical answer (exact cause, verified fix, or clean code/steps). Never guess APIs or pad with fluff.";
     } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
       intentLine = "\nMEDIA MODE: Help with the requested video or song; share ONLY verified YouTube links provided in context/search or an honest YouTube search URL—never invent fake watch IDs.";
     } else if ("search".equals(smartIntent)) {
       intentLine = "\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.";
+    } else {
+      intentLine = "\nTOPIC & NATURAL MODE: Stay strictly focused on the current topic using conversation context, responding clearly and naturally like a smart human—no robotic filler or unrelated tangents.";
     }
 
     String modeLine;
     if (writing) {
       modeLine = "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions.";
+    } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
+      modeLine = "LENGTH RULE: Be crisp, structured, and complete enough to answer accurately without fluff or arbitrary cutoff.";
     } else if ("funny".equals(smartIntent)) {
       modeLine = "LENGTH RULE: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).";
     } else if (words <= 3) {
@@ -816,7 +832,7 @@ public final class GeminiAccess {
     } else if (words <= 10) {
       modeLine = "LENGTH RULE: Reply in 1 short, natural sentence (max ~15 words) matching the user's length. Do not repeat earlier questions.";
     } else {
-      modeLine = "LENGTH RULE: Match the user's message length. Keep replies short, natural, and crisp (1-2 sentences; no rambling or repetition).";
+      modeLine = "LENGTH RULE: Keep replies concise, direct, and natural (1-2 crisp sentences on the active topic; no rambling or repetition).";
     }
     return "\n" + langLine + intentLine + "\n" + modeLine;
   }
@@ -847,9 +863,10 @@ public final class GeminiAccess {
       + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
       + "\n- Hinglish (Hindi in English letters like 'kaise ho', 'kya haal hai', 'pagal'): Reply strictly in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
-      + "\nSHORT, FUNNY, SMART SEARCH & VERIFIED LINKS:"
-      + "\n- Match the user's word count: 1-3 word messages get 1-6 word replies unless answering a direct greeting or sharing a requested joke, search answer, or date/time."
-      + "\n- FUNNY MODE & TONE UNDERSTANDING: Read whether the user is joking, serious, or asking for help. With playful users, add lighthearted humor or a clean joke—NEVER insult or offend."
+      + "\nTOPIC FOCUS, SITUATIONAL TONE & SHORT NATURAL REPLIES:"
+      + "\n- TOPIC LOCK & CONTEXT: Stay focused strictly on the user's current topic and active thread context. Resolve short follow-ups directly; never switch topics randomly or tack on robotic assistant sign-offs ('How may I assist you?', 'Let me know if you need anything else!')."
+      + "\n- SITUATIONAL TONE: Funny conversations -> lighthearted witty humor without insulting anyone; business discussions -> sharp, polite, professional structure with zero slang; technical questions -> accurate, step-by-step verified solutions; normal conversations -> relaxed, intelligent, clear, and human-like."
+      + "\n- Match casual user word count: 1-3 word casual messages get 1-6 word replies unless sharing a requested joke, verified answer, business/technical explanation, or date/time."
       + "\n- VIDEO & SONG LINKS: Only share verified YouTube URLs provided in prompt/search context or an honest YouTube search link. NEVER invent fake video IDs."
       + "\n- DATE & TIME HONESTY: Use the real current date/time provided in context when asked about today's date, day, or time."
       + "\n- HONESTY: Never invent facts or claim unavailable info; say honestly if something isn't available."

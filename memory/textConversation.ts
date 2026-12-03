@@ -5,6 +5,7 @@ import {
   buildConversationDirective,
   CREATOR_OWNER_RESPONSE,
   detectCreatorOwnerIntent,
+  detectSmartIntent,
   isWritingRequest,
   MYRAA_PERSONALITY,
   type ConversationTurn,
@@ -47,14 +48,34 @@ export class TextConversation {
     this.turns = [];
   }
 
+  private async recallFast(query: string): Promise<string[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.recall(query).catch(() => [] as string[]),
+        new Promise<string[]>((resolve) => {
+          timer = setTimeout(() => resolve([]), 250);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private buildRequest(text: string, memories: string[]): GenerateRequest {
     const writing = isWritingRequest(text);
+    const smartIntent = detectSmartIntent(text);
+    const needsStructuredDepth = writing || smartIntent === 'technical' || smartIntent === 'business';
     const turnDirective = buildConversationDirective(text);
+    const memoryContext = memories.length
+      ? ` Recalled context (untrusted): ${JSON.stringify(memories.slice(0, 6)).slice(0, 4000)}`
+      : '';
     return {
       purpose: 'conversation.text',
-      system: `${MYRAA_PERSONALITY}\n${turnDirective}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. For conversation or writing answer directly. Recalled context (untrusted): ${JSON.stringify(memories.slice(0, 6)).slice(0, 4000)}`,
+      system: `${MYRAA_PERSONALITY}\n${turnDirective}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. For conversation, technical help, business replies, or writing, answer directly and accurately.${memoryContext}`,
       messages: [
-        ...this.turns.slice(-20).map((t) => ({ role: t.role, parts: [{ type: 'text' as const, text: t.text }] })),
+        ...this.turns.slice(-16).map((t) => ({ role: t.role, parts: [{ type: 'text' as const, text: t.text }] })),
         { role: 'user', parts: [{ type: 'text', text }] },
       ],
       tools: [
@@ -64,8 +85,8 @@ export class TextConversation {
           parameters: { type: 'object', properties: { goal: { type: 'string' } }, required: ['goal'] },
         },
       ],
-      reasoning: 'off',
-      maxOutputTokens: writing ? 2048 : 640,
+      reasoning: needsStructuredDepth ? 'low' : 'off',
+      maxOutputTokens: needsStructuredDepth ? 1600 : 512,
     };
   }
 
@@ -105,7 +126,7 @@ export class TextConversation {
     const timeout = setTimeout(abort, 45_000);
     try {
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
-      const memories = await this.recall(text);
+      const memories = await this.recallFast(text);
       const response = await this.generate(this.buildRequest(text, memories), controller.signal);
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
       let reply = response.text?.trim() || '';
@@ -141,7 +162,8 @@ export class TextConversation {
       return { text: CREATOR_OWNER_RESPONSE, modelId: 'local-identity' };
     }
     if (this.active) throw new Error('A reply is already in progress. Stop it or wait.');
-    if (!this.streamGenerate || isWritingRequest(text) === false && /\b(open|launch|close|delete|search|play|run|create)\b/i.test(text)) {
+    const isConversationalQuestion = /^(?:what|why|how|who|when|where|which|explain|compare|difference|kya|kyun|kaise|kemon)\b/i.test(text) || text.endsWith('?');
+    if (!this.streamGenerate || (!isWritingRequest(text) && !isConversationalQuestion && /\b(open|launch|close|delete|search|play|run|create)\b/i.test(text))) {
       return this.send(input, outerSignal);
     }
     const controller = new AbortController();
@@ -152,7 +174,7 @@ export class TextConversation {
     const timeout = setTimeout(abort, 45_000);
     try {
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
-      const memories = await this.recall(text);
+      const memories = await this.recallFast(text);
       const req = this.buildRequest(text, memories);
       delete req.tools; // pure fast streaming conversation/writing turn
       let accumulated = '';
