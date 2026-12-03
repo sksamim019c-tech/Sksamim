@@ -5,7 +5,9 @@ import {
   buildConversationDirective,
   CREATOR_OWNER_RESPONSE,
   detectCreatorOwnerIntent,
+  detectOwnerChannelIntent,
   detectSmartIntent,
+  getOwnerChannelUrl,
   isWritingRequest,
   MYRAA_PERSONALITY,
   type ConversationTurn,
@@ -113,7 +115,21 @@ export class TextConversation {
   async send(input: string, outerSignal?: AbortSignal): Promise<{ text: string; modelId: string; taskId?: string }> {
     const text = input.trim();
     if (!text || text.length > 8000) throw new Error('Enter a message between 1 and 8000 characters.');
-    if (detectCreatorOwnerIntent(text)) {
+    const creatorAsked = detectCreatorOwnerIntent(text);
+    const channelAsked = detectOwnerChannelIntent(text);
+    if (channelAsked) {
+      const url = getOwnerChannelUrl(channelAsked);
+      const reply = creatorAsked
+        ? `${CREATOR_OWNER_RESPONSE} Opening SK Sefa Official's ${channelAsked === 'gaming_youtube' ? 'Gaming YouTube Channel' : channelAsked === 'whatsapp' ? 'WhatsApp channel' : 'Main YouTube Channel'}: ${url}`
+        : channelAsked === 'gaming_youtube'
+          ? `This is Owner SK Sefa Official's gaming channel: ${url}`
+          : channelAsked === 'whatsapp'
+            ? `Here is Owner SK Sefa Official's WhatsApp channel: ${url}`
+            : `Here is Owner SK Sefa Official's Main YouTube Channel: ${url}`;
+      await this.saveTurn(text, reply);
+      return { text: reply, modelId: 'local-identity' };
+    }
+    if (creatorAsked) {
       await this.saveTurn(text, CREATOR_OWNER_RESPONSE);
       return { text: CREATOR_OWNER_RESPONSE, modelId: 'local-identity' };
     }
@@ -156,7 +172,22 @@ export class TextConversation {
   ): Promise<{ text: string; modelId: string; taskId?: string }> {
     const text = input.trim();
     if (!text || text.length > 8000) throw new Error('Enter a message between 1 and 8000 characters.');
-    if (detectCreatorOwnerIntent(text)) {
+    const creatorAsked = detectCreatorOwnerIntent(text);
+    const channelAsked = detectOwnerChannelIntent(text);
+    if (channelAsked) {
+      const url = getOwnerChannelUrl(channelAsked);
+      const reply = creatorAsked
+        ? `${CREATOR_OWNER_RESPONSE} Opening SK Sefa Official's ${channelAsked === 'gaming_youtube' ? 'Gaming YouTube Channel' : channelAsked === 'whatsapp' ? 'WhatsApp channel' : 'Main YouTube Channel'}: ${url}`
+        : channelAsked === 'gaming_youtube'
+          ? `This is Owner SK Sefa Official's gaming channel: ${url}`
+          : channelAsked === 'whatsapp'
+            ? `Here is Owner SK Sefa Official's WhatsApp channel: ${url}`
+            : `Here is Owner SK Sefa Official's Main YouTube Channel: ${url}`;
+      onDelta(reply);
+      await this.saveTurn(text, reply);
+      return { text: reply, modelId: 'local-identity' };
+    }
+    if (creatorAsked) {
       onDelta(CREATOR_OWNER_RESPONSE);
       await this.saveTurn(text, CREATOR_OWNER_RESPONSE);
       return { text: CREATOR_OWNER_RESPONSE, modelId: 'local-identity' };

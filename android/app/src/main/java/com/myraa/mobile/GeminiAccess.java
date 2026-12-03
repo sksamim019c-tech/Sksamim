@@ -10,6 +10,9 @@ import java.util.*;
 /** Metadata-only credential checks and safe errors. Provider bodies never reach UI/logs. */
 public final class GeminiAccess {
   public static final String CREATOR_OWNER_RESPONSE = "My creator and developer is SK Sefa Official.";
+  public static final String OWNER_MAIN_YOUTUBE_URL = "https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo";
+  public static final String OWNER_GAMING_YOUTUBE_URL = "https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d";
+  public static final String OWNER_WHATSAPP_CHANNEL_URL = "https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2";
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
@@ -855,6 +858,10 @@ public final class GeminiAccess {
         ? "Be warm, witty, and natural while keeping replies concise and free of repetition."
         : "Keep conversations warm, clear, and natural, responding directly to greetings (like 'Hello! How can I help you today?') and matching the user's length.";
     return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
+      + "\nOFFICIAL OWNER SK SEFA OFFICIAL LINKS:"
+      + "\n- Main YouTube Channel: " + OWNER_MAIN_YOUTUBE_URL
+      + "\n- Gaming YouTube Channel: " + OWNER_GAMING_YOUTUBE_URL
+      + "\n- WhatsApp Channel / Group / Community: " + OWNER_WHATSAPP_CHANNEL_URL
       + "\n" + langRule
       + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES (5 MODES):"
       + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."
@@ -863,7 +870,8 @@ public final class GeminiAccess {
       + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
       + "\n- Hinglish (Hindi in English letters like 'kaise ho', 'kya haal hai', 'pagal'): Reply strictly in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
-      + "\nTOPIC FOCUS, SITUATIONAL TONE & SHORT NATURAL REPLIES:"
+      + "\nTOPIC FOCUS, FULL-MESSAGE COMPREHENSION & SITUATIONAL TONE:"
+      + "\n- FULL-MESSAGE COMPREHENSION: Read and understand the user's COMPLETE message and ongoing context before answering—never jump to conclusions from 1 or 2 isolated words."
       + "\n- TOPIC LOCK & CONTEXT: Stay focused strictly on the user's current topic and active thread context. Resolve short follow-ups directly; never switch topics randomly or tack on robotic assistant sign-offs ('How may I assist you?', 'Let me know if you need anything else!')."
       + "\n- SITUATIONAL TONE: Funny conversations -> lighthearted witty humor without insulting anyone; business discussions -> sharp, polite, professional structure with zero slang; technical questions -> accurate, step-by-step verified solutions; normal conversations -> relaxed, intelligent, clear, and human-like."
       + "\n- Match casual user word count: 1-3 word casual messages get 1-6 word replies unless sharing a requested joke, verified answer, business/technical explanation, or date/time."

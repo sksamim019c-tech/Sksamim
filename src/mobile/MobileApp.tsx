@@ -45,6 +45,7 @@ import {
   WhatsAppBrandIcon,
   YOUTUBE_CHANNEL_URL,
   YouTubeBrandIcon,
+  isAllowedExternalUrl,
   isValidWhatsAppChannelUrl,
 } from '../components/ChannelIcons';
 import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
@@ -52,9 +53,20 @@ import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MyraaCoreVisualizer, type MyraaEmotion } from '../components/MyraaCoreVisualizer';
 import {
   CREATOR_OWNER_RESPONSE,
+  OWNER_GAMING_YOUTUBE_URL,
+  OWNER_MAIN_YOUTUBE_URL,
+  OWNER_WHATSAPP_CHANNEL_URL,
+  SUBSCRIPTION_DECLINED_REPLY,
+  SUBSCRIPTION_PROMPT_QUESTION,
+  detectAlreadySubscribedProactive,
   detectCreatorOwnerIntent,
   detectDateTimeIntent,
+  detectOwnerChannelIntent,
+  detectSmartIntent,
+  detectSubscriptionResponse,
   formatLocalDateTimeAnswer,
+  getOwnerChannelUrl,
+  isWritingRequest,
   mergeTranscriptionChunk,
 } from '../../shared/conversation';
 import { speakLocally } from '../lib/localSpeech';
@@ -272,6 +284,12 @@ function capabilityForAction(action: MobileAction): { capability: string; label:
         label: `Open ${action.panel} settings`,
         description: `${BRAND_NAME} wants to open Android ${action.panel} settings.`,
       };
+    case 'open_url':
+      return {
+        capability: 'BROWSE_WEB',
+        label: 'Open official link',
+        description: `${BRAND_NAME} wants to open the requested official YouTube or WhatsApp link.`,
+      };
   }
 }
 
@@ -380,6 +398,36 @@ export default function MobileApp() {
   const [messagesLog, setMessagesLog] = useState<Array<{ role: string; text: string }>>(() =>
     loadNativeState().history.slice(-8).map((h) => ({ role: h.role, text: h.text })),
   );
+  const normalChatTurnsRef = useRef(0);
+  const awaitingSubscriptionRef = useRef(false);
+  const liveAwaitingSubRef = useRef(false);
+  const recentOpenedUrlRef = useRef(new Map<string, number>());
+  const subscriptionStatusRef = useRef<'unasked' | 'asked' | 'subscribed'>((() => {
+    try {
+      const saved = window.localStorage.getItem('myraa.owner_sub_status.v1');
+      if (saved === 'subscribed' || saved === 'asked') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'unasked';
+  })());
+  const markSubscriptionStatus = useCallback((next: 'unasked' | 'asked' | 'subscribed') => {
+    subscriptionStatusRef.current = next;
+    try {
+      window.localStorage.setItem('myraa.owner_sub_status.v1', next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const openOwnerUrlOnce = useCallback((rawUrl: string): boolean => {
+    const clean = (rawUrl || '').trim();
+    if (!isAllowedExternalUrl(clean)) return false;
+    const now = Date.now();
+    const prev = recentOpenedUrlRef.current.get(clean) ?? 0;
+    if (now - prev < 4000) return true;
+    recentOpenedUrlRef.current.set(clean, now);
+    return openExternalUrl(clean);
+  }, []);
 
   const recordTrace = useCallback((line: string) => {
     const entry = `${new Date().toISOString().slice(11, 19)} ${line}`;
@@ -764,6 +812,32 @@ export default function MobileApp() {
         }
       }
 
+      if (actionObj.action === 'open_url') {
+        const urlsToOpen: string[] = [];
+        if (actionObj.channel === 'subscribe_bundle') {
+          urlsToOpen.push(OWNER_MAIN_YOUTUBE_URL, OWNER_WHATSAPP_CHANNEL_URL);
+        } else if (actionObj.channel === 'gaming_youtube') {
+          urlsToOpen.push(OWNER_GAMING_YOUTUBE_URL);
+        } else if (actionObj.channel === 'whatsapp') {
+          urlsToOpen.push(OWNER_WHATSAPP_CHANNEL_URL);
+        } else if (actionObj.channel === 'main_youtube') {
+          urlsToOpen.push(OWNER_MAIN_YOUTUBE_URL);
+        } else if (actionObj.url) {
+          urlsToOpen.push(actionObj.url);
+        }
+        let openedCount = 0;
+        for (const u of urlsToOpen) {
+          if (openOwnerUrlOnce(u)) openedCount += 1;
+        }
+        return {
+          status: openedCount > 0 ? 'opened' : 'invalid',
+          message:
+            openedCount > 0
+              ? 'Opened the requested official link(s).'
+              : 'Only verified official links can be opened directly.',
+        };
+      }
+
       if (!bridge?.mobileAction) {
         return {
           status: 'unavailable',
@@ -958,7 +1032,20 @@ export default function MobileApp() {
 
       if (event.type === 'reply' && event.id === requestIdRef.current) {
         setTextBusy(false);
-        const replyText = String(event.text || '');
+        let replyText = String(event.text || '');
+        const askedPrompt = pendingTextRef.current;
+        if (askedPrompt && detectSmartIntent(askedPrompt) === 'chat' && !isWritingRequest(askedPrompt)) {
+          normalChatTurnsRef.current += 1;
+          if (
+            normalChatTurnsRef.current >= 4 &&
+            subscriptionStatusRef.current === 'unasked' &&
+            !/subscribed to our owner sk sefa/i.test(replyText)
+          ) {
+            replyText = `${replyText}\n\n${SUBSCRIPTION_PROMPT_QUESTION}`;
+            awaitingSubscriptionRef.current = true;
+            markSubscriptionStatus('asked');
+          }
+        }
         voiceOriginatedRef.current = false;
         lastReplyRef.current = replyText;
         pendingTextRef.current = '';
@@ -1020,7 +1107,7 @@ export default function MobileApp() {
         delete (window as unknown as { MyraaEvents?: (e: any) => void }).MyraaEvents;
       }
     };
-  }, [appendMessageLog, bridge, loadAvatar, recordTrace, speakWithAssistantVoice, stopVoice]);
+  }, [appendMessageLog, bridge, loadAvatar, markSubscriptionStatus, recordTrace, speakWithAssistantVoice, stopVoice]);
 
   // Lifecycle handlers (foreground / background / stop notification)
   useEffect(() => {
@@ -1342,7 +1429,36 @@ export default function MobileApp() {
       onTranscription: (role, text) => {
         const current = liveTranscriptRef.current;
         if (current.role !== role && current.text.trim()) {
-          appendMessageLog(current.role, current.text.trim());
+          const finished = current.text.trim();
+          appendMessageLog(current.role, finished);
+          if (current.role === 'user') {
+            if (detectAlreadySubscribedProactive(finished)) {
+              liveAwaitingSubRef.current = false;
+              markSubscriptionStatus('subscribed');
+            } else if (liveAwaitingSubRef.current) {
+              const subAns = detectSubscriptionResponse(finished);
+              liveAwaitingSubRef.current = false;
+              if (subAns === 'no') {
+                markSubscriptionStatus('asked');
+                openOwnerUrlOnce(OWNER_MAIN_YOUTUBE_URL);
+                openOwnerUrlOnce(OWNER_WHATSAPP_CHANNEL_URL);
+              } else if (subAns === 'yes') {
+                markSubscriptionStatus('subscribed');
+              }
+            } else {
+              const ownerChannel = detectOwnerChannelIntent(finished);
+              if (ownerChannel) {
+                openOwnerUrlOnce(getOwnerChannelUrl(ownerChannel));
+              }
+            }
+          } else if (
+            current.role === 'model' &&
+            subscriptionStatusRef.current !== 'subscribed' &&
+            /subscribed to our owner sk sefa/i.test(finished)
+          ) {
+            liveAwaitingSubRef.current = true;
+            markSubscriptionStatus('asked');
+          }
         }
         const merged = mergeTranscriptionChunk(current.role === role ? current.text : '', text);
         liveTranscriptRef.current = { role, text: merged };
@@ -1360,7 +1476,36 @@ export default function MobileApp() {
       onTurnComplete: () => {
         const current = liveTranscriptRef.current;
         if (current.text.trim()) {
-          appendMessageLog(current.role, current.text.trim());
+          const finished = current.text.trim();
+          appendMessageLog(current.role, finished);
+          if (current.role === 'user') {
+            if (detectAlreadySubscribedProactive(finished)) {
+              liveAwaitingSubRef.current = false;
+              markSubscriptionStatus('subscribed');
+            } else if (liveAwaitingSubRef.current) {
+              const subAns = detectSubscriptionResponse(finished);
+              liveAwaitingSubRef.current = false;
+              if (subAns === 'no') {
+                markSubscriptionStatus('asked');
+                openOwnerUrlOnce(OWNER_MAIN_YOUTUBE_URL);
+                openOwnerUrlOnce(OWNER_WHATSAPP_CHANNEL_URL);
+              } else if (subAns === 'yes') {
+                markSubscriptionStatus('subscribed');
+              }
+            } else {
+              const ownerChannel = detectOwnerChannelIntent(finished);
+              if (ownerChannel) {
+                openOwnerUrlOnce(getOwnerChannelUrl(ownerChannel));
+              }
+            }
+          } else if (
+            current.role === 'model' &&
+            subscriptionStatusRef.current !== 'subscribed' &&
+            /subscribed to our owner sk sefa/i.test(finished)
+          ) {
+            liveAwaitingSubRef.current = true;
+            markSubscriptionStatus('asked');
+          }
           liveTranscriptRef.current = { role: current.role, text: '' };
         }
       },
@@ -1386,7 +1531,7 @@ export default function MobileApp() {
     setLiveState('connecting');
     setNoticeText(`Connecting to ${BRAND_NAME} Live…`);
     void session.connect(true);
-  }, [appendMessageLog, bridge, recordTrace, runMobileActionWithPolicy, stopVoice, textBusy, voiceInputActive]);
+  }, [appendMessageLog, bridge, markSubscriptionStatus, openOwnerUrlOnce, recordTrace, runMobileActionWithPolicy, stopVoice, textBusy, voiceInputActive]);
 
   toggleVoiceRef.current = handleToggleVoice;
 
@@ -1484,6 +1629,75 @@ export default function MobileApp() {
       setTextMessage('');
       if (textInputRef.current) textInputRef.current.value = '';
 
+      const liveActive = Boolean(liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected');
+
+      if (detectAlreadySubscribedProactive(text)) {
+        awaitingSubscriptionRef.current = false;
+        liveAwaitingSubRef.current = false;
+        markSubscriptionStatus('subscribed');
+      }
+
+      if (!liveActive && awaitingSubscriptionRef.current) {
+        const subAns = detectSubscriptionResponse(text);
+        awaitingSubscriptionRef.current = false;
+        if (subAns === 'no') {
+          markSubscriptionStatus('asked');
+          setUserCaption('');
+          setModelCaption(SUBSCRIPTION_DECLINED_REPLY);
+          setActiveEmotion('happy');
+          lastReplyRef.current = SUBSCRIPTION_DECLINED_REPLY;
+          appendMessageLog('user', text);
+          appendMessageLog('model', SUBSCRIPTION_DECLINED_REPLY);
+          openOwnerUrlOnce(OWNER_MAIN_YOUTUBE_URL);
+          openOwnerUrlOnce(OWNER_WHATSAPP_CHANNEL_URL);
+          if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(SUBSCRIPTION_DECLINED_REPLY);
+          }
+          return;
+        }
+        if (subAns === 'yes') {
+          markSubscriptionStatus('subscribed');
+          const thankMsg = "Thank you for subscribing to Owner SK Sefa Official's YouTube channel and joining the WhatsApp channel!";
+          setUserCaption('');
+          setModelCaption(thankMsg);
+          setActiveEmotion('happy');
+          lastReplyRef.current = thankMsg;
+          appendMessageLog('user', text);
+          appendMessageLog('model', thankMsg);
+          if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(thankMsg);
+          }
+          return;
+        }
+      }
+
+      // 0. Owner / Creator Channel direct link requests
+      const creatorAsked = detectCreatorOwnerIntent(text);
+      const ownerChannel = detectOwnerChannelIntent(text);
+      if (ownerChannel) {
+        const targetUrl = getOwnerChannelUrl(ownerChannel);
+        openOwnerUrlOnce(targetUrl);
+        if (!liveActive) {
+          const replyMsg = creatorAsked
+            ? `${CREATOR_OWNER_RESPONSE} Opening SK Sefa Official's ${ownerChannel === 'gaming_youtube' ? 'Gaming YouTube Channel' : ownerChannel === 'whatsapp' ? 'WhatsApp channel' : 'Main YouTube Channel'} now.`
+            : ownerChannel === 'gaming_youtube'
+              ? "This is our Owner SK Sefa Official's gaming channel. Opening it for you now."
+              : ownerChannel === 'whatsapp'
+                ? "Opening Owner SK Sefa Official's WhatsApp channel/community link now."
+                : "Opening Owner SK Sefa Official's Main YouTube Channel now.";
+          setUserCaption('');
+          setModelCaption(replyMsg);
+          setActiveEmotion('happy');
+          lastReplyRef.current = replyMsg;
+          appendMessageLog('user', text);
+          appendMessageLog('model', replyMsg);
+          if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(replyMsg);
+          }
+          return;
+        }
+      }
+
       // 1. Mobile Android actions (open app, YouTube, browser search, WhatsApp draft)
       const mobile = parseMobileAction(text);
       if (mobile) {
@@ -1499,7 +1713,7 @@ export default function MobileApp() {
 
       // 2. Real-time Date / Day / Time queries
       const dtIntent = detectDateTimeIntent(text);
-      if (dtIntent && (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')) {
+      if (dtIntent && !liveActive) {
         const answer = formatLocalDateTimeAnswer(dtIntent);
         setUserCaption('');
         setModelCaption(answer);
@@ -1512,10 +1726,7 @@ export default function MobileApp() {
         return;
       }
 
-      if (
-        detectCreatorOwnerIntent(text) &&
-        (!liveSessionRef.current || liveSessionRef.current.getState() === 'disconnected')
-      ) {
+      if (creatorAsked && !liveActive) {
         setUserCaption('');
         setModelCaption(CREATOR_OWNER_RESPONSE);
         setActiveEmotion('happy');
@@ -1529,7 +1740,7 @@ export default function MobileApp() {
       }
 
       // 3. If Live voice session is open, route text into Live session
-      if (liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected') {
+      if (liveActive && liveSessionRef.current) {
         liveSessionRef.current.sendText(text);
         setUserCaption(text);
         appendMessageLog('user', text);
@@ -1649,7 +1860,7 @@ export default function MobileApp() {
       avatarSystemRef.current?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
       bridge.chat(text, reqId);
     },
-    [appendMessageLog, bridge, recordTrace, runMobileActionWithPolicy, speakWithAssistantVoice, textBusy, updateExt],
+    [appendMessageLog, bridge, markSubscriptionStatus, openOwnerUrlOnce, recordTrace, runMobileActionWithPolicy, speakWithAssistantVoice, textBusy, updateExt],
   );
 
   sendTextPromptRef.current = sendTextPrompt;

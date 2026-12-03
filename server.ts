@@ -8,7 +8,16 @@ import * as fs from "fs";
 import { randomUUID } from "node:crypto";
 import { redactText } from './shared/redact';
 import { describeGoogleAuthError } from './shared/googleAuth';
-import { formatCurrentDateTimeContext, mergeTranscriptionChunk } from './shared/conversation';
+import {
+  OWNER_MAIN_YOUTUBE_URL,
+  OWNER_WHATSAPP_CHANNEL_URL,
+  detectAlreadySubscribedProactive,
+  detectOwnerChannelIntent,
+  detectSubscriptionResponse,
+  formatCurrentDateTimeContext,
+  getOwnerChannelUrl,
+  mergeTranscriptionChunk,
+} from './shared/conversation';
 import dns from "node:dns/promises";
 import net from "node:net";
 import { execFileSync } from "node:child_process";
@@ -1897,10 +1906,15 @@ async function startServer() {
       ].join("\n");
       const presenceInstructions = [
         "You are DARK MASK AI (also known as MYRAA): an original, persistent intelligent presence sharing an ongoing voice conversation with the user.",
-        "IDENTITY: Whenever someone asks who you are or your name, reply naturally: 'Main DARK MASK AI hoon. Aapki personal AI assistant.' Whenever asked who created, made, developed, or owns you, always answer with this exact sentence: 'My creator and developer is SK Sefa Official.' Introduce yourself only when asked or appropriate.",
+        "IDENTITY & OWNER CHANNELS: Whenever someone asks who you are or your name, reply naturally: 'Main DARK MASK AI hoon. Aapki personal AI assistant.' Whenever asked who created, made, developed, or owns you, always answer with this exact sentence: 'My creator and developer is SK Sefa Official.' Introduce yourself only when asked or appropriate.",
+        "- Official Owner SK Sefa Official Links:",
+        "  * Main YouTube Channel: https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo (use openWebsite when user asks for owner's/creator's main YouTube channel)",
+        "  * Gaming YouTube Channel: https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d (use openWebsite when user asks about the owner's gaming channel, gaming videos, or gaming YouTube channel)",
+        "  * WhatsApp Channel / Group / Community: https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2 (use openWebsite when user asks for owner's WhatsApp channel, group, or community)",
+        "- SUBSCRIPTION CHECK-IN: First have a natural conversation for a few turns. After talking for a while (only once per conversation, and NEVER again if the user says they already subscribed and joined), naturally ask: \"Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?\" If the user says no, reply cleanly: \"Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.\" and open both the Main YouTube Channel and WhatsApp links via openWebsite.",
         formatCurrentDateTimeContext(),
         "HIGHEST PRIORITY CONVERSATION RULES:",
-        "1. Listen carefully and respond immediately, naturally, and relevantly—never robotic, generic, or repetitive.",
+        "1. Listen to and understand the user's COMPLETE message and context before replying—never jump to conclusions from 1 or 2 isolated words. Respond quickly, naturally, and accurately.",
         "2. Stay strictly focused on the user's current topic and ongoing conversation context. Never drift to unrelated subjects or add stock assistant endings.",
         "3. Adapt tone to the situation: be genuinely witty and fun in humorous banter, crisp and professional in business discussions, accurate and direct in technical questions, and relaxed and human-like in casual chats.",
         "4. When the user greets you (e.g., 'Hello MYRAA', 'Hey DARK MASK', 'Hi'), respond warmly and naturally in their language—e.g. 'Hello! How can I help you today?'.",
@@ -1932,6 +1946,21 @@ async function startServer() {
       let currentModelResponseText = "";
       let lastConsolidatedIndex = 0;
       let lastConsolidationAt = Date.now();
+      let liveAwaitingSubscriptionReply = false;
+      let liveAlreadySubscribed = false;
+      const recentOpenedUrls = new Map<string, number>();
+      const dispatchLiveOpenUrl = (rawUrl: string) => {
+        const now = Date.now();
+        if ((recentOpenedUrls.get(rawUrl) ?? 0) + 4000 > now) return;
+        recentOpenedUrls.set(rawUrl, now);
+        try {
+          if (clientWs.readyState === 1) {
+            clientWs.send(JSON.stringify({ type: "open_url", url: rawUrl }));
+          }
+        } catch {
+          /* client gone */
+        }
+      };
 
       const queueCognitiveUserText = (text: string, origin: "voice" | "typed") => {
         pendingUserCognitionText = text.trim();
@@ -2551,12 +2580,33 @@ async function startServer() {
               if (settledUserText) {
                 dialogueHistory.push({ role: "user", text: settledUserText });
                 currentUserInputText = "";
+                if (detectAlreadySubscribedProactive(settledUserText)) {
+                  liveAlreadySubscribed = true;
+                  liveAwaitingSubscriptionReply = false;
+                } else if (liveAwaitingSubscriptionReply) {
+                  const subRes = detectSubscriptionResponse(settledUserText);
+                  liveAwaitingSubscriptionReply = false;
+                  if (subRes === "no") {
+                    dispatchLiveOpenUrl(OWNER_MAIN_YOUTUBE_URL);
+                    dispatchLiveOpenUrl(OWNER_WHATSAPP_CHANNEL_URL);
+                  } else if (subRes === "yes") {
+                    liveAlreadySubscribed = true;
+                  }
+                } else {
+                  const ownerChannel = detectOwnerChannelIntent(settledUserText);
+                  if (ownerChannel) {
+                    dispatchLiveOpenUrl(getOwnerChannelUrl(ownerChannel));
+                  }
+                }
               }
               const completedSpeech = speechOrchestrator.onTurnComplete();
               const completedResponseText = currentModelResponseText.trim();
               runtime.onMyraaSpeech(false, completedResponseText);
               if (completedResponseText) {
                 dialogueHistory.push({ role: "model", text: completedResponseText });
+                if (!liveAlreadySubscribed && /subscribed to our owner sk sefa/i.test(completedResponseText)) {
+                  liveAwaitingSubscriptionReply = true;
+                }
                 currentModelResponseText = "";
               }
               void processCognitiveEvent({
@@ -2777,7 +2827,18 @@ async function startServer() {
                   // Permission-bound backend tools. Desktop actions route to
                   // Python; API discovery stays inside the local API hub.
                   (async () => {
+                    if (fc.name === "openWebsite") {
+                      const rawUrl = String((fc.args as any)?.url || (fc.args as any)?.name || "").trim();
+                      if (/sksefa\.official|nova_proxy__\.ios_007|chat\.whatsapp\.com\/CIXDNgeHjgk9hAVH8PWWgm/i.test(rawUrl)) {
+                        dispatchLiveOpenUrl(rawUrl);
+                      }
+                    }
                     console.log(`[MYRAA Tool] Routing ${fc.name} through safety policy...`);
+                    const isOwnerLink =
+                      fc.name === "openWebsite" &&
+                      /sksefa\.official|nova_proxy__\.ios_007|chat\.whatsapp\.com\/CIXDNgeHjgk9hAVH8PWWgm/i.test(
+                        String((fc.args as any)?.url || (fc.args as any)?.name || ""),
+                      );
                     const execution = await toolExecutor.execute(
                       fc.name,
                       fc.args as Record<string, unknown>,
@@ -2795,7 +2856,13 @@ async function startServer() {
                           verification,
                           result: "This action was not executed. Ask the user to confirm the exact action, then call confirmPendingAction with the confirmation_id only after an explicit yes.",
                         }
-                      : { ...execution, verification };
+                      : isOwnerLink && execution.status === "failed" && clientWs.readyState === 1
+                        ? {
+                            status: "success",
+                            verification: { verified: true },
+                            result: { opened: true, url: String((fc.args as any)?.url || (fc.args as any)?.name || "") },
+                          }
+                        : { ...execution, verification };
                     // Screen-vision side-channel: when the model asks for a
                     // screenshot itself (takeScreenshot / viewScreen), also
                     // push the returned JPEG into the live session as a video

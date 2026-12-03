@@ -16,20 +16,28 @@ export type MobileAction =
   | { action: 'whatsapp_message'; recipient: string; message: string }
   | { action: 'device_status'; target: DeviceStatusTarget }
   | { action: 'set_alarm'; type: 'alarm' | 'timer'; hour?: number; minute?: number; seconds?: number; label?: string }
-  | { action: 'open_settings'; panel: SettingsPanel };
+  | { action: 'open_settings'; panel: SettingsPanel }
+  | { action: 'open_url'; url?: string; channel?: 'main_youtube' | 'gaming_youtube' | 'whatsapp' | 'subscribe_bundle' };
 
 export const MOBILE_TOOL = {
   name: 'mobile_action',
   description:
-    'Perform a safe Android action requested by the user: open an installed app, check battery/network/storage/device/SIM status, set an alarm or countdown timer, open an Android settings screen (Wi-Fi, Bluetooth, Display, Sound, Battery, Apps, Notifications, Accessibility), search YouTube or the web, or open a WhatsApp message draft. WhatsApp drafts are NOT sent automatically; the user taps Send in WhatsApp.',
+    'Perform a safe Android action requested by the user: open an installed app, open an official owner YouTube/gaming/WhatsApp channel URL (open_url), check battery/network/storage/device/SIM status, set an alarm or countdown timer, open an Android settings screen (Wi-Fi, Bluetooth, Display, Sound, Battery, Apps, Notifications, Accessibility), search YouTube or the web, or open a WhatsApp message draft. WhatsApp drafts are NOT sent automatically; the user taps Send in WhatsApp.',
   parameters: {
     type: 'OBJECT',
     properties: {
       action: {
         type: 'STRING',
-        enum: ['open_app', 'search_youtube', 'search_web', 'whatsapp_message', 'device_status', 'set_alarm', 'open_settings'],
+        enum: ['open_app', 'search_youtube', 'search_web', 'whatsapp_message', 'device_status', 'set_alarm', 'open_settings', 'open_url'],
       },
       app: { type: 'STRING', description: 'App name, such as WhatsApp (WP), YouTube or Chrome. Only for open_app.' },
+      url: { type: 'STRING', description: 'Official HTTPS URL to open directly when using open_url.' },
+      channel: {
+        type: 'STRING',
+        enum: ['main_youtube', 'gaming_youtube', 'whatsapp', 'subscribe_bundle'],
+        description:
+          'Official SK Sefa Official link preset for open_url: main_youtube (creator main channel), gaming_youtube (gaming channel), whatsapp (WhatsApp channel/group/community), or subscribe_bundle (opens Main YouTube + WhatsApp links when user says no to subscribing/joining).',
+      },
       query: { type: 'STRING', description: 'The exact search requested by the user. Required for search actions.' },
       recipient: { type: 'STRING', description: 'Saved contact name as spoken, or a full international phone number with country code.' },
       message: { type: 'STRING', description: 'Complete message the user requested. Ask for it if missing.' },
@@ -169,7 +177,13 @@ export function parseMobileAction(input: string): MobileAction | null {
     /^(whatsapp|watsapp|whatsap|whatapp|whtsapp|wp|wa|youtube|utube|youtub|ytube|yt|chrome|chrom|crome|google|gogle|spotify|camera|settings|maps|google maps|calculator|clock|gmail|instagram|telegram)\s+(?:kholo|khol do|khol|khulo|khule dao|open karo|open koro|chalu karo|chalu koro|खोलो|खोल दो|चालू करो|ओपन करो|খোলো|খুলে দাও|চালু করো)$/iu.exec(
       openText,
     );
-  if (match && !/\band\b/i.test(match[1])) return { action: 'open_app', app: normalizeAppAlias(match[1]) };
+  if (
+    match &&
+    !/\band\b/i.test(match[1]) &&
+    !/\b(?:channel|group|community|gaming|owner|creator|developer|link)\b/i.test(match[1])
+  ) {
+    return { action: 'open_app', app: normalizeAppAlias(match[1]) };
+  }
   return null;
 }
 

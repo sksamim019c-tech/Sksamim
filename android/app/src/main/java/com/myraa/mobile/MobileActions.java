@@ -233,7 +233,8 @@ public final class MobileActions {
       if ("device_status".equals(action)) { reportDeviceStatus(id, args.optString("target", "all")); return; }
       if ("set_alarm".equals(action)) { setAlarmOrTimer(id, args); return; }
       if ("open_settings".equals(action)) { openSettingsPanel(id, args.optString("panel", "main")); return; }
-      finish(id, "unsupported", "Supported actions: open an app, search YouTube or web, check device status, set alarm/timer, open Android settings, and prepare WhatsApp drafts.");
+      if ("open_url".equals(action)) { openOfficialUrl(id, args); return; }
+      finish(id, "unsupported", "Supported actions: open an app, open official links, search YouTube or web, check device status, set alarm/timer, open Android settings, and prepare WhatsApp drafts.");
     } catch (IllegalArgumentException e) {
       finish(id, "invalid", e.getMessage());
     } catch (Exception e) {
@@ -356,6 +357,39 @@ public final class MobileActions {
     }
     finish(id, opened ? "opened" : "unavailable",
       opened ? "Opened " + label + " settings." : "Android could not open " + label + " settings.");
+  }
+
+  private void openOfficialUrl(String id, JSONObject args) {
+    String channel = normalize(args.optString("channel", ""));
+    List<String> targets = new ArrayList<>();
+    if ("subscribe_bundle".equals(channel)) {
+      targets.add(GeminiAccess.OWNER_MAIN_YOUTUBE_URL);
+      targets.add(GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL);
+    } else if ("gaming_youtube".equals(channel)) {
+      targets.add(GeminiAccess.OWNER_GAMING_YOUTUBE_URL);
+    } else if ("whatsapp".equals(channel)) {
+      targets.add(GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL);
+    } else if ("main_youtube".equals(channel)) {
+      targets.add(GeminiAccess.OWNER_MAIN_YOUTUBE_URL);
+    } else {
+      String raw = args.optString("url", "").trim();
+      if (!raw.isEmpty()) targets.add(raw);
+    }
+    int openedCount = 0;
+    for (String target : targets) {
+      Uri uri = Uri.parse(target);
+      String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+      if (!"https".equals(uri.getScheme())) continue;
+      boolean allowedHost = host.equals("youtube.com") || host.equals("www.youtube.com")
+        || host.equals("m.youtube.com") || host.equals("youtu.be")
+        || host.equals("whatsapp.com") || host.equals("www.whatsapp.com")
+        || host.equals("chat.whatsapp.com") || host.equals("wa.me");
+      if (!allowedHost) continue;
+      Intent intent = new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
+      if (launcher.open(intent)) openedCount++;
+    }
+    finish(id, openedCount > 0 ? "opened" : "invalid",
+      openedCount > 0 ? "Opened the official link(s)." : "Only verified official YouTube or WhatsApp links can be opened.");
   }
 
   private void openApp(String id, String input) {

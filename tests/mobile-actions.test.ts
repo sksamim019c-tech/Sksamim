@@ -4,17 +4,29 @@ import { parseMobileAction } from '../src/mobile/actions';
 import {
   buildConversationDirective,
   CREATOR_OWNER_RESPONSE,
+  detectAlreadySubscribedProactive,
   detectConversationLanguage,
   detectCreatorOwnerIntent,
+  detectOwnerChannelIntent,
   detectRequestedLanguageOverride,
   detectSmartIntent,
+  detectSubscriptionResponse,
+  getOwnerChannelUrl,
   isWritingRequest,
   MYRAA_PERSONALITY,
+  OWNER_GAMING_YOUTUBE_URL,
+  OWNER_MAIN_YOUTUBE_URL,
+  OWNER_WHATSAPP_CHANNEL_URL,
+  SUBSCRIPTION_DECLINED_REPLY,
+  SUBSCRIPTION_PROMPT_QUESTION,
 } from '../shared/conversation';
 
 import {
+  FOUNDER_YOUTUBE_URL,
+  GAMING_YOUTUBE_URL,
   isAllowedExternalUrl,
   isValidWhatsAppChannelUrl,
+  WHATSAPP_GROUP_1_URL,
   YOUTUBE_CHANNEL_URL,
 } from '../src/components/ChannelIcons';
 
@@ -484,3 +496,72 @@ test('adapts tone situationally (business, technical, funny, normal), enforces t
   assert.match(brainJava, /"business"\.equals\(smartIntent\)/);
 });
 
+test('routes SK Sefa Official main, gaming, and WhatsApp channels accurately and handles subscription flow without repeating', async () => {
+  const fs = await import('node:fs/promises');
+
+  assert.equal(OWNER_MAIN_YOUTUBE_URL, 'https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo');
+  assert.equal(OWNER_GAMING_YOUTUBE_URL, 'https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d');
+  assert.equal(OWNER_WHATSAPP_CHANNEL_URL, 'https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2');
+  assert.equal(FOUNDER_YOUTUBE_URL, OWNER_MAIN_YOUTUBE_URL);
+  assert.equal(GAMING_YOUTUBE_URL, OWNER_GAMING_YOUTUBE_URL);
+  assert.equal(WHATSAPP_GROUP_1_URL, OWNER_WHATSAPP_CHANNEL_URL);
+  assert.equal(
+    SUBSCRIPTION_PROMPT_QUESTION,
+    "Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?",
+  );
+  assert.equal(
+    SUBSCRIPTION_DECLINED_REPLY,
+    "Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.",
+  );
+
+  // Explicit positive channel routing
+  assert.equal(detectOwnerChannelIntent("Show me your creator's YouTube channel."), 'main_youtube');
+  assert.equal(detectOwnerChannelIntent('Open owner main YouTube channel'), 'main_youtube');
+  assert.equal(detectOwnerChannelIntent('Show SK Sefa Official youtube channel'), 'main_youtube');
+  assert.equal(detectOwnerChannelIntent("Open the owner's gaming channel"), 'gaming_youtube');
+  assert.equal(detectOwnerChannelIntent('Show me your gaming YouTube channel'), 'gaming_youtube');
+  assert.equal(detectOwnerChannelIntent('owner gaming videos link bhejo'), 'gaming_youtube');
+  assert.equal(detectOwnerChannelIntent("Open owner's WhatsApp channel"), 'whatsapp');
+  assert.equal(detectOwnerChannelIntent('Show WhatsApp community link'), 'whatsapp');
+  assert.equal(detectOwnerChannelIntent('creator whatsapp group open karo'), 'whatsapp');
+
+  assert.equal(getOwnerChannelUrl('main_youtube'), OWNER_MAIN_YOUTUBE_URL);
+  assert.equal(getOwnerChannelUrl('gaming_youtube'), OWNER_GAMING_YOUTUBE_URL);
+  assert.equal(getOwnerChannelUrl('whatsapp'), OWNER_WHATSAPP_CHANNEL_URL);
+
+  // Full-message comprehension guards (no single-word misrouting)
+  assert.equal(detectOwnerChannelIntent('How to start a gaming channel?'), null);
+  assert.equal(detectOwnerChannelIntent('Open WhatsApp'), null);
+  assert.equal(detectOwnerChannelIntent('Search YouTube for gaming songs'), null);
+  assert.equal(detectOwnerChannelIntent('Message Rahul on WhatsApp: Hey'), null);
+  assert.equal(detectOwnerChannelIntent('Do not open creator YouTube channel'), null);
+  assert.equal(parseMobileAction('Open WhatsApp channel'), null);
+
+  // Subscription follow-up detection
+  assert.equal(detectSubscriptionResponse('No, not yet'), 'no');
+  assert.equal(detectSubscriptionResponse('nahi kiya abhi'), 'no');
+  assert.equal(detectSubscriptionResponse('Yes I already subscribed and joined'), 'yes');
+  assert.equal(detectSubscriptionResponse('haan kar liya'), 'yes');
+  assert.equal(detectSubscriptionResponse('What is the weather today?'), null);
+  assert.equal(detectAlreadySubscribedProactive('I already subscribed to your YouTube channel and joined WhatsApp'), true);
+
+  // Cross-platform integration verification
+  const appTsx = await fs.readFile('src/App.tsx', 'utf8');
+  const mobileAppTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const serverTs = await fs.readFile('server.ts', 'utf8');
+  const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const actionsJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MobileActions.java', 'utf8');
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+
+  assert.match(appTsx, /detectOwnerChannelIntent/);
+  assert.match(appTsx, /SUBSCRIPTION_DECLINED_REPLY/);
+  assert.match(mobileAppTsx, /detectOwnerChannelIntent/);
+  assert.match(mobileAppTsx, /subscribe_bundle/);
+  assert.match(serverTs, /nova_proxy__\.ios_007/);
+  assert.match(serverTs, /sksefa\.official\?si=jcT_USKQIToKz6Uo/);
+  assert.match(geminiJava, /OWNER_GAMING_YOUTUBE_URL/);
+  assert.match(mainJava, /subscribe_bundle/);
+  assert.match(actionsJava, /openOfficialUrl/);
+  assert.match(brainJava, /OWNER_GAMING_YOUTUBE_URL/);
+});

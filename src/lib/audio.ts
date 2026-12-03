@@ -245,6 +245,7 @@ export class MyraaAudioSession {
   private onError: (error: string) => void;
   private onMemorySync?: (memories: any[]) => void;
   private onScreenVisionState?: (state: "idle" | "capturing" | "ready" | "error", info: { activeWindow?: string | null; error?: string | null }) => void;
+  private onOpenUrl?: (url: string) => void;
   
   private connection?: AudioConnection;
   private currentState: LiveState = "disconnected";
@@ -263,6 +264,7 @@ export class MyraaAudioSession {
     onError: (error: string) => void;
     onMemorySync?: (memories: any[]) => void;
     onScreenVisionState?: (state: "idle" | "capturing" | "ready" | "error", info: { activeWindow?: string | null; error?: string | null }) => void;
+    onOpenUrl?: (url: string) => void;
     connection?: AudioConnection;
   }) {
     this.connection = handlers.connection;
@@ -273,6 +275,7 @@ export class MyraaAudioSession {
     this.onError = handlers.onError;
     this.onMemorySync = handlers.onMemorySync;
     this.onScreenVisionState = handlers.onScreenVisionState;
+    this.onOpenUrl = handlers.onOpenUrl;
   }
 
   private setState(state: LiveState) {
@@ -609,6 +612,10 @@ export class MyraaAudioSession {
                 error: data.error ?? null,
               });
             }
+          }
+
+          if (data.type === "open_url" && typeof data.url === "string") {
+            this.onOpenUrl?.(data.url);
           }
 
         } catch (parseError) {

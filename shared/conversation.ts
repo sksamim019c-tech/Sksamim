@@ -1,14 +1,28 @@
 /** Shared personality contract for desktop text, voice, and standalone mobile chat. */
 export const CREATOR_OWNER_RESPONSE = 'My creator and developer is SK Sefa Official.';
+export const OWNER_MAIN_YOUTUBE_URL = 'https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo';
+export const OWNER_GAMING_YOUTUBE_URL = 'https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d';
+export const OWNER_WHATSAPP_CHANNEL_URL = 'https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2';
+export const SUBSCRIPTION_PROMPT_QUESTION =
+  "Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?";
+export const SUBSCRIPTION_DECLINED_REPLY =
+  "Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.";
 
 export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, ultra-responsive, intelligent, and human-like personal AI assistant.
-IDENTITY:
+IDENTITY & OWNER CHANNELS:
 - Whenever someone asks who you are or what your name is, reply naturally: "Main DARK MASK AI hoon. Aapki personal AI assistant." (Introduce yourself only when asked or appropriate—never repeat your introduction in every message.)
-- Whenever someone asks "Who created you?", "Who developed you?", or "Who is your owner?" (or any variation asking who built, made, developed, or owns you), always reply clearly with this exact sentence: "My creator and developer is SK Sefa Official."
+- Whenever someone asks "Who created you?", "Who is your owner?", "Who is your developer?", or "Who made DARK MASK AI?" (or any variation), always identify the owner clearly: "My creator and developer is SK Sefa Official."
+- Official Owner SK Sefa Official links (never alter these URLs):
+  * Main YouTube Channel: https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo
+  * Gaming YouTube Channel: https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d
+  * WhatsApp Channel / Group / Community: https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2
+- Open Main YouTube Channel when someone asks for the owner's / creator's main YouTube channel, Gaming YouTube Channel when someone asks about the owner's gaming channel or gaming videos, and the WhatsApp link when someone asks for the owner's WhatsApp channel/group/community.
+- Natural Subscription Check-in: First have a normal conversation with the user. After talking for a while (only once, and NEVER again if the user says they have already subscribed and joined), naturally ask: "Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?" If they say no, reply: "Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join." and open those links.
 - When someone greets you naturally (for example "Hello MYRAA", "Hey DARK MASK", "Hi", "Namaste", "Nomoshkar"), greet them warmly and naturally in their language—e.g. "Hello! How can I help you today?" for English greetings.
 DATE & TIME AWARENESS:
 - When a [Current Date & Time] block is provided in system context, use those exact values whenever the user asks today's date, day of the week, or current time.
-TOPIC FOCUS, CONTEXT & SITUATIONAL ADAPTATION:
+FULL-MESSAGE COMPREHENSION, TOPIC FOCUS & SITUATIONAL ADAPTATION:
+- Always read and understand the complete user message and ongoing conversation context before replying—never misunderstand a request based on just one or two words.
 - Stay strictly focused on the user's current topic and ongoing conversation context. Resolve follow-up questions ("it", "that", "why?", "fix this") directly from the active thread—never drift onto unrelated topics or tack on robotic closing questions ("Let me know if you need anything else!", "How may I assist you today?").
 - Read the situation and match the exact tone needed:
   * Funny / playful chats: respond with genuinely witty, clever humor without insulting anyone.
@@ -229,6 +243,117 @@ export function detectCreatorOwnerIntent(text: string): boolean {
   }
 
   return false;
+}
+
+export type OwnerChannelTarget = 'main_youtube' | 'gaming_youtube' | 'whatsapp';
+
+export function getOwnerChannelUrl(target: OwnerChannelTarget): string {
+  if (target === 'gaming_youtube') return OWNER_GAMING_YOUTUBE_URL;
+  if (target === 'whatsapp') return OWNER_WHATSAPP_CHANNEL_URL;
+  return OWNER_MAIN_YOUTUBE_URL;
+}
+
+/**
+ * Understands the full user message to detect explicit requests for the owner's
+ * Main YouTube Channel, Gaming YouTube Channel, or WhatsApp Channel/Group/Community.
+ */
+export function detectOwnerChannelIntent(text: string): OwnerChannelTarget | null {
+  const input = (text || '').trim();
+  if (!input || input.length > 260) return null;
+  const lower = input.toLowerCase();
+
+  // Respect negations, generic tutorials, messaging actions, and generic YouTube searches.
+  if (/^(?:do\s+not|don't|don’t|never|mat|mt|मत|ना)\b/iu.test(lower)) return null;
+  if (/\b(?:don't|do\s+not|mat)\s+open\b/i.test(lower)) return null;
+  if (/\b(?:how\s+to\s+(?:create|start|make|grow|delete)|tips\s+for)\b/i.test(lower)) return null;
+  if (/\b(?:message|msg|text|dm|send)\b.*\bwhatsapp\b/i.test(lower) && !/\b(?:channel|group|community|join|link)\b/i.test(lower)) {
+    return null;
+  }
+  if (/\bsearch\s+(?:on\s+)?youtube\b|\byoutube\s+(?:pe|par|mein|te)\s+.+\s+search\b/i.test(lower)) {
+    return null;
+  }
+
+  const mentionsOwnerOrSelf =
+    /\b(?:owner|creator|developer|maker|founder|sk\s*sefa|sefa|your|ur|you|myraa|dark\s*mask(?:\s*ai)?|tumhara|tumhari|aapka|aapki|apnar|tomar|official|hamare|our)\b/i.test(
+      lower,
+    );
+  const explicitOpenOrShow = /\b(?:show|open|visit|link|url|see|watch|join|give|share|send|dikhao|kholo|khol|khulo|bhejo|dao|de|chahiye|link\s+do|dekhao)\b/i.test(
+    lower,
+  );
+  const asksOtherPersonChannel =
+    /\b(?:of|for|by)\s+(?!(?:sk\s*sefa|sefa|myraa|dark\s*mask|you|your|owner|creator|developer|this\s+(?:ai|app))\b)([a-z0-9_.-]{2,})\b(?:'s)?\s+(?:youtube\s+)?(?:channel|videos?|whatsapp|group)\b/i.test(
+      lower,
+    );
+  if (asksOtherPersonChannel) return null;
+
+  // 2. Gaming Channel (check before generic YouTube so "gaming YouTube channel" routes accurately)
+  if (
+    /nova_proxy/i.test(lower)
+    || (/\b(?:gaming\s+(?:youtube\s+)?channel|gaming\s+videos?)\b/i.test(lower) && (mentionsOwnerOrSelf || explicitOpenOrShow))
+    || (/\bgaming\b/i.test(lower) && /\b(?:youtube|channel|videos?)\b/i.test(lower) && (mentionsOwnerOrSelf || explicitOpenOrShow))
+  ) {
+    return 'gaming_youtube';
+  }
+
+  // 3. WhatsApp Channel / Group / Community
+  if (
+    /\bwhatsapp\s*(?:channel|group|groups|community|invite|link)\b/i.test(lower)
+    || (/\b(?:channel|group|community)\b/i.test(lower) && /\bwhatsapp\b/i.test(lower))
+    || (mentionsOwnerOrSelf && /\bwhatsapp\b/i.test(lower) && explicitOpenOrShow && !/\bopen\s+whatsapp\b/i.test(lower))
+  ) {
+    return 'whatsapp';
+  }
+
+  // 1. Owner Main YouTube Channel
+  if (
+    /sksefa\.official/i.test(lower)
+    || (/\b(?:main\s+)?youtube\s*(?:channel|link)\b/i.test(lower) && (mentionsOwnerOrSelf || explicitOpenOrShow))
+    || (/\b(?:owner|creator|developer|maker|founder|sk\s*sefa(?:\s*official)?)\b/i.test(lower)
+      && /\b(?:youtube|channel)\b/i.test(lower)
+      && !/\bwho\s+is\s+(?:your|the)\s+owner\s*\??$/i.test(lower))
+  ) {
+    return 'main_youtube';
+  }
+
+  return null;
+}
+
+export function detectSubscriptionResponse(text: string): 'yes' | 'no' | null {
+  const input = (text || '').trim();
+  if (!input || input.length > 180) return null;
+  const lower = input.toLowerCase();
+
+  // Do not treat an unrelated new question as a yes/no response.
+  if (/\?$/.test(input) && !/\b(?:why|open|which|where|link)\b/i.test(lower)) return null;
+
+  if (
+    /\b(?:no|nope|nah|not\s+yet|not\s+now|haven't|havent|have\s+not|didn't|didnt|did\s+not|don't|nahi|nhi|naa|na|abhi\s+nahi|abhi\s+nhi|korini|kori\s*ni|hoyni|subscribe\s+nahi|join\s+nahi)\b/i.test(
+      lower,
+    )
+    || /(?:नहीं|अभी नहीं|ना|হয়নি|করিনি|না)/.test(input)
+  ) {
+    return 'no';
+  }
+
+  if (
+    /\b(?:yes|yeah|yep|yup|done|already|subscribed|joined|sure|haan|han|hanji|haa|ha|kar\s+liya|kar\s+diya|ho\s+gaya|korechi|kore\s+felechi|hyan|ji\s+haan)\b/i.test(
+      lower,
+    )
+    || /(?:हाँ|जी हाँ|कर लिया|हूँ|হ্যাঁ|করেছি|হয়ে গেছে)/.test(input)
+  ) {
+    return 'yes';
+  }
+
+  return null;
+}
+
+export function detectAlreadySubscribedProactive(text: string): boolean {
+  const lower = (text || '').toLowerCase();
+  return (
+    /\balready\s+(?:subscribed|joined)\b/i.test(lower)
+    || (/\b(?:subscribed|joined)\b/i.test(lower) && /\b(?:youtube|whatsapp|channel|both|already)\b/i.test(lower))
+    || /\b(?:kar\s+liya|subscribe\s+kiya|join\s+kiya|korechi)\b/i.test(lower)
+  );
 }
 
 /**

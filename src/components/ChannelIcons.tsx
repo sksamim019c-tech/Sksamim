@@ -3,7 +3,8 @@ import React from 'react';
 export const BRAND_NAME = 'DARK MASK AI';
 export const DEVELOPER_CREDIT = 'SK SEFA OFFICIAL';
 export const YOUTUBE_CHANNEL_URL = 'https://youtube.com/@hackingcyber-q4s?si=Vmg_4FRyEMrYpVWd';
-export const FOUNDER_YOUTUBE_URL = 'https://youtube.com/@sksefa.official';
+export const FOUNDER_YOUTUBE_URL = 'https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo';
+export const GAMING_YOUTUBE_URL = 'https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d';
 export const WHATSAPP_GROUP_1_URL = 'https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2';
 export const WHATSAPP_GROUP_2_URL = 'https://chat.whatsapp.com/J0WvMT6gIBCKWGrpdoxgOj?s=cl&p=a&iam=2';
 

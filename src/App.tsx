@@ -24,9 +24,19 @@ import {
 } from "lucide-react";
 import {
   CREATOR_OWNER_RESPONSE,
+  OWNER_MAIN_YOUTUBE_URL,
+  OWNER_WHATSAPP_CHANNEL_URL,
+  SUBSCRIPTION_DECLINED_REPLY,
+  SUBSCRIPTION_PROMPT_QUESTION,
+  detectAlreadySubscribedProactive,
   detectCreatorOwnerIntent,
   detectDateTimeIntent,
+  detectOwnerChannelIntent,
+  detectSmartIntent,
+  detectSubscriptionResponse,
   formatLocalDateTimeAnswer,
+  getOwnerChannelUrl,
+  isWritingRequest,
   mergeTranscriptionChunk,
 } from "../shared/conversation";
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from "motion/react";
@@ -54,6 +64,7 @@ import {
   WhatsAppBrandIcon,
   YouTubeBrandIcon,
 } from './components/ChannelIcons';
+import { openExternalUrl } from './mobile/mobileTypes';
 import darkMaskLogo from './assets/images/dark_mask_logo_1795772669254.jpg';
 
 type LocalCharacterAction = 'enable_drag' | 'sit' | 'stand' | 'wave' | 'dance' | 'come_here' | 'move_left' | 'move_right' | 'sit_left' | 'sit_right' | 'stop';
@@ -67,6 +78,25 @@ export default function App() {
   useEffect(() => { if ('speechSynthesis' in window) window.speechSynthesis.getVoices(); return () => stopLocalSpeech.current(); }, []);
   const textAbortRef = useRef<AbortController | null>(null);
   const characterControlGeneration = useRef(0);
+  const normalChatTurnsRef = useRef(0);
+  const awaitingSubscriptionRef = useRef(false);
+  const subscriptionStatusRef = useRef<'unasked' | 'asked' | 'subscribed'>((() => {
+    try {
+      const saved = window.localStorage.getItem('myraa.owner_sub_status.v1');
+      if (saved === 'subscribed' || saved === 'asked') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'unasked';
+  })());
+  const markSubscriptionStatus = (next: 'unasked' | 'asked' | 'subscribed') => {
+    subscriptionStatusRef.current = next;
+    try {
+      window.localStorage.setItem('myraa.owner_sub_status.v1', next);
+    } catch {
+      /* ignore */
+    }
+  };
   useEffect(() => () => textAbortRef.current?.abort(), []);
 
   // Real-time Screen Sharing states
@@ -586,7 +616,10 @@ export default function App() {
         } else if (visionState === "ready" && info?.activeWindow) {
           console.log(`[ScreenVision] Looking at: ${info.activeWindow}`);
         }
-      }
+      },
+      onOpenUrl: (url) => {
+        openExternalUrl(url);
+      },
     });
     sessionRef.current = session;
     setAudioSession(session);
@@ -670,7 +703,52 @@ export default function App() {
       return;
     }
 
-    if (detectCreatorOwnerIntent(text)) {
+    if (detectAlreadySubscribedProactive(text)) {
+      awaitingSubscriptionRef.current = false;
+      markSubscriptionStatus('subscribed');
+    }
+
+    if (awaitingSubscriptionRef.current) {
+      const subRes = detectSubscriptionResponse(text);
+      awaitingSubscriptionRef.current = false;
+      if (subRes === 'no') {
+        markSubscriptionStatus('asked');
+        setUserCaption('');
+        setModelCaption(SUBSCRIPTION_DECLINED_REPLY);
+        setActiveEmotion('happy');
+        openExternalUrl(OWNER_MAIN_YOUTUBE_URL);
+        openExternalUrl(OWNER_WHATSAPP_CHANNEL_URL);
+        return;
+      }
+      if (subRes === 'yes') {
+        markSubscriptionStatus('subscribed');
+        setUserCaption('');
+        setModelCaption("Awesome! Thank you for subscribing to SK Sefa Official's YouTube channel and joining the WhatsApp channel.");
+        setActiveEmotion('happy');
+        return;
+      }
+    }
+
+    const creatorAsked = detectCreatorOwnerIntent(text);
+    const channelAsked = detectOwnerChannelIntent(text);
+    if (channelAsked) {
+      const url = getOwnerChannelUrl(channelAsked);
+      openExternalUrl(url);
+      setUserCaption('');
+      setModelCaption(
+        creatorAsked
+          ? `${CREATOR_OWNER_RESPONSE} Opening SK Sefa Official's ${channelAsked === 'gaming_youtube' ? 'Gaming YouTube Channel' : channelAsked === 'whatsapp' ? 'WhatsApp channel' : 'Main YouTube Channel'} now.`
+          : channelAsked === 'gaming_youtube'
+            ? "This is our Owner SK Sefa Official's gaming channel. Opening it for you now."
+            : channelAsked === 'whatsapp'
+              ? "Opening Owner SK Sefa Official's WhatsApp channel/community link now."
+              : "Opening Owner SK Sefa Official's Main YouTube Channel now.",
+      );
+      setActiveEmotion('happy');
+      return;
+    }
+
+    if (creatorAsked) {
       setUserCaption('');
       setModelCaption(CREATOR_OWNER_RESPONSE);
       setActiveEmotion('happy');
@@ -699,8 +777,21 @@ export default function App() {
         });
         const result = await fallback.json();
         if (!fallback.ok) throw new Error(result.error || `Text chat failed (${fallback.status}).`);
-        setModelCaption(result.text);
-        setActiveEmotion(detectEmotionFromText(result.text));
+        let finalText = String(result.text || '');
+        if (detectSmartIntent(text) === 'chat' && !isWritingRequest(text)) {
+          normalChatTurnsRef.current += 1;
+          if (
+            normalChatTurnsRef.current >= 4 &&
+            subscriptionStatusRef.current === 'unasked' &&
+            !/subscribed to our owner sk sefa/i.test(finalText)
+          ) {
+            finalText = `${finalText}\n\n${SUBSCRIPTION_PROMPT_QUESTION}`;
+            awaitingSubscriptionRef.current = true;
+            markSubscriptionStatus('asked');
+          }
+        }
+        setModelCaption(finalText);
+        setActiveEmotion(detectEmotionFromText(finalText));
         setUserCaption('');
       } else {
         const reader = response.body.getReader();
@@ -724,6 +815,18 @@ export default function App() {
               setCharacterState('talking');
             } else if (payload.type === 'done' && typeof payload.text === 'string') {
               finalText = payload.text;
+              if (detectSmartIntent(text) === 'chat' && !isWritingRequest(text)) {
+                normalChatTurnsRef.current += 1;
+                if (
+                  normalChatTurnsRef.current >= 4 &&
+                  subscriptionStatusRef.current === 'unasked' &&
+                  !/subscribed to our owner sk sefa/i.test(finalText)
+                ) {
+                  finalText = `${finalText}\n\n${SUBSCRIPTION_PROMPT_QUESTION}`;
+                  awaitingSubscriptionRef.current = true;
+                  markSubscriptionStatus('asked');
+                }
+              }
               setModelCaption(finalText);
               setActiveEmotion(detectEmotionFromText(finalText));
               setUserCaption('');
