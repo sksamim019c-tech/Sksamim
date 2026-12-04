@@ -80,11 +80,11 @@ test('detects Bengali, Hindi Devanagari, Hinglish and English accurately with sh
   const bnDirective = buildConversationDirective('ki korcho', 'hi-IN');
   assert.match(bnDirective, /English letters/i);
   assert.match(bnDirective, /NEVER reply in Hindi/i);
-  assert.match(bnDirective, /1 to 6 words MAX/i);
+  assert.match(bnDirective, /REPLY COMPLETENESS/i);
 
   const hiScriptDirective = buildConversationDirective('कैसे हो', 'hi-IN');
   assert.match(hiScriptDirective, /Devanagari script/i);
-  assert.match(hiScriptDirective, /1 to 6 words MAX/i);
+  assert.match(hiScriptDirective, /complete, meaningful/i);
 
   const hinglishDirective = buildConversationDirective('kya kar rahe ho', 'hi-IN');
   assert.match(hinglishDirective, /HINGLISH/i);
@@ -114,7 +114,7 @@ test('detects smart intents (video, song, funny, search, translate) and language
   assert.match(mediaDir, /verified YouTube links/i);
 
   const funnyDir = buildConversationDirective('koi mast joke sunao', 'hi-IN');
-  assert.match(funnyDir, /FUNNY MODE/i);
+  assert.match(funnyDir, /TONE & FUNNY MODE/i);
   assert.match(funnyDir, /never insult anyone/i);
 
   const overrideDir = buildConversationDirective('Banglay kotha bolo', 'hi-IN');
@@ -466,15 +466,15 @@ test('adapts tone situationally (business, technical, funny, normal), enforces t
   assert.equal(detectSmartIntent('ekta funny joke bolo bhai'), 'funny');
 
   const businessDir = buildConversationDirective('Prepare a client pricing proposal for tomorrow meeting', 'en-US');
-  assert.match(businessDir, /BUSINESS MODE/i);
-  assert.match(businessDir, /professional|executive/i);
+  assert.match(businessDir, /BUSINESS \/ PROFESSIONAL MODE/i);
+  assert.match(businessDir, /professional|clear/i);
 
   const techDir = buildConversationDirective('How do I fix a CORS error in Express server?', 'en-US');
   assert.match(techDir, /TECHNICAL MODE/i);
   assert.match(techDir, /accurate/i);
 
   const normalDir = buildConversationDirective('bhai kya haal hai', 'hi-IN');
-  assert.match(normalDir, /TOPIC & NATURAL MODE/i);
+  assert.match(normalDir, /TOPIC & NATURAL FRIEND MODE/i);
 
   const geminiClientTs = await fs.readFile('models/providers/gemini/client.ts', 'utf8');
   const routerTs = await fs.readFile('models/router.ts', 'utf8');

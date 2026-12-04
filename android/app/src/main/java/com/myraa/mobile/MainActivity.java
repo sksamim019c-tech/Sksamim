@@ -500,6 +500,7 @@ public class MainActivity extends Activity {
       "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
       "voiceName", prefs.getString("voiceName", "Aoede"),
       "speakingStyle", prefs.getString("speakingStyle", "natural"),
+      "personalityMode", GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)),
       "voicePitch", prefs.getInt("voicePitch", 0),
       "dndManual", prefs.getBoolean("dndManual", false),
       "fallbackAllowed", prefs.getBoolean("fallbackAllowed", true),
@@ -544,6 +545,7 @@ public class MainActivity extends Activity {
       "adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs),
       "memoryContactsCount", AutoReplyBrain.getContactMemoryCount(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
+      "personalityMode", AutoReplyBrain.getPersonalityMode(prefs),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
       "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
@@ -584,6 +586,7 @@ public class MainActivity extends Activity {
         final String voiceName = rawVoiceName.matches("[A-Za-z0-9_-]{1,40}") ? rawVoiceName : "Aoede";
         final String rawSpeakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "natural"));
         final String speakingStyle = Arrays.asList("natural", "anime").contains(rawSpeakingStyle) ? rawSpeakingStyle : "natural";
+        final String personalityMode = GeminiAccess.normalizePersonalityMode(input.optString("personalityMode", prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)));
         final String rawProactivity = input.optString("proactivity", prefs.getString("proactivity", "balanced"));
         final String proactivity = Arrays.asList("quiet", "balanced", "lively").contains(rawProactivity) ? rawProactivity : "balanced";
         final String rawBgModel = input.optString("backgroundModel", prefs.getString("backgroundModel", "auto"));
@@ -619,6 +622,7 @@ public class MainActivity extends Activity {
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
                   .putString("speakingStyle", speakingStyle)
+                  .putString("personalityMode", personalityMode)
                   .putString("proactivity", proactivity)
                   .putString("backgroundModel", backgroundModel)
                   .putInt("voicePitch", voicePitch)
@@ -849,6 +853,12 @@ public class MainActivity extends Activity {
           String rawMode = input.optString("ruleMode", "all");
           String validMode = ("only_selected".equals(rawMode) || "except_selected".equals(rawMode)) ? rawMode : "all";
           edit.putString(AutoReplyBrain.KEY_RULE_MODE, validMode);
+        }
+
+        if (input.has("personalityMode")) {
+          edit.putString(AutoReplyBrain.KEY_PERSONALITY_MODE, GeminiAccess.normalizePersonalityMode(
+            input.optString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)
+          ));
         }
 
         if (input.has("selectedConversations")) {
@@ -1272,15 +1282,23 @@ public class MainActivity extends Activity {
 
         String preferredLang = prefs.getString("language", "hi-IN");
         String speakingStyle = prefs.getString("speakingStyle", "natural");
+        String personalityMode = GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE));
         String proactivity = prefs.getString("proactivity", "balanced");
         String smartIntent = GeminiAccess.detectSmartIntent(text);
         String smartContextNote = "";
         boolean useGoogleSearch = "search".equals(smartIntent) || "website".equals(smartIntent);
         if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
           String ytQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
-          String ytUrl = AutoReplyBrain.searchYouTubeLink(ytQuery);
-          smartContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + ytQuery + "\": " + ytUrl
-            + "\nShare this exact verified link naturally in your reply. Never invent another video ID.";
+          AutoReplyBrain.VerifiedYouTubeResult ytResult = AutoReplyBrain.searchYouTubeVerified(ytQuery);
+          if (ytResult.verified) {
+            smartContextNote = "\nVERIFIED YOUTUBE VIDEO FOUND FOR \"" + ytQuery + "\": " + ytResult.url
+              + " (Title: \"" + ytResult.title + "\""
+              + (ytResult.authorName.isEmpty() ? "" : ", Channel: \"" + ytResult.authorName + "\"") + ")"
+              + "\nShare this exact verified YouTube link and title naturally in your reply. Never invent or alter any video ID.";
+          } else {
+            smartContextNote = "\nDIRECT VIDEO VERIFICATION UNAVAILABLE. YOUTUBE SEARCH LINK FOR \"" + ytQuery + "\": " + ytResult.url
+              + "\nShare this exact YouTube search URL honestly without inventing any video watch ID.";
+          }
         } else if ("website".equals(smartIntent)) {
           String webQuery = GeminiAccess.extractMediaSearchQuery(text, smartIntent);
           String verifiedLinks = AutoReplyBrain.searchWebsiteLinks(webQuery);
@@ -1306,8 +1324,8 @@ public class MainActivity extends Activity {
         String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
         String systemInstruction = "[Current Date & Time: " + nowDateTime + "]\n"
           + personality
-          + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity)
-          + GeminiAccess.buildTurnDirective(text, preferredLang)
+          + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity, personalityMode)
+          + GeminiAccess.buildTurnDirective(text, preferredLang, personalityMode)
           + smartContextNote
           + buildMemoryContextSnippet()
           + "\nDeveloper identity rule: If asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
@@ -1320,7 +1338,7 @@ public class MainActivity extends Activity {
         }
         final boolean writingTask = GeminiAccess.isWritingTask(text);
         final boolean structuredTask = writingTask || "technical".equals(smartIntent) || "business".equals(smartIntent);
-        final int maxTokens = writingTask ? 2048 : (structuredTask ? 1400 : (useGoogleSearch ? 768 : 512));
+        final int maxTokens = writingTask ? 2048 : (structuredTask ? 1400 : (useGoogleSearch ? 896 : 768));
         final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !structuredTask && !useGoogleSearch);
         final String reply = provider.streamReply(
           key,
@@ -1666,6 +1684,7 @@ public class MainActivity extends Activity {
           String voiceName = prefs.getString("voiceName", "Aoede");
           if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
           String speakingStyle = prefs.getString("speakingStyle", "natural");
+          String personalityMode = GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE));
           String preferredLanguage = prefs.getString("language", "hi-IN");
           String proactivity = prefs.getString("proactivity", "balanced");
           String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
@@ -1673,10 +1692,10 @@ public class MainActivity extends Activity {
             "backgroundLive", allowBackgroundLive,
             "instruction", "[Current Date & Time: " + nowDateTime + "]\n"
               + personality
-              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
+              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
               + buildMemoryContextSnippet()
-              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
-              + "\nYou are DARK MASK AI on Android. Respond immediately and naturally without filler intros or robotic closings. Always listen to and understand the user's COMPLETE message before replying—never jump to conclusions from 1 or 2 words. Stay strictly locked onto the user's current topic and resolve follow-ups ('that', 'why', 'uska') from context without drifting. Adapt your tone to the situation: funny/playful -> genuinely witty, business -> sharp and professional, technical -> accurate and clear, normal chat -> warm, natural, human. Automatically match Bengali script, Roman Bengali, Hindi script, Hinglish, or English—never force Hindi if the user speaks Bengali. Handle typos, short fragments, and voice-to-text mistakes effortlessly."
+              + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI friend aur assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
+              + "\nYou are DARK MASK AI on Android. Talk like a real warm, funny, respectful human friend—never like a stiff support bot. NEVER repeat default greetings like 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', or 'Kya chal raha hai?'. Always listen to the user's COMPLETE thought before replying and respond in one complete, meaningful answer (never cut off half-way). Stay on topic, understand playful teasing vs genuine anger (calm & smart with rude users, witty & friendly with playful friends, immediately empathetic if the user is upset). Automatically match Hindi Devanagari, Hinglish, mixed Hindi+English, Bengali script, Roman Banglish, or English—never force Hindi if someone speaks Bengali or English."
               + "\nOWNER CHANNELS & SUBSCRIPTION CHECK-IN: When asked for the owner's Main YouTube Channel, call mobile_action(action='open_url', channel='main_youtube'). When asked for the owner's gaming channel, gaming videos, or gaming YouTube channel, call mobile_action(action='open_url', channel='gaming_youtube'). When asked for the owner's WhatsApp channel, group, or community, call mobile_action(action='open_url', channel='whatsapp'). First have a normal conversation; after talking for a while (only once per conversation, and NEVER again if the user already subscribed and joined), naturally ask: \"Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?\" If the user says no, reply: \"Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.\" and call mobile_action(action='open_url', channel='subscribe_bundle')."
               + "\nUse the mobile_action tool for opening installed apps, opening owner links (open_url), checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
         });

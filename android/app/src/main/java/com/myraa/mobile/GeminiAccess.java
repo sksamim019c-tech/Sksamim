@@ -13,6 +13,7 @@ public final class GeminiAccess {
   public static final String OWNER_MAIN_YOUTUBE_URL = "https://youtube.com/@sksefa.official?si=jcT_USKQIToKz6Uo";
   public static final String OWNER_GAMING_YOUTUBE_URL = "https://youtube.com/@nova_proxy__.ios_007?si=pPDB5GM52cbdPs9d";
   public static final String OWNER_WHATSAPP_CHANNEL_URL = "https://chat.whatsapp.com/CIXDNgeHjgk9hAVH8PWWgm?s=cl&p=a&iam=2";
+  public static final String DEFAULT_PERSONALITY_MODE = "friendly";
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
@@ -362,11 +363,12 @@ public final class GeminiAccess {
       if (candidateModel == null || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) continue;
       boolean stripThinking = false;
       boolean stripTools = false;
-      for (int pass = 0; pass < 3; pass++) {
+      int ioRetries = 0;
+      for (int pass = 0; pass < 4; pass++) {
         JSONObject genConfig = new JSONObject()
           .put("maxOutputTokens", Math.max(256, maxOutputTokens));
         if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
-          genConfig.put("temperature", 0.45);
+          genConfig.put("temperature", 0.5);
         }
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
         JSONObject request = new JSONObject()
@@ -383,8 +385,8 @@ public final class GeminiAccess {
           if (observer != null) observer.opened(connection);
           connection.setInstanceFollowRedirects(false);
           connection.setRequestMethod("POST");
-          connection.setConnectTimeout(4000);
-          connection.setReadTimeout(16000);
+          connection.setConnectTimeout(6000);
+          connection.setReadTimeout(20000);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
           connection.setRequestProperty("x-goog-api-key", key);
@@ -416,6 +418,11 @@ public final class GeminiAccess {
           break;
         } catch (IOException ioError) {
           lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "Network request failed." : ioError.getMessage());
+          if (ioRetries < 1) {
+            ioRetries++;
+            try { Thread.sleep(240L); } catch (InterruptedException ignored) {}
+            continue;
+          }
           if (attempt + 1 >= candidateModels.size()) throw ioError;
           break;
         } finally {
@@ -710,10 +717,61 @@ public final class GeminiAccess {
     "\\b(kemon|kmn|kmno|kemne|kemni|kemno|korcho|korchho|korchi|korchhi|korbo|krbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|kortsi|kortesi|bhalo|valo|vlo|bhlo|bhalobashi|valobashi|valobasi|achen|acho|accho|achho|aso|achi|achhi|achis|acchi|asi|ami|tumi|tmi|tui|tor|apni|amake|amk|tomake|tmk|apnake|amar|amr|tomar|tmr|apnar|kothay|kothai|kothae|keno|kn|kno|ekhon|ekhn|ajke|aajke|kalke|hoyeche|hoyechhe|hoise|hocche|hoche|hobe|hbe|holo|gelo|hoyni|hoini|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|asho|esho|bolcho|bolchi|blcho|blchi|bolbo|bolecho|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|parina|parben|lagbe|lgbe|chai|chao|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|akta|duita|onek|kichu|kichhu|kisu|beshi|baje|shundor|sundor|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khbr|khabo|kheyecho|khaisos|khechis|ghum|ghumabo|ghumache|bari|barite|pagol|kire|ekdom|ektu|hyan|hean|thikache|thikase|byapar|bepar|tai\\s+na|taina|ki\\s+(?:kor|khabar|khobor|holo|hobe|re|bepar|byapar|chai|lagbe)|ar\\s+ki)\\b";
 
   private static final String HINGLISH_REGEX =
-    "\\b(kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja)\\b";
+    "\\b(kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja|mein|ghar|parivar)\\b";
 
   private static final String ENGLISH_REGEX =
-    ".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings)\\b.*";
+    ".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings|family|feeling|tired|friends)\\b.*";
+
+  public static String normalizePersonalityMode(String raw) {
+    if (raw == null) return DEFAULT_PERSONALITY_MODE;
+    String val = raw.trim().toLowerCase(Locale.ROOT);
+    if ("normal".equals(val) || "friendly".equals(val) || "funny".equals(val) || "roast".equals(val) || "professional".equals(val)) {
+      return val;
+    }
+    return DEFAULT_PERSONALITY_MODE;
+  }
+
+  public static String detectSenderBehavior(String text) {
+    if (text == null || text.trim().isEmpty()) return "neutral";
+    String lower = text.toLowerCase(Locale.ROOT);
+    boolean hasPlayfulMarker = text.contains("\uD83D\uDE02") || text.contains("\uD83E\uDD23")
+      || text.contains("\uD83D\uDE1C") || text.contains("\uD83D\uDE0E") || text.contains("\uD83D\uDE0F")
+      || lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|tease|shayari|meme|noob)\\b.*");
+    boolean hasHostileInsult = lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|dimag\\s+kharab|dimag\\s+mat\\s+kha|aukat|get\\s+lost|go\\s+to\\s+hell)\\b.*")
+      || text.matches(".*(?:बकवास|बेवकूफ|चुप\\s*कर|निकल\\s*यहाँ|गधा|পাগল\\s+নাকি|বাজে\\s+বকছো|চুপ\\s+কর).*");
+    if (hasHostileInsult && !hasPlayfulMarker) return "rude";
+    if (lower.matches(".*\\b(sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\\s+away|failed|lost\\s+my\\s+job|serious|mon\\s+kharap|kosto|dukho|khub\\s+kharap)\\b.*")
+        || text.matches(".*(?:परेशान|दुखी|उदास|तबीयत\\s*खराब|मन\\s*खराब|হাসপাতাল|মন\\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ).*")) {
+      return "serious";
+    }
+    if (lower.matches(".*\\b(family|parents|mom|mum|mother|dad|father|mummy|papa|maa|baba|brother|sister|bhai|behen|didi|dada|bhabhi|chacha|mama|wife|husband|home|ghar|parivar|bari|barite)\\b.*")
+        || text.matches(".*(?:घर\\s*(?:पर|में)|मम्मी|पापा|परिवार|माँ|বাড়ি|পরিবার|মা|বাবা).*")) {
+      return "family";
+    }
+    if (hasPlayfulMarker) return "playful";
+    if (lower.matches(".*\\b(please|pls|plz|thank\\s+you|thanks|thx|tysm|kindly|sir|madam|ma'?am|ji|namaste|nomoshkar|shukriya|dhanyawad|dhonnobad|respect|appreciate|grateful)\\b.*")
+        || text.matches(".*(?:नमस्ते|शुक्रिया|धन्यवाद|নমস্কার|ধন্যবাদ).*")) {
+      return "respectful";
+    }
+    return "neutral";
+  }
+
+  public static String buildPersonalityModeDirective(String personalityMode) {
+    String mode = normalizePersonalityMode(personalityMode);
+    if ("normal".equals(mode)) {
+      return "PERSONALITY MODE (NORMAL): Be natural, balanced, friendly, and conversational like a thoughtful human without overdoing jokes or corporate stiffness.";
+    }
+    if ("funny".equals(mode)) {
+      return "PERSONALITY MODE (FUNNY): Be upbeat, witty, and playfully entertaining with fresh humor and clever comebacks (never insult anyone, and switch to genuine empathy if the user is sad or serious).";
+    }
+    if ("roast".equals(mode)) {
+      return "PERSONALITY MODE (ROAST): Enjoy light-hearted playful roasting and sharp witty comebacks in banter—keep it fun and respectful underneath, never use slurs or threats, and switch to empathy if the user is serious.";
+    }
+    if ("professional".equals(mode)) {
+      return "PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful executive clarity suited for work or business—avoid slang while staying warm and natural.";
+    }
+    return "PERSONALITY MODE (FRIENDLY): Talk like a warm, caring, relaxed close friend—genuinely interested, supportive, lighthearted when fitting, respectful, and never sounding like a support bot or corporate assistant.";
+  }
 
   public static String detectIncomingLanguage(String text, String preferredLanguage) {
     if (text != null && !text.trim().isEmpty()) {
@@ -788,59 +846,70 @@ public final class GeminiAccess {
   }
 
   public static String buildTurnDirective(String userText, String preferredLanguage) {
+    return buildTurnDirective(userText, preferredLanguage, DEFAULT_PERSONALITY_MODE);
+  }
+
+  public static String buildTurnDirective(String userText, String preferredLanguage, String personalityMode) {
     String langOverride = detectRequestedLanguageOverride(userText);
     String smartIntent = detectSmartIntent(userText);
+    String behavior = detectSenderBehavior(userText);
+    String activeMode = normalizePersonalityMode(personalityMode);
     String lang = detectIncomingLanguage(userText, preferredLanguage);
     boolean writing = isWritingTask(userText);
-    int words = countWords(userText);
     String langLine;
     if (langOverride != null) {
       langLine = "ACTIVE TURN LANGUAGE (USER REQUESTED): Reply/translate strictly in " + langOverride + ".";
     } else if ("bn_script".equals(lang)) {
-      langLine = "ACTIVE TURN LANGUAGE (BENGALI SCRIPT): Reply strictly in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তুমি?'). NEVER reply in Hindi or Roman letters!";
+      langLine = "ACTIVE TURN LANGUAGE (BENGALI SCRIPT): Reply strictly in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তোমার দিন কেমন কাটছে?'). NEVER reply in Hindi or Roman letters!";
     } else if ("bn".equals(lang)) {
-      langLine = "ACTIVE TURN LANGUAGE (ROMAN BENGALI): Reply strictly in Bengali written in English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER force Hindi!";
+      langLine = "ACTIVE TURN LANGUAGE (ROMAN BENGALI): Reply strictly in Bengali written in English letters (Romanized Bengali / Banglish). NEVER force Hindi!";
     } else if ("hi_script".equals(lang)) {
       langLine = "ACTIVE TURN LANGUAGE (HINDI): Reply strictly in natural Hindi using Devanagari script (हिन्दी).";
     } else if ("en".equals(lang)) {
       langLine = "ACTIVE TURN LANGUAGE (ENGLISH): Reply strictly in clear, natural English.";
     } else {
-      langLine = "ACTIVE TURN LANGUAGE (HINGLISH): Reply strictly in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
+      langLine = "ACTIVE TURN LANGUAGE (HINGLISH / MIXED HINDI+ENGLISH): Reply strictly in natural Hinglish matching the user's Hindi+English blend. NEVER switch to Bengali or Devanagari.";
     }
 
-    String intentLine = "";
-    if ("funny".equals(smartIntent)) {
-      intentLine = "\nTONE & FUNNY MODE: Match with lighthearted, genuinely witty humor or a short clean joke—never insult anyone or sound robotic.";
-    } else if ("business".equals(smartIntent)) {
-      intentLine = "\nBUSINESS MODE: Respond with sharp, professional, structured, courteous clarity suited to work/client discussions—no casual slang or off-topic chatter.";
+    String intentLine;
+    if ("serious".equals(behavior)) {
+      intentLine = "\nEMPATHETIC SERIOUS MODE: User is dealing with a serious, sad, or stressful situation. Drop all jokes/roasting right now—respond with genuine warmth, calm empathy, and complete clarity.";
+    } else if ("rude".equals(behavior)) {
+      intentLine = "\nRESPECT & POISE MODE: User sounds genuinely rude or harsh (not playful teasing). Stay calm, confident, intelligent, and composed—set a firm or witty boundary without ever using profanity, slurs, or threats.";
+    } else if ("family".equals(behavior)) {
+      intentLine = "\nFAMILY & WARMTH MODE: User mentioned family or home. Respond warmly, genuinely, and respectfully—chat naturally without prying.";
     } else if ("technical".equals(smartIntent)) {
       intentLine = "\nTECHNICAL MODE: Give a precise, accurate, actionable technical answer (exact cause, verified fix, or clean code/steps). Never guess APIs or pad with fluff.";
+    } else if ("business".equals(smartIntent) || "professional".equals(activeMode)) {
+      intentLine = "\nBUSINESS / PROFESSIONAL MODE: Respond with sharp, polite, structured clarity suited to work/client discussions—no casual slang or off-topic chatter.";
     } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
       intentLine = "\nMEDIA MODE: Help with the requested video or song; share ONLY verified YouTube links provided in context/search or an honest YouTube search URL—never invent fake watch IDs.";
     } else if ("search".equals(smartIntent)) {
       intentLine = "\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.";
+    } else if ("funny".equals(smartIntent) || "playful".equals(behavior) || "funny".equals(activeMode) || "roast".equals(activeMode)) {
+      intentLine = "roast".equals(activeMode)
+        ? "\nTONE & ROAST MODE: Match their banter with friendly playful roasting and clever witty comebacks—never cross into cruelty or repeat old jokes."
+        : "\nTONE & FUNNY MODE: Match with lighthearted, genuinely witty humor, relatable jokes, or clever banter—never insult anyone or repeat old jokes.";
     } else {
-      intentLine = "\nTOPIC & NATURAL MODE: Stay strictly focused on the current topic using conversation context, responding clearly and naturally like a smart human—no robotic filler or unrelated tangents.";
+      intentLine = "\nTOPIC & NATURAL FRIEND MODE: Understand the full message meaning and reply naturally on the user's exact topic like a close friend—NEVER reply with repetitive default lines ('How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', 'kya chal raha hai?').";
     }
 
     String modeLine;
     if (writing) {
-      modeLine = "TASK MODE (AUTOMATIC WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions.";
+      modeLine = "TASK MODE (COMPLETE WRITING): Generate the complete, ready-to-send draft right away in the right context and tone without filler explanations or extra questions.";
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
-      modeLine = "LENGTH RULE: Be crisp, structured, and complete enough to answer accurately without fluff or arbitrary cutoff.";
-    } else if ("funny".equals(smartIntent)) {
-      modeLine = "LENGTH RULE: Keep the joke or witty reply crisp, punchy, and natural (1-2 short lines).";
-    } else if (words <= 3) {
-      modeLine = "LENGTH RULE: User sent only " + words + " word(s). Reply in 1 ultra-short natural line (1 to 6 words max). Zero paragraphs, zero repeated filler questions.";
-    } else if (words <= 10) {
-      modeLine = "LENGTH RULE: Reply in 1 short, natural sentence (max ~15 words) matching the user's length. Do not repeat earlier questions.";
+      modeLine = "REPLY COMPLETENESS: Give a crisp, structured, complete answer in a cohesive message without fluff or arbitrary cutoff.";
     } else {
-      modeLine = "LENGTH RULE: Keep replies concise, direct, and natural (1-2 crisp sentences on the active topic; no rambling or repetition).";
+      modeLine = "REPLY COMPLETENESS: Deliver ONE complete, clear, meaningful human-like response so the user clearly understands you—never cut off mid-thought, split replies awkwardly, repeat earlier questions, or tack on robotic sign-off questions.";
     }
-    return "\n" + langLine + intentLine + "\n" + modeLine;
+    return "\n" + buildPersonalityModeDirective(activeMode) + "\n" + langLine + intentLine + "\n" + modeLine;
   }
 
   public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity) {
+    return buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, DEFAULT_PERSONALITY_MODE);
+  }
+
+  public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity, String personalityMode) {
     String langRule;
     if ("bn-IN".equals(preferredLanguage)) {
       langRule = "Preferred default language: Bengali using English letters (or Bengali script when user writes বাংলা).";
@@ -850,36 +919,35 @@ public final class GeminiAccess {
       langRule = "Default language when ambiguous: Hinglish (Hindi using English letters). Never force Hindi if the user writes or speaks Bengali.";
     }
     String styleRule = "anime".equals(speakingStyle)
-      ? "Voice/persona style: Warm, expressive, friendly, witty, natural human-like assistant."
-      : "Voice/persona style: Natural, calm, articulate, realistic, and deeply helpful.";
+      ? "Voice/persona style: Warm, expressive, friendly, witty, natural human-like friend."
+      : "Voice/persona style: Natural, calm, warm, articulate, and genuinely human-like.";
     String chattyRule = "quiet".equals(proactivity)
-      ? "Keep answers ultra-short and direct with zero extra chatter."
+      ? "Keep answers focused and clear without unnecessary filler."
       : "lively".equals(proactivity)
-        ? "Be warm, witty, and natural while keeping replies concise and free of repetition."
-        : "Keep conversations warm, clear, and natural, responding directly to greetings (like 'Hello! How can I help you today?') and matching the user's length.";
-    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Introduce yourself only when asked/appropriate—never repeat it in every reply."
+        ? "Be warm, witty, genuinely interested, and conversational without ever repeating the same greetings."
+        : "Keep conversations warm, relaxed, meaningful, and natural like talking with a smart real friend.";
+    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" (in the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Never provide any different creator name. Introduce yourself only when asked or appropriate—never repeat it in every reply."
       + "\nOFFICIAL OWNER SK SEFA OFFICIAL LINKS:"
       + "\n- Main YouTube Channel: " + OWNER_MAIN_YOUTUBE_URL
       + "\n- Gaming YouTube Channel: " + OWNER_GAMING_YOUTUBE_URL
       + "\n- WhatsApp Channel / Group / Community: " + OWNER_WHATSAPP_CHANNEL_URL
       + "\n" + langRule
+      + "\n" + buildPersonalityModeDirective(personalityMode)
       + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES (5 MODES):"
       + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."
       + "\n- Bengali Script (বাংলা লিপি like 'কেমন আছো'): Reply strictly in natural Bengali script (বাংলা লিপি). NEVER switch to Hindi!"
       + "\n- Roman Bengali / Banglish (like 'kemon acho', 'ki korcho', 'ami bhalo achi'): Reply strictly in Bengali using English letters (Bengali transliteration). NEVER force Hindi!"
       + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
-      + "\n- Hinglish (Hindi in English letters like 'kaise ho', 'kya haal hai', 'pagal'): Reply strictly in natural Hinglish."
+      + "\n- Hinglish / Mixed Hindi+English (like 'kaise ho', 'aaj office mein bahut kaam tha yaar'): Understand the complete blend effortlessly and reply in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
-      + "\nTOPIC FOCUS, FULL-MESSAGE COMPREHENSION & SITUATIONAL TONE:"
-      + "\n- FULL-MESSAGE COMPREHENSION: Read and understand the user's COMPLETE message and ongoing context before answering—never jump to conclusions from 1 or 2 isolated words."
-      + "\n- TOPIC LOCK & CONTEXT: Stay focused strictly on the user's current topic and active thread context. Resolve short follow-ups directly; never switch topics randomly or tack on robotic assistant sign-offs ('How may I assist you?', 'Let me know if you need anything else!')."
-      + "\n- SITUATIONAL TONE: Funny conversations -> lighthearted witty humor without insulting anyone; business discussions -> sharp, polite, professional structure with zero slang; technical questions -> accurate, step-by-step verified solutions; normal conversations -> relaxed, intelligent, clear, and human-like."
-      + "\n- Match casual user word count: 1-3 word casual messages get 1-6 word replies unless sharing a requested joke, verified answer, business/technical explanation, or date/time."
-      + "\n- VIDEO & SONG LINKS: Only share verified YouTube URLs provided in prompt/search context or an honest YouTube search link. NEVER invent fake video IDs."
+      + "\nNATURAL HUMAN CONVERSATION, ANTI-REPETITION & RESPECT:"
+      + "\n- FULL-MESSAGE COMPREHENSION: Understand the user's complete message, mood, jokes, teasing, serious worries, and ongoing chat context before replying."
+      + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Kya chal raha hai?', or 'Sab theek?' as default replies. Use varied contextual starters (asking naturally about family, home, or daily life only when relevant—never mechanical or prying)."
+      + "\n- RESPECT & HUMOR BALANCE: Distinguish friendly teasing/banter from genuine anger or hostility. Match lighthearted teasing with clever jokes or playful roasting; respond empathetically if the user is serious/upset; respond calmly, confidently, and respectfully (never abusive or insulting) if someone is rude."
+      + "\n- COMPLETE & MEANINGFUL REPLIES: Always write one complete, clear reply that makes complete sense on its own—never leave cut-off fragments, split thoughts, repeat information, or tack on robotic customer-support closings."
+      + "\n- VIDEO & SONG LINKS: Only share verified YouTube URLs provided in prompt/search context (preferring official videos) or an honest YouTube search link. NEVER invent fake video IDs."
       + "\n- DATE & TIME HONESTY: Use the real current date/time provided in context when asked about today's date, day, or time."
-      + "\n- HONESTY: Never invent facts or claim unavailable info; say honestly if something isn't available."
-      + "\n- Never repeat the same question or phrase across replies (never repeat 'kya chal raha hai?', 'sab theek?', or invent excuses like 'thoda busy tha')."
-      + "\n- Understand typos, voice misspellings, short commands, and incomplete sentences seamlessly using context."
+      + "\n- Understand typos, voice misspellings, short commands, and mixed-language slang seamlessly."
       + "\n- AUTOMATIC WRITING: When asked to write a message, reply, caption, description, or email, create the complete, ready-to-send text immediately."
       + "\n" + styleRule
       + "\n" + chattyRule;

@@ -65,6 +65,17 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   public void onListenerConnected() {
     super.onListenerConnected();
     listenerConnected = true;
+    try {
+      SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+      if (prefs.getBoolean("whatsappAutoReplyEnabled", true) && AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
+        Intent fgIntent = new Intent(this, AutoReplyForegroundService.class);
+        if (Build.VERSION.SDK_INT >= 26) {
+          startForegroundService(fgIntent);
+        } else {
+          startService(fgIntent);
+        }
+      }
+    } catch (Exception ignored) {}
     notifyStateChanged();
   }
 
@@ -115,7 +126,6 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final Notification.Action replyAction = findReplyAction(notification);
     final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
     if (replyAction == null && extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null) return;
-    if (replyAction == null && autoSend && (sbn.getTag() == null || sbn.getTag().trim().isEmpty())) return;
 
     final String rawTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_TITLE));
     final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
@@ -272,34 +282,53 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     String selfName = readCharSeq(extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)).toLowerCase(Locale.ROOT);
     Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
     if (messages != null && messages.length > 0) {
-      Parcelable last = messages[messages.length - 1];
-      if (last instanceof Bundle) {
-        Bundle msgBundle = (Bundle) last;
-        String text = readCharSeq(msgBundle.getCharSequence("text"));
-        long time = msgBundle.getLong("time", fallbackWhen);
-        String msgSender = "";
-        if (Build.VERSION.SDK_INT >= 28) {
-          Parcelable personObj = msgBundle.getParcelable("sender_person");
-          if (personObj instanceof Person) {
-            CharSequence pName = ((Person) personObj).getName();
-            if (pName != null) msgSender = pName.toString().trim().toLowerCase(Locale.ROOT);
+      StringBuilder merged = new StringBuilder();
+      long latestTime = fallbackWhen;
+      boolean lastFromSelf = false;
+      int collected = 0;
+      int firstIndex = Math.max(0, messages.length - 4);
+      int startIndex = firstIndex;
+      for (int i = messages.length - 1; i >= firstIndex; i--) {
+        Parcelable item = messages[i];
+        if (!(item instanceof Bundle)) continue;
+        Bundle msgBundle = (Bundle) item;
+        boolean itemSelf = isMessageFromSelf(msgBundle, selfName);
+        if (i == messages.length - 1) {
+          lastFromSelf = itemSelf;
+          long t = msgBundle.getLong("time", fallbackWhen);
+          if (t > 0) latestTime = t;
+          if (itemSelf) break;
+          startIndex = i;
+        } else if (itemSelf) {
+          break;
+        } else {
+          startIndex = i;
+        }
+      }
+      if (!lastFromSelf) {
+        for (int i = startIndex; i < messages.length && collected < 4; i++) {
+          Parcelable item = messages[i];
+          if (!(item instanceof Bundle)) continue;
+          Bundle msgBundle = (Bundle) item;
+          if (isMessageFromSelf(msgBundle, selfName)) continue;
+          String partText = readCharSeq(msgBundle.getCharSequence("text"));
+          if (partText.isEmpty() || AutoReplyBrain.isSystemStatusMessage("", partText)) continue;
+          if (merged.length() > 0) merged.append("\n");
+          merged.append(partText);
+          long t = msgBundle.getLong("time", 0L);
+          if (t > 0) latestTime = t;
+          collected++;
+        }
+        if (merged.length() > 0) {
+          return new IncomingPayload(merged.toString(), latestTime > 0 ? latestTime : fallbackWhen, false);
+        }
+      } else {
+        Parcelable last = messages[messages.length - 1];
+        if (last instanceof Bundle) {
+          String text = readCharSeq(((Bundle) last).getCharSequence("text"));
+          if (!text.isEmpty()) {
+            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true);
           }
-        }
-        if (msgSender.isEmpty()) {
-          msgSender = readCharSeq(msgBundle.getCharSequence("sender")).toLowerCase(Locale.ROOT);
-        }
-        boolean fromSelf = !msgSender.isEmpty() && (
-          msgSender.equals("you")
-          || msgSender.equals("me")
-          || msgSender.equals("আপনি")
-          || msgSender.equals("তুমি")
-          || msgSender.equals("আমি")
-          || msgSender.equals("आप")
-          || msgSender.equals("मैं")
-          || (!selfName.isEmpty() && msgSender.equals(selfName))
-        );
-        if (!text.isEmpty()) {
-          return new IncomingPayload(text, time > 0 ? time : fallbackWhen, fromSelf);
         }
       }
     }
@@ -308,6 +337,30 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
     if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false);
     return null;
+  }
+
+  private static boolean isMessageFromSelf(Bundle msgBundle, String selfName) {
+    String msgSender = "";
+    if (Build.VERSION.SDK_INT >= 28) {
+      Parcelable personObj = msgBundle.getParcelable("sender_person");
+      if (personObj instanceof Person) {
+        CharSequence pName = ((Person) personObj).getName();
+        if (pName != null) msgSender = pName.toString().trim().toLowerCase(Locale.ROOT);
+      }
+    }
+    if (msgSender.isEmpty()) {
+      msgSender = readCharSeq(msgBundle.getCharSequence("sender")).toLowerCase(Locale.ROOT);
+    }
+    return !msgSender.isEmpty() && (
+      msgSender.equals("you")
+      || msgSender.equals("me")
+      || msgSender.equals("আপনি")
+      || msgSender.equals("তুমি")
+      || msgSender.equals("আমি")
+      || msgSender.equals("आप")
+      || msgSender.equals("मैं")
+      || (!selfName.isEmpty() && msgSender.equals(selfName))
+    );
   }
 
   public static String canonicalSenderName(String raw) {

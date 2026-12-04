@@ -11,12 +11,14 @@
 import path from "node:path";
 import { readJsonFile, writeJsonFile } from "../shared/jsonFile";
 import { normalizeUpperBodyModels, type UpperBodyPhysicsTuning } from '../shared/upperBodyPhysics';
+import { DEFAULT_PERSONALITY_MODE, normalizePersonalityMode, type PersonalityMode } from '../shared/conversation';
 
 export interface AppSettings {
   version: 3;
   onboardingComplete: boolean;
   behavior: {
     proactivity: "quiet" | "balanced" | "lively";
+    personalityMode: PersonalityMode;
     awayCheckin: boolean;
     returnGreeting: boolean;
     awayAfterMin: number;
@@ -114,6 +116,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   onboardingComplete: false,
   behavior: {
     proactivity: "balanced",
+    personalityMode: DEFAULT_PERSONALITY_MODE,
     awayCheckin: true,
     returnGreeting: true,
     awayAfterMin: 5,
@@ -213,6 +216,7 @@ export function normalizeSettings(input: unknown, base: AppSettings = DEFAULT_AP
     onboardingComplete: bool(raw.onboardingComplete, d.onboardingComplete),
     behavior: {
       proactivity: oneOf(b.proactivity, ["quiet", "balanced", "lively"] as const, d.behavior.proactivity),
+      personalityMode: normalizePersonalityMode(b.personalityMode ?? d.behavior.personalityMode),
       awayCheckin: bool(b.awayCheckin, d.behavior.awayCheckin),
       returnGreeting: bool(b.returnGreeting, d.behavior.returnGreeting),
       awayAfterMin: clamp(b.awayAfterMin, 2, 60, d.behavior.awayAfterMin),

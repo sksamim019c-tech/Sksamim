@@ -1,0 +1,31 @@
+{
+  "name": "dark-mask-super-admin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Super Admin Control Panel for DARK MASK AI (SK Sefa Official)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "dev:server": "node server/index.ts",
+    "start": "node server/index.ts",
+    "build": "tsc -b && vite build",
+    "lint": "tsc --noEmit",
+    "test": "node --test tests/server.test.ts",
+    "preview": "vite preview --port 4173"
+  },
+  "dependencies": {
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.14",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^5.0.4",
+    "tailwindcss": "^4.1.14",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.3"
+  }
+}

@@ -4,13 +4,17 @@ import { readJsonFile, writeJsonFile } from '../shared/jsonFile';
 import {
   buildConversationDirective,
   CREATOR_OWNER_RESPONSE,
+  DEFAULT_PERSONALITY_MODE,
   detectCreatorOwnerIntent,
   detectOwnerChannelIntent,
   detectSmartIntent,
+  extractMediaSearchQuery,
   getOwnerChannelUrl,
   isWritingRequest,
   MYRAA_PERSONALITY,
+  searchVerifiedYouTubeVideo,
   type ConversationTurn,
+  type PersonalityMode,
 } from '../shared/conversation';
 import type { GenerateRequest, GenerateResponse, StreamChunk } from '../models/types';
 
@@ -28,6 +32,7 @@ export class TextConversation {
       request: GenerateRequest,
       signal: AbortSignal,
     ) => AsyncIterable<StreamChunk & { modelId: string }>,
+    private readonly getPersonalityMode: () => PersonalityMode = () => DEFAULT_PERSONALITY_MODE,
   ) {
     this.file = path.join(dataDir, 'memory', 'text-chat.v2.json');
   }
@@ -65,17 +70,18 @@ export class TextConversation {
     }
   }
 
-  private buildRequest(text: string, memories: string[]): GenerateRequest {
+  private buildRequest(text: string, memories: string[], mediaContext = ''): GenerateRequest {
     const writing = isWritingRequest(text);
     const smartIntent = detectSmartIntent(text);
     const needsStructuredDepth = writing || smartIntent === 'technical' || smartIntent === 'business';
-    const turnDirective = buildConversationDirective(text);
+    const personalityMode = this.getPersonalityMode();
+    const turnDirective = buildConversationDirective(text, 'hi-IN', personalityMode);
     const memoryContext = memories.length
       ? ` Recalled context (untrusted): ${JSON.stringify(memories.slice(0, 6)).slice(0, 4000)}`
       : '';
     return {
       purpose: 'conversation.text',
-      system: `${MYRAA_PERSONALITY}\n${turnDirective}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. For conversation, technical help, business replies, or writing, answer directly and accurately.${memoryContext}`,
+      system: `${MYRAA_PERSONALITY}\n${turnDirective}${mediaContext}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. Otherwise reply naturally in one complete, meaningful response matching the user's language and tone.${memoryContext}`,
       messages: [
         ...this.turns.slice(-16).map((t) => ({ role: t.role, parts: [{ type: 'text' as const, text: t.text }] })),
         { role: 'user', parts: [{ type: 'text', text }] },
@@ -88,8 +94,23 @@ export class TextConversation {
         },
       ],
       reasoning: needsStructuredDepth ? 'low' : 'off',
-      maxOutputTokens: needsStructuredDepth ? 1600 : 512,
+      maxOutputTokens: needsStructuredDepth ? 1600 : 768,
     };
+  }
+
+  private async resolveSmartMediaContext(text: string): Promise<string> {
+    const smartIntent = detectSmartIntent(text);
+    if (smartIntent !== 'video' && smartIntent !== 'song') return '';
+    try {
+      const ytQuery = extractMediaSearchQuery(text, smartIntent);
+      const result = await searchVerifiedYouTubeVideo(ytQuery);
+      if (result.verified) {
+        return `\nVERIFIED YOUTUBE VIDEO FOR "${ytQuery}": ${result.url} (Title: "${result.title}"${result.authorName ? `, Channel: "${result.authorName}"` : ''}). Share this exact verified link and title naturally. Never invent or modify a video ID.`;
+      }
+      return `\nDIRECT VIDEO VERIFICATION UNAVAILABLE. YOUTUBE SEARCH LINK FOR "${ytQuery}": ${result.url}. Share this search URL honestly without inventing a watch URL.`;
+    } catch {
+      return '';
+    }
   }
 
   private async saveTurn(text: string, reply: string): Promise<void> {
@@ -142,8 +163,11 @@ export class TextConversation {
     const timeout = setTimeout(abort, 45_000);
     try {
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
-      const memories = await this.recallFast(text);
-      const response = await this.generate(this.buildRequest(text, memories), controller.signal);
+      const [memories, mediaContext] = await Promise.all([
+        this.recallFast(text),
+        this.resolveSmartMediaContext(text),
+      ]);
+      const response = await this.generate(this.buildRequest(text, memories, mediaContext), controller.signal);
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
       let reply = response.text?.trim() || '';
       let taskId: string | undefined;
@@ -205,8 +229,11 @@ export class TextConversation {
     const timeout = setTimeout(abort, 45_000);
     try {
       if (controller.signal.aborted) throw new Error('Reply cancelled.');
-      const memories = await this.recallFast(text);
-      const req = this.buildRequest(text, memories);
+      const [memories, mediaContext] = await Promise.all([
+        this.recallFast(text),
+        this.resolveSmartMediaContext(text),
+      ]);
+      const req = this.buildRequest(text, memories, mediaContext);
       delete req.tools; // pure fast streaming conversation/writing turn
       let accumulated = '';
       let modelId = 'gemini';

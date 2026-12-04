@@ -163,6 +163,7 @@ export class MyraaRuntime {
       (goal) => this.manager.start(goal, 'text').id,
       (query) => options.recall(query, 6),
       (request, signal) => this.router.stream('conversation', request, { signal, timeoutMs: 35_000 }),
+      () => this.currentSettings.behavior.personalityMode,
     );
   }
 

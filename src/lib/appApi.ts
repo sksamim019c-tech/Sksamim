@@ -5,6 +5,7 @@
  * `saveProviderKey`, which posts the key once and keeps no copy.
  */
 import type { UpperBodyPhysicsTuning } from '../../shared/upperBodyPhysics';
+import type { PersonalityMode } from '../../shared/conversation';
 
 // ---- tasks ------------------------------------------------------------------------------
 
@@ -118,6 +119,7 @@ export interface AppSettings {
   onboardingComplete: boolean;
   behavior: {
     proactivity: "quiet" | "balanced" | "lively";
+    personalityMode?: PersonalityMode;
     awayCheckin: boolean;
     returnGreeting: boolean;
     awayAfterMin: number;

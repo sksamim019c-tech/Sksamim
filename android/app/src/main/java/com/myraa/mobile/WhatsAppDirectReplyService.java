@@ -148,7 +148,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     if (normIncoming.isEmpty()) return;
 
     // If our own reply just landed as a bubble, skip immediately.
-    if (AutoReplyBrain.hasRecentSentEcho(chatKey, incomingText)) {
+    if (AutoReplyBrain.hasRecentSentEcho(prefs, chatKey, incomingText)) {
       baselineByChat.put(chatKey, normIncoming);
       return;
     }

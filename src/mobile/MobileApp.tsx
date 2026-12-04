@@ -1274,6 +1274,10 @@ export default function MobileApp() {
           voiceName: typeof payload.voiceName === 'string' ? payload.voiceName : nativeStateRef.current.voiceName,
           speakingStyle:
             (payload.speakingStyle as NativeState['speakingStyle']) || nativeStateRef.current.speakingStyle,
+          personalityMode:
+            (payload.personalityMode as NativeState['personalityMode']) ||
+            nativeStateRef.current.personalityMode ||
+            'friendly',
           voicePitch:
             typeof payload.voicePitch === 'number' ? payload.voicePitch : nativeStateRef.current.voicePitch,
           voiceSpeed:
@@ -3462,6 +3466,7 @@ export default function MobileApp() {
                   spokenReplies: nativeState.spokenReplies,
                   voiceName: nativeState.voiceName || 'Aoede',
                   speakingStyle: nativeState.speakingStyle || 'natural',
+                  personalityMode: nativeState.personalityMode || 'friendly',
                   voicePitch: nativeState.voicePitch ?? 0,
                   dndManual: Boolean(nativeState.dndManual),
                   fallbackAllowed: nativeState.fallbackAllowed !== false,
@@ -3785,6 +3790,7 @@ const DEFAULT_STATE_FALLBACK: NativeState = {
   keyVerified: false,
   voiceName: 'Aoede',
   speakingStyle: 'natural',
+  personalityMode: 'friendly',
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,

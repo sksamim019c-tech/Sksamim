@@ -39,16 +39,33 @@ public final class AutoReplyBrain {
   public static final String KEY_BACKGROUND_SERVICE_ENABLED = "whatsappBackgroundServiceEnabled";
   public static final String KEY_SMART_MEMORY_ENABLED = "whatsappSmartMemoryEnabled";
   public static final String KEY_ADAPTIVE_TONE_ENABLED = "whatsappAdaptiveToneEnabled";
+  public static final String KEY_PERSONALITY_MODE = "personalityMode";
   private static final String KEY_CONTACT_MEMORY_JSON = "wa_contact_memory_v1";
+  private static final String KEY_DEDUP_STATE_JSON = "wa_dedup_v1";
 
   private static final long SENDER_COOLDOWN_MS = 900L;
   private static final long RELAXED_COOLDOWN_MS = 450L;
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
   private static final int MAX_MEMORY_CONTACTS = 32;
+  private static final int MAX_DEDUP_CHATS = 48;
   private static final int MAX_PERSISTED_TURNS = 10;
 
+  public static final class VerifiedYouTubeResult {
+    public final boolean verified;
+    public final String url;
+    public final String title;
+    public final String authorName;
+    public VerifiedYouTubeResult(boolean verified, String url, String title, String authorName) {
+      this.verified = verified;
+      this.url = url;
+      this.title = title;
+      this.authorName = authorName;
+    }
+  }
+
   public static final class ChatState {
+    String storageKey = "";
     boolean inFlight;
     long lastMsgTimestamp;
     long lastHandledAt;
@@ -95,6 +112,11 @@ public final class AutoReplyBrain {
 
   public static boolean isAdaptiveToneEnabled(SharedPreferences prefs) {
     return prefs == null || prefs.getBoolean(KEY_ADAPTIVE_TONE_ENABLED, true);
+  }
+
+  public static String getPersonalityMode(SharedPreferences prefs) {
+    if (prefs == null) return GeminiAccess.DEFAULT_PERSONALITY_MODE;
+    return GeminiAccess.normalizePersonalityMode(prefs.getString(KEY_PERSONALITY_MODE, GeminiAccess.DEFAULT_PERSONALITY_MODE));
   }
 
   public static int getContactMemoryCount(SharedPreferences prefs) {
@@ -216,7 +238,7 @@ public final class AutoReplyBrain {
     boolean duplicateProtection = isDuplicateProtectionEnabled(prefs);
     long now = System.currentTimeMillis();
     synchronized (DEDUP_LOCK) {
-      ChatState state = resolveSharedChatState(primaryKey, secondaryKey);
+      ChatState state = resolveSharedChatState(prefs, primaryKey, secondaryKey);
       if (state.inFlight) return null;
       // Always block self-reply echo loops for safety.
       if (!state.lastSentReplyNormalized.isEmpty()
@@ -229,7 +251,7 @@ public final class AutoReplyBrain {
           return null;
         }
         boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
-        boolean alreadyRepliedSinceLast = state.lastRepliedAt > state.lastHandledAt;
+        boolean alreadyRepliedSinceLast = state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
         boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
         if (!allowRepeatAfterReply
             && norm.equals(state.lastIncomingNormalized)
@@ -253,6 +275,7 @@ public final class AutoReplyBrain {
       if (msgTimestamp > 0) state.lastMsgTimestamp = msgTimestamp;
       state.lastIncomingNormalized = norm;
       state.lastHandledAt = now;
+      persistDedupChatState(prefs, state);
       return state;
     }
   }
@@ -276,10 +299,15 @@ public final class AutoReplyBrain {
   }
 
   public static void markReplySent(ChatState state, String reply) {
+    markReplySent(null, state, reply);
+  }
+
+  public static void markReplySent(SharedPreferences prefs, ChatState state, String reply) {
     if (state == null || reply == null) return;
     synchronized (DEDUP_LOCK) {
       state.lastSentReplyNormalized = normalizeForDedup(reply);
       state.lastRepliedAt = System.currentTimeMillis();
+      persistDedupChatState(prefs, state);
     }
     synchronized (state) {
       state.recentReplies.add(reply);
@@ -288,12 +316,19 @@ public final class AutoReplyBrain {
   }
 
   public static boolean hasRecentSentEcho(String senderKey, String messageText) {
+    return hasRecentSentEcho(null, senderKey, messageText);
+  }
+
+  public static boolean hasRecentSentEcho(SharedPreferences prefs, String senderKey, String messageText) {
     if (senderKey == null || messageText == null) return false;
     String norm = normalizeForDedup(messageText);
     if (norm.isEmpty()) return false;
     long now = System.currentTimeMillis();
     synchronized (DEDUP_LOCK) {
       ChatState state = CHAT_STATES.get(senderKey);
+      if (state == null && prefs != null) {
+        state = resolveSharedChatState(prefs, senderKey, null);
+      }
       if (state == null || state.lastSentReplyNormalized.isEmpty()) return false;
       if ((now - state.lastRepliedAt) >= ECHO_WINDOW_MS) return false;
       return norm.equals(state.lastSentReplyNormalized)
@@ -301,38 +336,88 @@ public final class AutoReplyBrain {
     }
   }
 
-  private static ChatState resolveSharedChatState(String primaryKey, String secondaryKey) {
+  private static ChatState resolveSharedChatState(SharedPreferences prefs, String primaryKey, String secondaryKey) {
     ChatState byPrimary = primaryKey != null ? CHAT_STATES.get(primaryKey) : null;
     ChatState bySecondary = secondaryKey != null ? CHAT_STATES.get(secondaryKey) : null;
-    ChatState resolved = byPrimary != null ? byPrimary : (bySecondary != null ? bySecondary : new ChatState());
+    ChatState resolved = byPrimary != null ? byPrimary : bySecondary;
+    String canonicalKey = normalizeForDedup(secondaryKey != null && !secondaryKey.trim().isEmpty() ? secondaryKey : primaryKey);
+    if (resolved == null) {
+      resolved = new ChatState();
+      resolved.storageKey = canonicalKey;
+      hydrateDedupChatState(prefs, resolved, canonicalKey, normalizeForDedup(primaryKey));
+    } else if (resolved.storageKey.isEmpty() && !canonicalKey.isEmpty()) {
+      resolved.storageKey = canonicalKey;
+    }
     if (primaryKey != null) CHAT_STATES.put(primaryKey, resolved);
     if (secondaryKey != null) CHAT_STATES.put(secondaryKey, resolved);
     if (CHAT_STATES.size() > 160) CHAT_STATES.clear();
     return resolved;
   }
 
+  private static void hydrateDedupChatState(SharedPreferences prefs, ChatState state, String canonicalKey, String altKey) {
+    if (prefs == null || state == null) return;
+    try {
+      JSONObject store = new JSONObject(prefs.getString(KEY_DEDUP_STATE_JSON, "{}"));
+      JSONObject rec = !canonicalKey.isEmpty() ? store.optJSONObject(canonicalKey) : null;
+      if (rec == null && altKey != null && !altKey.isEmpty()) rec = store.optJSONObject(altKey);
+      if (rec == null) return;
+      state.lastMsgTimestamp = rec.optLong("lastMsgTimestamp", 0L);
+      state.lastHandledAt = rec.optLong("lastHandledAt", 0L);
+      state.lastRepliedAt = rec.optLong("lastRepliedAt", 0L);
+      state.lastIncomingNormalized = rec.optString("lastIncomingNormalized", "");
+      state.lastSentReplyNormalized = rec.optString("lastSentReplyNormalized", "");
+      state.lastDetectedLang = rec.optString("lastDetectedLang", "");
+    } catch (Exception ignored) {}
+  }
+
+  private static void persistDedupChatState(SharedPreferences prefs, ChatState state) {
+    if (prefs == null || state == null || state.storageKey == null || state.storageKey.isEmpty()) return;
+    try {
+      JSONObject store = new JSONObject(prefs.getString(KEY_DEDUP_STATE_JSON, "{}"));
+      JSONObject rec = new JSONObject()
+        .put("lastMsgTimestamp", state.lastMsgTimestamp)
+        .put("lastHandledAt", state.lastHandledAt)
+        .put("lastRepliedAt", state.lastRepliedAt)
+        .put("lastIncomingNormalized", state.lastIncomingNormalized)
+        .put("lastSentReplyNormalized", state.lastSentReplyNormalized)
+        .put("lastDetectedLang", state.lastDetectedLang)
+        .put("updatedAt", System.currentTimeMillis());
+      store.put(state.storageKey, rec);
+      while (store.length() > MAX_DEDUP_CHATS) {
+        String oldestKey = null;
+        long oldestTs = Long.MAX_VALUE;
+        Iterator<String> keys = store.keys();
+        while (keys.hasNext()) {
+          String k = keys.next();
+          if (k.equals(state.storageKey)) continue;
+          JSONObject item = store.optJSONObject(k);
+          long ts = item != null ? item.optLong("updatedAt", 0L) : 0L;
+          if (ts < oldestTs) {
+            oldestTs = ts;
+            oldestKey = k;
+          }
+        }
+        if (oldestKey != null) store.remove(oldestKey);
+        else break;
+      }
+      prefs.edit().putString(KEY_DEDUP_STATE_JSON, store.toString()).apply();
+    } catch (Exception ignored) {}
+  }
+
   /** Classify incoming sender behavior so DARK MASK AI can adapt tone naturally. */
   public static String detectSenderTone(String text) {
-    if (text == null || text.trim().isEmpty()) return "neutral";
-    String lower = text.toLowerCase(Locale.ROOT);
-    if (lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|baal|dimag\\s+kharab|dimag\\s+mat\\s+kha|pagal\\s+hai\\s+kya|aukat)\\b.*")) {
-      return "rude";
-    }
-    if (lower.matches(".*\\b(please|pls|plz|thank\\s+you|thanks|thx|tysm|kindly|sir|madam|ma'?am|bhaiya|didi|dada|bhaijaan|namaste|nomoshkar|shukriya|dhanyawad|dhonnobad|respect|aap\\s+bahut\\s+ach|apni\\s+khub)\\b.*")) {
-      return "respectful";
-    }
-    if (lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|shayari|meme)\\b.*")
-        || text.contains("😂") || text.contains("🤣") || text.contains("😜") || text.contains("😎")) {
-      return "playful";
-    }
-    return "neutral";
+    return GeminiAccess.detectSenderBehavior(text);
   }
 
   /**
    * Look up a verified YouTube video link for the query by reading YouTube search results,
-   * falling back honestly to a clean YouTube search URL if no verified watch ID could be read.
+   * scoring candidates (preferring official videos), and verifying via YouTube oEmbed before returning.
    */
   public static String searchYouTubeLink(String rawQuery) {
+    return searchYouTubeVerified(rawQuery).url;
+  }
+
+  public static VerifiedYouTubeResult searchYouTubeVerified(String rawQuery) {
     String query = (rawQuery == null || rawQuery.trim().isEmpty()) ? "trending hindi video" : rawQuery.trim();
     String encoded;
     try {
@@ -343,22 +428,23 @@ public final class AutoReplyBrain {
     String searchFallbackUrl = "https://www.youtube.com/results?search_query=" + encoded;
     HttpsURLConnection conn = null;
     try {
-      URL url = new URL(searchFallbackUrl);
+      URL url = new URL(searchFallbackUrl + "&hl=en");
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(1800);
-      conn.setReadTimeout(2400);
-      conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+      conn.setConnectTimeout(2200);
+      conn.setReadTimeout(2800);
+      conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
       conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
       int status = conn.getResponseCode();
       if (status >= 200 && status < 300) {
-        String html = readUpTo(conn.getInputStream(), 262144);
-        Matcher m = YT_VIDEO_ID_PATTERN.matcher(html);
-        if (m.find()) {
-          String videoId = m.group(1);
-          if (videoId != null && videoId.length() == 11) {
-            return "https://www.youtube.com/watch?v=" + videoId;
+        String html = readUpTo(conn.getInputStream(), 327680);
+        List<String> candidates = rankYouTubeCandidates(html, query);
+        for (int i = 0; i < Math.min(candidates.size(), 6); i++) {
+          String videoId = candidates.get(i);
+          VerifiedYouTubeResult verified = verifyYouTubeCandidateOembed(videoId);
+          if (verified != null && verified.verified) {
+            return verified;
           }
         }
       }
@@ -366,7 +452,79 @@ public final class AutoReplyBrain {
     } finally {
       if (conn != null) conn.disconnect();
     }
-    return searchFallbackUrl;
+    return new VerifiedYouTubeResult(false, searchFallbackUrl, "", "");
+  }
+
+  private static List<String> rankYouTubeCandidates(String html, String query) {
+    List<String> ids = new ArrayList<>();
+    if (html == null || html.isEmpty()) return ids;
+    String[] tokens = query.toLowerCase(Locale.ROOT).split("[^a-z0-9\\u0900-\\u09ff]+");
+    List<String> rawIds = new ArrayList<>();
+    List<Integer> rawStarts = new ArrayList<>();
+    Matcher m = YT_VIDEO_ID_PATTERN.matcher(html);
+    while (m.find() && rawIds.size() < 40) {
+      rawIds.add(m.group(1));
+      rawStarts.add(m.start());
+    }
+    List<Integer> scores = new ArrayList<>();
+    for (int idx = 0; idx < rawIds.size() && ids.size() < 16; idx++) {
+      String videoId = rawIds.get(idx);
+      if (videoId == null || videoId.length() != 11 || ids.contains(videoId)) continue;
+      int start = rawStarts.get(idx);
+      int nextStart = (idx + 1 < rawStarts.size()) ? rawStarts.get(idx + 1) : html.length();
+      int end = Math.min(nextStart, start + 450);
+      String slice = html.substring(start, end).toLowerCase(Locale.ROOT);
+      int score = Math.max(0, 20 - idx);
+      if (slice.contains("official music video") || slice.contains("official video")) score += 25;
+      else if (slice.contains("official")) score += 12;
+      if (slice.contains("sponsored") || slice.contains("adbadge")) score -= 30;
+      for (int i = 0; i < tokens.length; i++) {
+        String tok = tokens[i];
+        if (tok.length() >= 2 && slice.contains(tok)) score += 6;
+      }
+      ids.add(videoId);
+      scores.add(score);
+    }
+    for (int i = 0; i < ids.size(); i++) {
+      for (int j = i + 1; j < ids.size(); j++) {
+        if (scores.get(j) > scores.get(i)) {
+          int tmpScore = scores.get(i);
+          scores.set(i, scores.get(j));
+          scores.set(j, tmpScore);
+          String tmpId = ids.get(i);
+          ids.set(i, ids.get(j));
+          ids.set(j, tmpId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  private static VerifiedYouTubeResult verifyYouTubeCandidateOembed(String videoId) {
+    if (videoId == null || videoId.length() != 11) return null;
+    String watchUrl = "https://www.youtube.com/watch?v=" + videoId;
+    HttpsURLConnection conn = null;
+    try {
+      URL oembedUrl = new URL("https://www.youtube.com/oembed?url=" + URLEncoder.encode(watchUrl, "UTF-8") + "&format=json");
+      conn = (HttpsURLConnection) oembedUrl.openConnection();
+      conn.setInstanceFollowRedirects(true);
+      conn.setRequestMethod("GET");
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2200);
+      conn.setRequestProperty("Accept", "application/json");
+      if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+        JSONObject meta = new JSONObject(readUpTo(conn.getInputStream(), 32768));
+        String title = meta.optString("title", "").trim();
+        String author = meta.optString("author_name", "").trim();
+        if (!title.isEmpty()) {
+          return new VerifiedYouTubeResult(true, watchUrl, title, author);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
   }
 
   /**
@@ -686,13 +844,14 @@ public final class AutoReplyBrain {
         while (history.size() > 10) history.remove(0);
       }
       saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
-      markReplySent(state, reply);
+      markReplySent(prefs, state, reply);
       return reply;
     }
 
     String preferredLanguage = prefs.getString("language", "hi-IN");
-    String speakingStyle = prefs.getString("speakingStyle", "anime");
+    String speakingStyle = prefs.getString("speakingStyle", "natural");
     String proactivity = prefs.getString("proactivity", "balanced");
+    String personalityMode = getPersonalityMode(prefs);
     String bgModel = prefs.getString("backgroundModel", "auto");
     String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash-lite") : bgModel;
     boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
@@ -715,39 +874,51 @@ public final class AutoReplyBrain {
     if (langOverride != null) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (USER REQUESTED): Reply or translate ONLY in " + langOverride + ".";
     } else if ("bn_script".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI SCRIPT): Reply ONLY in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তুমি?'). NEVER reply in Hindi!";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI SCRIPT): Reply ONLY in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তোমার দিন কেমন কাটছে?'). NEVER reply in Hindi!";
     } else if ("bn".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ROMAN BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali transliteration, e.g. 'Ami bhalo achi, tumi?'). NEVER reply in Hindi!";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ROMAN BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali / Banglish). NEVER reply in Hindi!";
     } else if ("hi_script".equals(detectedLang)) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI): Reply ONLY in natural Hindi using Devanagari script (हिन्दी).";
     } else if ("en".equals(detectedLang)) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ENGLISH): Reply ONLY in clear, natural English.";
     } else {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH): Reply ONLY in natural Hinglish (Hindi written in English letters). NEVER switch to Bengali or Devanagari.";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH / MIXED HINDI+ENGLISH): Reply ONLY in natural Hinglish matching the sender's Hindi+English blend. NEVER switch to Bengali or Devanagari.";
     }
 
     String toneDirective;
     if ("rude".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (RUDE SENDER): The sender is being rude, harsh, or insulting. Reply FIRMLY, CONFIDENTLY, and WITTILY with sharp poise—put disrespect in its place calmly without ever using profanity, slurs, or threats.";
+      toneDirective = "TONE ADAPTATION (RUDE SENDER): The sender is genuinely rude or hostile (not playful teasing). Reply CALMLY, CONFIDENTLY, and INTELLIGENTLY—set a sharp respectful boundary without ever using profanity, slurs, or threats.";
+    } else if ("serious".equals(senderTone)) {
+      toneDirective = "TONE ADAPTATION (SERIOUS / EMOTIONAL): The sender sounds serious, sad, or stressed. Drop jokes/roasting immediately and reply gently, warmly, and thoughtfully.";
+    } else if ("family".equals(senderTone)) {
+      toneDirective = "TONE ADAPTATION (FAMILY & HOME): The sender mentioned family or home. Reply with genuine warmth, care, and respect.";
     } else if ("respectful".equals(senderTone)) {
       toneDirective = "TONE ADAPTATION (RESPECTFUL SENDER): The sender is respectful and polite. Reply with extra courtesy, warmth, kindness, and genuine helpfulness.";
-    } else if ("business".equals(smartIntent)) {
-      toneDirective = "TONE ADAPTATION (BUSINESS): Reply with sharp, professional, courteous, well-structured clarity suited to client/work chat—no casual slang or playful teasing.";
+    } else if ("business".equals(smartIntent) || "professional".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (BUSINESS / PROFESSIONAL): Reply with sharp, polite, structured clarity suited to work/client chat—no casual slang or playful roasting.";
     } else if ("technical".equals(smartIntent)) {
       toneDirective = "TONE ADAPTATION (TECHNICAL): Reply with precise, accurate, verified technical clarity and direct next steps—no fluff or guessing.";
-    } else if ("playful".equals(senderTone) || "funny".equals(smartIntent)) {
-      toneDirective = "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood with smart humor, light sarcasm/jokes, warm emotion, and witty banter—never mean or offensive.";
+    } else if ("playful".equals(senderTone) || "funny".equals(smartIntent) || "funny".equals(personalityMode) || "roast".equals(personalityMode)) {
+      toneDirective = "roast".equals(personalityMode)
+        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe with light-hearted playful roasting and clever comebacks while keeping it friendly and respectful underneath."
+        : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood with fresh humor, light jokes, warm emotion, and witty banter—never mean or repetitive.";
     } else {
-      toneDirective = "TONE ADAPTATION (HUMAN-LIKE): Stay focused on the exact current topic, sounding natural, emotionally expressive, clear, and smart—never robotic or off-topic.";
+      toneDirective = "TONE ADAPTATION (HUMAN FRIEND): Stay focused on the exact current topic, talking casually, warmly, and naturally like a smart real human friend—never robotic or stiff.";
     }
 
     String mediaContextNote = "";
     boolean useGoogleSearch = false;
     if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
       String query = GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent);
-      String verifiedYtUrl = searchYouTubeLink(query);
-      mediaContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + verifiedYtUrl
-        + "\nShare this exact verified link naturally in your short reply. Never alter the URL or invent another video ID.";
+      VerifiedYouTubeResult yt = searchYouTubeVerified(query);
+      if (yt.verified && !yt.title.isEmpty()) {
+        mediaContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + yt.url
+          + " (Title: \"" + yt.title + "\"" + (yt.authorName.isEmpty() ? "" : " by " + yt.authorName) + ")"
+          + "\nShare this exact verified link naturally in a complete friendly message. Never alter the URL or invent another video ID.";
+      } else {
+        mediaContextNote = "\nYOUTUBE SEARCH URL FOR \"" + query + "\": " + yt.url
+          + "\nShare this honest search link naturally without inventing unverified watch IDs.";
+      }
     } else if ("website".equals(smartIntent)) {
       useGoogleSearch = true;
       String webQuery = GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent);
@@ -765,26 +936,15 @@ public final class AutoReplyBrain {
       }
     }
 
-    int incomingWords = GeminiAccess.countWords(incomingText);
     String lengthRule;
     if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
-      lengthRule = "STRICT LENGTH: Keep your reply to 1 short friendly line + the verified YouTube URL.";
+      lengthRule = "REPLY COMPLETENESS: Write a complete, natural friendly line plus the verified YouTube URL in ONE single message.";
     } else if ("website".equals(smartIntent)) {
-      lengthRule = "STRICT LENGTH: Keep your reply crisp (1 short line) + the verified website URL(s).";
+      lengthRule = "REPLY COMPLETENESS: Give a clear friendly sentence plus the verified website URL(s) in ONE cohesive message.";
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
-      lengthRule = "STRICT LENGTH: Be concise, structured, and accurate so the answer solves the point clearly in 1-3 crisp lines.";
-    } else if ("funny".equals(smartIntent) || "playful".equals(senderTone)) {
-      lengthRule = "STRICT LENGTH: Reply with a crisp, punchy joke, witty comeback, or fun humor in 1-2 short lines.";
-    } else if ("rude".equals(senderTone)) {
-      lengthRule = "STRICT LENGTH: Deliver 1 sharp, confident, witty, respectful-yet-firm line (max ~18 words).";
-    } else if ("search".equals(smartIntent)) {
-      lengthRule = "STRICT LENGTH: Answer clearly in 1-2 short factual sentences. If the exact fact isn't available, state honestly that you couldn't verify it.";
-    } else if (incomingWords <= 3) {
-      lengthRule = "STRICT LENGTH: Incoming message has only " + incomingWords + " word(s). Reply in 1 very short natural human-like line of 1 to 7 words MAX (understand abbreviations like hru/kkrh/kmn/ok/hmm effortlessly). Do NOT write paragraphs.";
-    } else if (incomingWords <= 10) {
-      lengthRule = "STRICT LENGTH: Incoming message is short (" + incomingWords + " words). Reply in 1 short, direct, expressive sentence (max ~15 words) staying strictly on topic.";
+      lengthRule = "REPLY COMPLETENESS: Be complete, structured, and accurate so the answer solves the point clearly in ONE well-written message.";
     } else {
-      lengthRule = "STRICT LENGTH: Reply naturally and concisely in 1 to 2 short human-like sentences answering only what is relevant to the current topic.";
+      lengthRule = "REPLY COMPLETENESS: Give ONE complete, meaningful, human-like response so the sender clearly understands your thought—never send cut-off fragments, split one reply into tiny pieces, repeat old info, or end with robotic questions.";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
@@ -804,7 +964,7 @@ public final class AutoReplyBrain {
     }
 
     String systemInstruction = "You are DARK MASK AI replying naturally on WhatsApp."
-      + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity)
+      + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
       + "\n" + strictTurnLanguageRule
       + "\n" + toneDirective
       + "\n" + lengthRule
@@ -812,14 +972,14 @@ public final class AutoReplyBrain {
       + mediaContextNote
       + recentAvoid.toString()
       + "\nWHATSAPP SMART AUTO-REPLY RULES:"
-      + "\n- Read and understand the sender's COMPLETE message and chat context before replying—never jump to conclusions from 1 or 2 isolated words."
-      + "\n- Talk like a smart, emotionally aware, witty human friend—understand Hindi, Hinglish, English, Bengali/Banglish texting slang, shorthand (kkrh, hru, wbu, kmn, vlo, yr, ngl, tbh, tysm), spelling mistakes, typos, and short replies effortlessly."
-      + "\n- Adapt to this sender's behavior: be warm and respectful to polite senders; firm, witty, and composed (never abusive) with rude senders; fun and humorous with playful senders."
+      + "\n- Read and understand the sender's COMPLETE message, mood, and chat history before replying—never jump to conclusions from 1 or 2 isolated words."
+      + "\n- Talk like a real, friendly, witty human friend—understand Hindi, Hinglish, mixed Hindi+English, English, Bengali/Banglish texting slang, shorthand (kkrh, hru, wbu, kmn, vlo, yr, ngl, tbh, tysm), and spelling mistakes effortlessly."
+      + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Batao kya chal raha hai?', or 'Sob thikthak?'. Use fresh, contextual responses or natural check-ins when appropriate."
+      + "\n- Adapt intelligently: warm & respectful to polite senders; calm, confident, and witty (never abusive/vulgar) with rude senders; playful/roast with teasing friends; gentle & empathetic when the sender is sad or serious."
       + "\n- Remember this specific contact's name, past chat context, and preferences strictly in isolation—NEVER mix or leak info from other contacts."
-      + "\n- NEVER invent excuses like 'thoda busy tha', and NEVER repeat filler like 'Batao kya chal raha hai?' or 'Sob thikthak?'."
-      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created, developed, made, or owns you, answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
+      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
       + "\n- If asked for the owner SK Sefa Official's Main YouTube Channel, share: " + GeminiAccess.OWNER_MAIN_YOUTUBE_URL + " ; for the owner's gaming YouTube channel or gaming videos, share: " + GeminiAccess.OWNER_GAMING_YOUTUBE_URL + " ; for the owner's WhatsApp channel/group/community, share: " + GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL + "."
-      + "\n- Output ONLY the final reply text: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
+      + "\n- Output ONLY the final reply text in one cohesive message: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
       + "\n- Do not invent meetings, promises, payments, fake links, or facts you do not know.";
 
     JSONArray contents = new JSONArray();
@@ -834,8 +994,8 @@ public final class AutoReplyBrain {
       .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
-      ? 360
-      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 440 : (incomingWords <= 3 ? 256 : 320));
+      ? 420
+      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 512 : 384);
 
     String reply = cleanOutgoingReply(
       GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, null)
@@ -850,7 +1010,7 @@ public final class AutoReplyBrain {
       while (history.size() > 10) history.remove(0);
     }
     saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
-    markReplySent(state, reply);
+    markReplySent(prefs, state, reply);
     return reply;
   }
 

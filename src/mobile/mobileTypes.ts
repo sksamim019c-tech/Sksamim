@@ -1,5 +1,9 @@
 import type { Decision, MessageConfirmationMode, ModelAvailability } from '../lib/appApi';
 import { isAllowedExternalUrl } from '../components/ChannelIcons';
+import {
+  DEFAULT_PERSONALITY_MODE,
+  type PersonalityMode,
+} from '../../shared/conversation';
 
 export interface HistoryTurn {
   role: 'user' | 'model';
@@ -40,6 +44,7 @@ export interface WhatsAppAutoReplyState {
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
   memoryContactsCount?: number;
+  personalityMode?: PersonalityMode;
   logs: WhatsAppAutoReplyLogItem[];
 }
 
@@ -111,6 +116,7 @@ export interface AutoReplyPatch {
   selectedConversations?: string[];
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
+  personalityMode?: PersonalityMode;
 }
 
 export interface NativeState {
@@ -129,6 +135,7 @@ export interface NativeState {
   floatingControlsAllowed?: boolean;
   voiceName?: string;
   speakingStyle?: 'natural' | 'anime';
+  personalityMode?: PersonalityMode;
   voicePitch?: number;
   dndManual?: boolean;
   fallbackAllowed?: boolean;
@@ -443,6 +450,7 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   keyVerified: false,
   voiceName: 'Aoede',
   speakingStyle: 'natural',
+  personalityMode: DEFAULT_PERSONALITY_MODE,
   voicePitch: 0,
   dndManual: false,
   fallbackAllowed: true,

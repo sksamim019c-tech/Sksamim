@@ -17,6 +17,7 @@ import {
 import type { MyraaSettings } from "../lib/settingsStore";
 import { api, LOCKED_CAPABILITIES, type AppSettings, type AppSettingsPatch, type Decision, type ModelCatalogue, type PermissionsView, type MessageConfirmationMode } from "../lib/appApi";
 import { ModelSelectorPanel } from "./ModelSelector";
+import { DEFAULT_PERSONALITY_MODE, PERSONALITY_MODE_META, normalizePersonalityMode, type PersonalityMode } from "../../shared/conversation";
 import {
   BRAND_NAME,
   DEVELOPER_CREDIT,
@@ -535,7 +536,34 @@ export function SettingsPanel({ isOpen, onClose, settings, onChange, appSettings
                       <ToggleRow label="Animations" description="Motion and transitions in the interface." checked={settings.animations} onChange={(v) => onChange({ animations: v })} />
                     </Group>
                     {app && (
-                      <Group title="How chatty DARK MASK AI is">
+                      <Group title="How DARK MASK AI talks">
+                        <div className="px-4 py-3 space-y-2">
+                          <div>
+                            <div className="text-xs text-slate-200">Personality Mode</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              {PERSONALITY_MODE_META.find((m) => m.id === normalizePersonalityMode(app.behavior.personalityMode ?? DEFAULT_PERSONALITY_MODE))?.description}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Personality Mode">
+                            {PERSONALITY_MODE_META.map((mode) => {
+                              const active = normalizePersonalityMode(app.behavior.personalityMode ?? DEFAULT_PERSONALITY_MODE) === mode.id;
+                              return (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => patch({ behavior: { personalityMode: mode.id as PersonalityMode } })}
+                                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                                    active ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-100" : "border-white/10 bg-white/5 text-slate-300 hover:border-cyan-400/40"
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                         <Row label="Talks on its own" description="Quiet: only answers. Lively: comments and checks in more often.">
                           <Choice label="Proactivity" value={app.behavior.proactivity} options={[["quiet", "Quiet"], ["balanced", "Balanced"], ["lively", "Lively"]]} onChange={(v) => patch({ behavior: { proactivity: v } })} />
                         </Row>

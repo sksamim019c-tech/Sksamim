@@ -48,6 +48,12 @@ import {
   type ModelAvailability,
 } from '../lib/appApi';
 import {
+  DEFAULT_PERSONALITY_MODE,
+  PERSONALITY_MODE_META,
+  normalizePersonalityMode,
+  type PersonalityMode,
+} from '../../shared/conversation';
+import {
   MOBILE_MODELS,
   PERMISSION_METADATA,
   VOICES,
@@ -441,6 +447,7 @@ export function MobileSettingsPanel({
       incomingVoiceRecognition: nativeState.incomingVoiceRecognition !== false,
       voiceName: nativeState.voiceName || 'Aoede',
       speakingStyle: nativeState.speakingStyle || 'natural',
+      personalityMode: normalizePersonalityMode(nativeState.personalityMode || DEFAULT_PERSONALITY_MODE),
       voicePitch: nativeState.voicePitch ?? 0,
       dndManual: nativeState.dndManual ?? false,
       fallbackAllowed: nativeState.fallbackAllowed ?? true,
@@ -746,7 +753,43 @@ export function MobileSettingsPanel({
                     onChange={(v) => onExtChange({ animations: v })}
                   />
                 </Group>
-                <Group title={`How chatty ${BRAND_NAME} is`}>
+                <Group title={`How ${BRAND_NAME} talks`}>
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div>
+                      <div className="text-xs text-slate-900 dark:text-slate-100">Personality Mode</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">
+                        {
+                          PERSONALITY_MODE_META.find(
+                            (m) => m.id === normalizePersonalityMode(nativeState.personalityMode),
+                          )?.description
+                        }
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Personality Mode">
+                      {PERSONALITY_MODE_META.map((mode) => {
+                        const active = normalizePersonalityMode(nativeState.personalityMode) === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => {
+                              patchNative({ personalityMode: mode.id as PersonalityMode });
+                              onConfigureAutoReply({ personalityMode: mode.id as PersonalityMode });
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                              active
+                                ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
+                                : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <Row
                     label="Proactive speech"
                     description="Quiet: only answers. Lively: comments and checks in more often."
@@ -1635,10 +1678,45 @@ export function MobileSettingsPanel({
 
                   <ToggleRow
                     label="Behavior & humor adaptation"
-                    description="Understands Hindi, Hinglish, and English slang or typos; replies warmly to polite senders, stays firm and witty with rude ones, and shares YouTube or web links when asked."
+                    description="Understands Hindi, Hinglish, Bengali, and English slang or typos; replies warmly to polite senders, stays firm and witty with rude ones, and shares verified YouTube or web links."
                     checked={autoReplyState.adaptiveToneEnabled !== false}
                     onChange={(adaptiveToneEnabled) => onConfigureAutoReply({ adaptiveToneEnabled })}
                   />
+
+                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                    <div>
+                      <div className="text-xs text-slate-900 dark:text-slate-100">Auto-Reply Personality Mode</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">
+                        Choose how {BRAND_NAME} talks by default (Friendly is active unless switched).
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Personality Mode">
+                      {PERSONALITY_MODE_META.map((mode) => {
+                        const active =
+                          normalizePersonalityMode(autoReplyState.personalityMode || nativeState.personalityMode) ===
+                          mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => {
+                              onConfigureAutoReply({ personalityMode: mode.id as PersonalityMode });
+                              patchNative({ personalityMode: mode.id as PersonalityMode });
+                            }}
+                            className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                              active
+                                ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
+                                : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <Row
                     label={`Saved contact profiles (${autoReplyState.memoryContactsCount ?? 0})`}
