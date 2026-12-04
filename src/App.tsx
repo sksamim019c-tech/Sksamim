@@ -32,6 +32,7 @@ import {
   detectCreatorOwnerIntent,
   detectDateTimeIntent,
   detectOwnerChannelIntent,
+  detectSenderBehavior,
   detectSmartIntent,
   detectSubscriptionResponse,
   formatLocalDateTimeAnswer,
@@ -780,8 +781,12 @@ export default function App() {
         let finalText = String(result.text || '');
         if (detectSmartIntent(text) === 'chat' && !isWritingRequest(text)) {
           normalChatTurnsRef.current += 1;
+          const behavior = detectSenderBehavior(text);
           if (
-            normalChatTurnsRef.current >= 4 &&
+            normalChatTurnsRef.current >= 5 &&
+            text.trim().length >= 4 &&
+            behavior !== 'serious' &&
+            behavior !== 'rude' &&
             subscriptionStatusRef.current === 'unasked' &&
             !/subscribed to our owner sk sefa/i.test(finalText)
           ) {
@@ -817,8 +822,12 @@ export default function App() {
               finalText = payload.text;
               if (detectSmartIntent(text) === 'chat' && !isWritingRequest(text)) {
                 normalChatTurnsRef.current += 1;
+                const behavior = detectSenderBehavior(text);
                 if (
-                  normalChatTurnsRef.current >= 4 &&
+                  normalChatTurnsRef.current >= 5 &&
+                  text.trim().length >= 4 &&
+                  behavior !== 'serious' &&
+                  behavior !== 'rude' &&
                   subscriptionStatusRef.current === 'unasked' &&
                   !/subscribed to our owner sk sefa/i.test(finalText)
                 ) {

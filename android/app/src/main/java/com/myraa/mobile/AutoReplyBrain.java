@@ -49,7 +49,7 @@ public final class AutoReplyBrain {
   private static final long ECHO_WINDOW_MS = 90000L;
   private static final int MAX_MEMORY_CONTACTS = 32;
   private static final int MAX_DEDUP_CHATS = 48;
-  private static final int MAX_PERSISTED_TURNS = 10;
+  private static final int MAX_PERSISTED_TURNS = 24;
 
   public static final class VerifiedYouTubeResult {
     public final boolean verified;
@@ -725,7 +725,7 @@ public final class AutoReplyBrain {
         if (ramHistoryOut != null && ramHistoryOut.isEmpty()) {
           JSONArray savedTurns = rec.optJSONArray("turns");
           if (savedTurns != null) {
-            for (int i = Math.max(0, savedTurns.length() - 6); i < savedTurns.length(); i++) {
+            for (int i = Math.max(0, savedTurns.length() - 14); i < savedTurns.length(); i++) {
               JSONObject t = savedTurns.optJSONObject(i);
               if (t == null) continue;
               String role = t.optString("role", "");
@@ -815,6 +815,88 @@ public final class AutoReplyBrain {
     }
   }
 
+  /**
+   * Synchronize recent conversation turns observed from notifications or active chat window
+   * (including manual owner replies like "Ok" or "Mast hai bhai") so AI context matches reality.
+   */
+  public static void syncExternalContextTurns(
+      SharedPreferences prefs,
+      String sender,
+      boolean isGroup,
+      List<String> roles,
+      List<String> texts) {
+    if (roles == null || texts == null || roles.isEmpty() || roles.size() != texts.size()) return;
+    String contactKey = buildContactMemoryKey(sender, isGroup);
+    List<JSONObject> history = SENDER_CONTEXT.get(contactKey);
+    if (history == null) {
+      history = new ArrayList<>();
+      SENDER_CONTEXT.put(contactKey, history);
+    }
+    synchronized (history) {
+      if (history.isEmpty() && prefs != null) {
+        buildIsolatedContactMemoryBlock(prefs, contactKey, sender, history);
+      }
+      for (int i = 0; i < roles.size(); i++) {
+        String role = "model".equals(roles.get(i)) ? "model" : "user";
+        String msg = texts.get(i) == null ? "" : texts.get(i).trim();
+        if (msg.isEmpty() || isSystemStatusMessage(sender, msg)) continue;
+        String normNew = normalizeForDedup(msg);
+        boolean duplicateNearTail = false;
+        int startCheck = Math.max(0, history.size() - 6);
+        for (int k = startCheck; k < history.size(); k++) {
+          JSONObject existing = history.get(k);
+          String exRole = existing.optString("role", "");
+          String exText = extractTurnText(existing);
+          if (role.equals(exRole) && normNew.equals(normalizeForDedup(exText))) {
+            duplicateNearTail = true;
+            break;
+          }
+        }
+        if (duplicateNearTail) continue;
+        try {
+          history.add(new JSONObject()
+            .put("role", role)
+            .put("parts", new JSONArray().put(new JSONObject().put("text", truncate(msg, 280)))));
+          while (history.size() > 16) history.remove(0);
+        } catch (Exception ignored) {}
+      }
+    }
+  }
+
+  private static String extractTurnText(JSONObject turn) {
+    if (turn == null) return "";
+    JSONArray parts = turn.optJSONArray("parts");
+    if (parts == null || parts.length() == 0) return "";
+    JSONObject first = parts.optJSONObject(0);
+    return first == null ? "" : first.optString("text", "");
+  }
+
+  private static void appendTurnNormalized(JSONArray target, String role, String text) {
+    if (text == null || text.trim().isEmpty()) return;
+    String cleanRole = "model".equals(role) ? "model" : "user";
+    String cleanText = text.trim();
+    try {
+      int len = target.length();
+      if (len > 0) {
+        JSONObject last = target.getJSONObject(len - 1);
+        if (cleanRole.equals(last.optString("role", ""))) {
+          String prevText = extractTurnText(last);
+          if (normalizeForDedup(prevText).equals(normalizeForDedup(cleanText))) {
+            return;
+          }
+          String merged = prevText.isEmpty() ? cleanText : (prevText + "\n" + cleanText);
+          last.put("parts", new JSONArray().put(new JSONObject().put("text", merged)));
+          return;
+        }
+      } else if ("model".equals(cleanRole)) {
+        return; // Gemini history should begin with a user turn.
+      }
+      target.put(new JSONObject()
+        .put("role", cleanRole)
+        .put("parts", new JSONArray().put(new JSONObject().put("text", cleanText))));
+    } catch (Exception ignored) {}
+  }
+
   public static String generateSmartReply(
       Context context,
       SharedPreferences prefs,
@@ -841,7 +923,7 @@ public final class AutoReplyBrain {
       synchronized (history) {
         history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
         history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-        while (history.size() > 10) history.remove(0);
+        while (history.size() > 16) history.remove(0);
       }
       saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
       markReplySent(prefs, state, reply);
@@ -857,11 +939,13 @@ public final class AutoReplyBrain {
     boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
     List<String> candidates = GeminiAccess.buildCandidateModels(primaryModel, fallbackAllowed, true);
 
+    boolean bareMediaPlaceholder = GeminiAccess.isMediaNotificationPlaceholder(incomingText);
+    boolean stopAiAsked = GeminiAccess.isStopAiRequest(incomingText);
     String langOverride = GeminiAccess.detectRequestedLanguageOverride(incomingText);
-    String smartIntent = GeminiAccess.detectSmartIntent(incomingText);
+    String smartIntent = (bareMediaPlaceholder || stopAiAsked) ? "chat" : GeminiAccess.detectSmartIntent(incomingText);
 
     String detectedLang;
-    if (GeminiAccess.hasClearLanguageSignal(incomingText)) {
+    if (GeminiAccess.hasClearLanguageSignal(incomingText) && !bareMediaPlaceholder) {
       detectedLang = GeminiAccess.detectIncomingLanguage(incomingText, preferredLanguage);
     } else if (!state.lastDetectedLang.isEmpty()) {
       detectedLang = state.lastDetectedLang;
@@ -900,24 +984,28 @@ public final class AutoReplyBrain {
       toneDirective = "TONE ADAPTATION (TECHNICAL): Reply with precise, accurate, verified technical clarity and direct next steps—no fluff or guessing.";
     } else if ("playful".equals(senderTone) || "funny".equals(smartIntent) || "funny".equals(personalityMode) || "roast".equals(personalityMode)) {
       toneDirective = "roast".equals(personalityMode)
-        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe with light-hearted playful roasting and clever comebacks while keeping it friendly and respectful underneath."
-        : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood with fresh humor, light jokes, warm emotion, and witty banter—never mean or repetitive.";
+        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe with brief light-hearted playful roasting and witty comebacks while keeping it friendly and respectful underneath."
+        : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood with brief fresh humor and witty banter—never mean, bloated, or repetitive.";
     } else {
-      toneDirective = "TONE ADAPTATION (HUMAN FRIEND): Stay focused on the exact current topic, talking casually, warmly, and naturally like a smart real human friend—never robotic or stiff.";
+      toneDirective = "TONE ADAPTATION (HUMAN FRIEND): Stay strictly on the exact current topic and prior chat history, talking casually and naturally like a real human friend—never robotic or stiff.";
     }
 
     String mediaContextNote = "";
     boolean useGoogleSearch = false;
-    if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
+    if (bareMediaPlaceholder) {
+      mediaContextNote = "\n[UNVIEWABLE MEDIA NOTIFICATION]: The sender sent a media item (video/photo/audio/sticker) without text; WhatsApp notifications do NOT show the media itself. Reply in ONE very short natural human line (6–12 words) calmly saying you can't see/open it right now or asking what's in it (e.g. 'Video show nahi ho raha yaar, kya hai isme?'). NEVER mention 'automated media messages', 'bina context ke', or 'AI', and NEVER send any URL.";
+    } else if (stopAiAsked) {
+      mediaContextNote = "\n[STOP AI / TALK DIRECTLY]: The sender thinks an AI is replying and asked you to stop AI and talk personally. Reply warmly and naturally in ONE very short human sentence (4–10 words, e.g. 'Haan bol bhai, main hi hoon' or 'Bolo bhai, kya scene hai?'). NEVER say 'AI mode pe tha', NEVER explain being an AI, and NEVER append 'kya haal chaal hain? Sab badhiya?'.";
+    } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
       String query = GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent);
       VerifiedYouTubeResult yt = searchYouTubeVerified(query);
       if (yt.verified && !yt.title.isEmpty()) {
         mediaContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + yt.url
           + " (Title: \"" + yt.title + "\"" + (yt.authorName.isEmpty() ? "" : " by " + yt.authorName) + ")"
-          + "\nShare this exact verified link naturally in a complete friendly message. Never alter the URL or invent another video ID.";
+          + "\nShare this exact verified link briefly in ONE friendly line. Never alter the URL or invent another video ID.";
       } else {
         mediaContextNote = "\nYOUTUBE SEARCH URL FOR \"" + query + "\": " + yt.url
-          + "\nShare this honest search link naturally without inventing unverified watch IDs.";
+          + "\nShare this honest search link briefly without inventing unverified watch IDs.";
       }
     } else if ("website".equals(smartIntent)) {
       useGoogleSearch = true;
@@ -932,19 +1020,21 @@ public final class AutoReplyBrain {
       String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(incomingText, smartIntent));
       if (!snippet.isEmpty()) {
         mediaContextNote = "\nWEB SEARCH REFERENCE: " + snippet
-          + "\nSummarize accurately and concisely in the active language. If uncertain about anything missing, be honest.";
+          + "\nSummarize accurately and concisely in 1–2 short sentences in the active language. If uncertain, be honest.";
       }
     }
 
     String lengthRule;
-    if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
-      lengthRule = "REPLY COMPLETENESS: Write a complete, natural friendly line plus the verified YouTube URL in ONE single message.";
+    if (bareMediaPlaceholder || stopAiAsked) {
+      lengthRule = "REPLY COMPLETENESS & BREVITY: Write ONLY ONE very short natural human line (max 12 words). No follow-up filler questions.";
+    } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
+      lengthRule = "REPLY COMPLETENESS: Write 1 brief friendly line plus the verified YouTube URL in ONE single message.";
     } else if ("website".equals(smartIntent)) {
-      lengthRule = "REPLY COMPLETENESS: Give a clear friendly sentence plus the verified website URL(s) in ONE cohesive message.";
+      lengthRule = "REPLY COMPLETENESS: Give 1 brief friendly line plus the verified website URL(s) in ONE cohesive message.";
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
-      lengthRule = "REPLY COMPLETENESS: Be complete, structured, and accurate so the answer solves the point clearly in ONE well-written message.";
+      lengthRule = "REPLY COMPLETENESS: Be crisp, accurate, and clear so the answer solves the point concisely in ONE well-written message.";
     } else {
-      lengthRule = "REPLY COMPLETENESS: Give ONE complete, meaningful, human-like response so the sender clearly understands your thought—never send cut-off fragments, split one reply into tiny pieces, repeat old info, or end with robotic questions.";
+      lengthRule = "REPLY COMPLETENESS & WHATSAPP TEXT BREVITY: Reply like a real person texting on WhatsApp—SHORT, NATURAL, and CRISP (1–2 brief sentences max; roughly 5–24 words unless the sender explicitly asked a detailed question). Never send long lectures, never repeat earlier questions, and NEVER tack on robotic small-talk ('kya haal chaal hain?', 'sab badhiya?', 'how are you?'). If anything is unclear, ask ONE short clarifying question.";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
@@ -963,7 +1053,10 @@ public final class AutoReplyBrain {
       contactMemoryBlock = buildIsolatedContactMemoryBlock(prefs, contactKey, sender, history);
     }
 
+    String chatHeader = (isGroup ? "[ACTIVE WHATSAPP GROUP: " : "[ACTIVE WHATSAPP CONTACT: ") + sender + "]";
+
     String systemInstruction = "You are DARK MASK AI replying naturally on WhatsApp."
+      + "\n" + chatHeader
       + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
       + "\n" + strictTurnLanguageRule
       + "\n" + toneDirective
@@ -972,30 +1065,29 @@ public final class AutoReplyBrain {
       + mediaContextNote
       + recentAvoid.toString()
       + "\nWHATSAPP SMART AUTO-REPLY RULES:"
-      + "\n- Read and understand the sender's COMPLETE message, mood, and chat history before replying—never jump to conclusions from 1 or 2 isolated words."
-      + "\n- Talk like a real, friendly, witty human friend—understand Hindi, Hinglish, mixed Hindi+English, English, Bengali/Banglish texting slang, shorthand (kkrh, hru, wbu, kmn, vlo, yr, ngl, tbh, tysm), and spelling mistakes effortlessly."
-      + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Batao kya chal raha hai?', or 'Sob thikthak?'. Use fresh, contextual responses or natural check-ins when appropriate."
-      + "\n- Adapt intelligently: warm & respectful to polite senders; calm, confident, and witty (never abusive/vulgar) with rude senders; playful/roast with teasing friends; gentle & empathetic when the sender is sad or serious."
+      + "\n- Read the sender's COMPLETE message and the FULL conversation history carefully before replying—remember what both sides just said so your reply makes total sense in context."
+      + "\n- Text like a real, friendly human—SHORT 1–2 brief lines, natural casual phrasing, understanding Hindi, Hinglish, English, Bengali/Banglish slang, shorthand (kkrh, hru, wbu, kmn, vlo, yr), and typos effortlessly."
+      + "\n- NEVER SEND UNSOLICITED LINKS OR VIDEOS: Unless a VERIFIED YOUTUBE LINK or WEBSITE LINK block appears above because the sender explicitly requested a link/video/song, NEVER include any https:// URL or YouTube search link in your reply."
+      + "\n- BAN REPETITIVE GREETINGS & AI META-TALK: Never repeatedly ask 'How are you?', 'Kya haal chaal hain?', 'Sab badhiya?', 'What are you doing?', 'Tell me more.', or 'Sob thikthak?'. Never mention 'AI mode' or 'automated media messages' in normal chats."
+      + "\n- CLARIFY FIRST IF UNCLEAR: If you didn't see what media they sent or their message is ambiguous, ask ONE short natural question instead of guessing."
       + "\n- Remember this specific contact's name, past chat context, and preferences strictly in isolation—NEVER mix or leak info from other contacts."
-      + "\n- Whenever someone asks who you are / who is replying, reply naturally: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
+      + "\n- Whenever someone explicitly asks who you are / who is replying, reply briefly: \"Main DARK MASK AI hoon.\" (matching the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
       + "\n- If asked for the owner SK Sefa Official's Main YouTube Channel, share: " + GeminiAccess.OWNER_MAIN_YOUTUBE_URL + " ; for the owner's gaming YouTube channel or gaming videos, share: " + GeminiAccess.OWNER_GAMING_YOUTUBE_URL + " ; for the owner's WhatsApp channel/group/community, share: " + GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL + "."
       + "\n- Output ONLY the final reply text in one cohesive message: no quotes, no 'DARK MASK AI:', 'MYRAA:' or 'Sefa AI:' prefix, no markdown."
       + "\n- Do not invent meetings, promises, payments, fake links, or facts you do not know.";
 
     JSONArray contents = new JSONArray();
     synchronized (history) {
-      for (int i = Math.max(0, history.size() - 8); i < history.size(); i++) {
-        contents.put(history.get(i));
+      for (int i = Math.max(0, history.size() - 12); i < history.size(); i++) {
+        JSONObject item = history.get(i);
+        appendTurnNormalized(contents, item.optString("role", "user"), extractTurnText(item));
       }
     }
-    String promptText = (isGroup ? "[WhatsApp Group: " : "[WhatsApp Contact: ") + sender + "]\nMessage: " + incomingText;
-    contents.put(new JSONObject()
-      .put("role", "user")
-      .put("parts", new JSONArray().put(new JSONObject().put("text", promptText))));
+    appendTurnNormalized(contents, "user", incomingText);
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
-      ? 420
-      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 512 : 384);
+      ? 240
+      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 400 : 180);
 
     String reply = cleanOutgoingReply(
       GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, null)
@@ -1007,7 +1099,7 @@ public final class AutoReplyBrain {
     synchronized (history) {
       history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", incomingText))));
       history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-      while (history.size() > 10) history.remove(0);
+      while (history.size() > 16) history.remove(0);
     }
     saveContactExchange(prefs, contactKey, sender, incomingText, reply, senderTone);
     markReplySent(prefs, state, reply);
@@ -1067,7 +1159,13 @@ public final class AutoReplyBrain {
     if (lowerSender.equals("whatsapp") || lowerSender.equals("whatsapp business")) return true;
     if (lowerSender.matches("^\\d+\\s+(?:new\\s+)?messages?.*")) return true;
     if (lowerText.contains("checking for new messages") || lowerText.matches(".*\\d+\\s+new\\s+messages.*")) return true;
-    if (lowerText.contains("waiting for this message") || lowerText.contains("this message was deleted")) return true;
+    if (lowerText.contains("waiting for this message")
+        || lowerText.contains("this message was deleted")
+        || lowerText.contains("you deleted this message")
+        || lowerText.contains("आपने यह संदेश हटा दिया")
+        || lowerText.contains("यह संदेश हटा दिया गया")
+        || lowerText.contains("আপনি এই মেসেজটি মুছে ফেলেছেন")
+        || lowerText.contains("এই মেসেজটি মুছে ফেলা হয়েছে")) return true;
     if (lowerText.contains("whatsapp web") || lowerText.contains("backup in progress") || lowerText.contains("missed voice call") || lowerText.contains("missed video call") || lowerText.contains("incoming voice call") || lowerText.contains("incoming video call")) return true;
     if (lowerText.contains("messages and calls are end-to-end encrypted") || lowerText.equals("today") || lowerText.equals("yesterday")) return true;
     return false;

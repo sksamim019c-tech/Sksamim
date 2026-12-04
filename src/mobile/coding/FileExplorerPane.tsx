@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderUp,
   Pencil,
   Plus,
   Trash2,
@@ -63,6 +64,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleNodes = useMemo(() => {
     return activeProject.nodes.filter((node) => {
@@ -197,6 +199,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               className="w-full rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 px-2 py-1.5 text-xs outline-none"
             >
               <option value="web-app">HTML / CSS / JS Web App</option>
+              <option value="portfolio-site">Personal Website (Portfolio)</option>
               <option value="python-cli">Python Script</option>
               <option value="java-cli">Java Console App</option>
               <option value="c-app">C Program</option>
@@ -289,6 +292,15 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => folderInputRef.current?.click()}
+            title="Import Folder"
+            aria-label="Import Folder"
+            className="rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <FolderUp size={14} />
+          </button>
+          <button
+            type="button"
             onClick={() => zipInputRef.current?.click()}
             title="Import ZIP Archive"
             className="rounded px-1.5 py-1 text-[10px] font-mono border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
@@ -322,6 +334,17 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         ref={filesInputRef}
         type="file"
         multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) onImportFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) onImportFiles(e.target.files);

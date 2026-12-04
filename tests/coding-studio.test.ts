@@ -5,17 +5,22 @@ import test from 'node:test';
 import JSZip from 'jszip';
 import {
   applyPatchesToProject,
+  applyWorkspaceOperations,
   buildSpokenCodingSummary,
   buildWorkspaceContext,
+  executeOfficeWorkspaceAction,
   extractProposedFilePatches,
+  extractWorkspaceOperations,
 } from '../src/mobile/coding/aiProtocol';
 import { analyzeCodeDiagnostics } from '../src/mobile/coding/diagnostics';
 import { formatCodeForLanguage } from '../src/mobile/coding/formatter';
 import {
   createStarterProject,
   deleteVirtualNode,
+  installPackageIntoNodes,
   normalizeVirtualPath,
   renameVirtualNode,
+  uninstallPackageFromNodes,
   upsertVirtualNode,
 } from '../src/mobile/coding/storage';
 import { runTerminalCommand } from '../src/mobile/coding/terminalEngine';
@@ -99,6 +104,45 @@ test('isolated developer terminal supports workspace FS commands, build, and hon
   assert.ok(buildRes.nextProject!.nodes.some((n) => n.path === 'dist/build-manifest.json'));
 });
 
+test('terminal npm/pip package commands, lint, clean, and bundled dist/index.html build work properly', async () => {
+  let proj = createStarterProject('portfolio-site', 'My Portfolio');
+  assert.ok(proj.nodes.some((n) => n.path === 'index.html'));
+  assert.ok(proj.nodes.some((n) => n.path === 'package.json'));
+
+  const installRes = await runTerminalCommand('npm install dayjs@1.11.10 canvas-confetti', proj, '', []);
+  assert.ok(installRes.nextProject);
+  proj = installRes.nextProject!;
+  const pkgJson = JSON.parse(proj.nodes.find((n) => n.path === 'package.json')?.content || '{}');
+  assert.equal(pkgJson.dependencies.dayjs, '1.11.10');
+  assert.equal(pkgJson.dependencies['canvas-confetti'], 'latest');
+
+  // Preview bundler automatically injects esm.sh importmap for dependencies
+  const bundled = buildPreviewHtmlFromProject(proj);
+  assert.ok(bundled.html.includes('type="importmap"'));
+  assert.ok(bundled.html.includes('https://esm.sh/dayjs@1.11.10'));
+
+  const pipRes = await runTerminalCommand('pip install fastapi', proj, '', []);
+  proj = pipRes.nextProject!;
+  assert.ok((proj.nodes.find((n) => n.path === 'requirements.txt')?.content || '').includes('fastapi'));
+
+  const uninstallRes = await runTerminalCommand('npm uninstall canvas-confetti', proj, '', []);
+  proj = uninstallRes.nextProject!;
+  const afterUninstallPkg = JSON.parse(proj.nodes.find((n) => n.path === 'package.json')?.content || '{}');
+  assert.equal(afterUninstallPkg.dependencies['canvas-confetti'], undefined);
+
+  const lintRes = await runTerminalCommand('lint', proj, '', []);
+  assert.ok(lintRes.entries[0].text.includes('Workspace clean'));
+
+  const buildRes = await runTerminalCommand('build', proj, '', []);
+  proj = buildRes.nextProject!;
+  const distIndex = proj.nodes.find((n) => n.path === 'dist/index.html')?.content || '';
+  assert.ok(distIndex.includes('<style data-source="styles.css">'));
+
+  const cleanRes = await runTerminalCommand('clean', proj, '', []);
+  proj = cleanRes.nextProject!;
+  assert.ok(!proj.nodes.some((n) => n.path.startsWith('dist/')));
+});
+
 test('ZIP export packages full directory hierarchy cleanly via JSZip', async () => {
   const proj = createStarterProject('java-cli', 'My Java App');
   const blob = await buildProjectZipBlob(proj);
@@ -125,14 +169,15 @@ test('preview bundler inlines project CSS & JS and PreviewPane uses isolated san
   assert.ok(!previewSource.includes('allow-same-origin'));
 });
 
-test('AI workspace context and FILE patch extractor apply multi-file output', () => {
+test('AI workspace context, multi-op parser, and live voice tool executor apply changes autonomously', async () => {
   const proj = createStarterProject('web-app', 'Widget');
-  const ctx = buildWorkspaceContext(proj, 'const x = 1;', ['Build succeeded']);
+  const ctx = buildWorkspaceContext(proj, 'const x = 1;', ['Build succeeded'], ['[error] TypeError: x']);
   assert.ok(ctx.includes('Project: Widget'));
   assert.ok(ctx.includes('Selected Code Snippet:'));
+  assert.ok(ctx.includes('Live Preview Runtime Logs/Errors:'));
 
   const reply = [
-    'Updated the page and styling.',
+    'Updated the page and cleaned up old files.',
     'FILE: src/helper.js',
     '```js',
     'export const hello = () => "world";',
@@ -141,21 +186,65 @@ test('AI workspace context and FILE patch extractor apply multi-file output', ()
     '```html',
     '<!DOCTYPE html><html><body><h1>Updated</h1></body></html>',
     '```',
+    'DELETE_FILE: app.js',
+    'RENAME_FILE: styles.css -> main.css',
+    'INSTALL_PACKAGE: marked',
   ].join('\n');
 
   const patches = extractProposedFilePatches(reply, proj.activePath);
   assert.equal(patches.length, 2);
   assert.equal(patches[0].path, 'src/helper.js');
 
-  const updated = applyPatchesToProject(proj, patches);
-  assert.ok(updated.nodes.some((n) => n.path === 'src/helper.js'));
-  assert.equal(
-    (updated.nodes.find((n) => n.path === 'index.html')?.content || '').trim(),
-    '<!DOCTYPE html><html><body><h1>Updated</h1></body></html>',
-  );
+  const ops = extractWorkspaceOperations(reply, proj.activePath);
+  assert.deepEqual(ops.deletes, ['app.js']);
+  assert.deepEqual(ops.renames, [{ from: 'styles.css', to: 'main.css' }]);
+  assert.deepEqual(ops.installs, [{ manager: 'npm', pkg: 'marked' }]);
+
+  const applied = applyWorkspaceOperations(proj, ops);
+  assert.ok(applied.nodes.some((n) => n.path === 'src/helper.js'));
+  assert.ok(!applied.nodes.some((n) => n.path === 'app.js'));
+  assert.ok(applied.nodes.some((n) => n.path === 'main.css'));
+  assert.ok(applied.nodes.some((n) => n.path === 'package.json'));
+
   const spoken = buildSpokenCodingSummary(reply);
-  assert.ok(spoken.includes('Updated the page and styling.'));
+  assert.ok(spoken.includes('Updated the page and cleaned up old files.'));
   assert.ok(!spoken.includes('<!DOCTYPE html>'));
+
+  // Test autonomous Voice Tool Executor (executeOfficeWorkspaceAction)
+  let current = createStarterProject('web-app', 'Voice Tool Test');
+  const hooks = {
+    getProject: () => current,
+    setProject: (next: typeof current) => {
+      current = next;
+    },
+    createAndSelectProject: (name: string, template: 'portfolio-site' | 'web-app') => {
+      current = createStarterProject(template, name);
+      return current;
+    },
+    getRuntimeLogs: () => ['[log] Ready'],
+  };
+
+  const writeRes = await executeOfficeWorkspaceAction(
+    { operation: 'write_file', path: 'hero.js', content: 'console.log("hi");' },
+    hooks,
+  );
+  assert.equal(writeRes.ok, true);
+  assert.ok(current.nodes.some((n) => n.path === 'hero.js'));
+
+  const installToolRes = await executeOfficeWorkspaceAction(
+    { operation: 'install_package', package_name: 'lucide', manager: 'npm' },
+    hooks,
+  );
+  assert.equal(installToolRes.ok, true);
+  assert.ok((current.nodes.find((n) => n.path === 'package.json')?.content || '').includes('lucide'));
+
+  // Direct storage helpers also behave cleanly
+  const pkgCheck = uninstallPackageFromNodes(
+    installPackageIntoNodes(current.nodes, 'zod', 'npm').nodes,
+    'zod',
+    'npm',
+  );
+  assert.equal(pkgCheck.removed, true);
 });
 
 test('voice clarity evaluator requests clarification on unclear or low-confidence audio', () => {
@@ -165,7 +254,7 @@ test('voice clarity evaluator requests clarification on unclear or low-confidenc
   assert.equal(evaluateVoiceClarity('Create a Python script to sort numbers', 0.91).clear, true);
 });
 
-test('Android MainActivity isolates Coding Studio channels and follows strict Java 8 syntax', () => {
+test('Android MainActivity exposes isolated coding studio & live voice bridge with strict Java 8 syntax', () => {
   const mainJava = fs.readFileSync(
     path.resolve('android/app/src/main/java/com/myraa/mobile/MainActivity.java'),
     'utf8',
@@ -175,6 +264,7 @@ test('Android MainActivity isolates Coding Studio channels and follows strict Ja
   assert.ok(mainJava.includes('@JavascriptInterface public void startCodingVoiceInput('));
   assert.ok(mainJava.includes('@JavascriptInterface public void codingSpeak('));
   assert.ok(mainJava.includes('@JavascriptInterface public void exportCodingFile('));
+  assert.ok(mainJava.includes('@JavascriptInterface public void startCodingLive('));
   assert.ok(mainJava.includes('frame-src \'self\' data: blob:'));
 
   // Enforce Java 8 source compatibility (-source 8 -target 8 in build-android.mjs)
@@ -182,3 +272,20 @@ test('Android MainActivity isolates Coding Studio channels and follows strict Ja
   assert.ok(!/\bList\.of\(|\bMap\.of\(|\bSet\.of\(/.test(mainJava), 'Must not use Java 9+ immutable factories');
   assert.ok(!/\.isBlank\(/.test(mainJava), 'Must not use Java 11+ String.isBlank()');
 });
+
+test('AI Developer Office shell, Flipkart-style navigation button, and /coding-live WS endpoint exist cleanly', () => {
+  const mobileApp = fs.readFileSync(path.resolve('src/mobile/MobileApp.tsx'), 'utf8');
+  const serverSource = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
+
+  assert.ok(mobileApp.includes('id="nav-coding-studio"'));
+  assert.ok(mobileApp.includes('AI DEVELOPER OFFICE'));
+  assert.ok(serverSource.includes('pathname === "/coding-live"'));
+  assert.ok(serverSource.includes('office_workspace_action'));
+  assert.ok(studioSource.includes('id="ai-coding-studio"'));
+  assert.ok(studioSource.includes('VoiceCallPane'));
+  assert.ok(studioSource.includes('OfficeDashboardPane'));
+  assert.ok(studioSource.includes('DebuggerPane'));
+  assert.ok(studioSource.includes('PackagesAndBuildPane'));
+});
+

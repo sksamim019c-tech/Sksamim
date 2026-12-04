@@ -212,6 +212,28 @@ export async function importLocalFilesIntoProject(
   };
 }
 
+export function parsePackageDependencies(project: StudioProject): Record<string, string> {
+  const pkgFile = project.nodes.find(
+    (n) => n.kind === 'file' && n.path.toLowerCase() === 'package.json',
+  );
+  if (!pkgFile?.content) return {};
+  try {
+    const parsed = JSON.parse(pkgFile.content);
+    if (parsed && typeof parsed.dependencies === 'object' && parsed.dependencies !== null) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed.dependencies)) {
+        if (typeof k === 'string' && typeof v === 'string' && /^[a-zA-Z0-9@/._-]+$/.test(k)) {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+  } catch {
+    /* ignore malformed package.json */
+  }
+  return {};
+}
+
 export function buildPreviewHtmlFromProject(project: StudioProject): {
   html: string;
   entryPath: string | null;
@@ -284,6 +306,21 @@ export function buildPreviewHtmlFromProject(project: StudioProject): {
     },
   );
 
+  // Resolve installed package.json dependencies via ESM importmap when project has no custom importmap
+  const deps = parsePackageDependencies(project);
+  const depKeys = Object.keys(deps);
+  let importMapScript = '';
+  if (depKeys.length > 0 && !/<script\b[^>]*type=["']importmap["']/i.test(html)) {
+    const imports: Record<string, string> = {};
+    for (const pkg of depKeys) {
+      const ver = deps[pkg].trim();
+      const cleanVer = ver && ver !== 'latest' && ver !== '*' ? `@${ver.replace(/^[\^~]/, '')}` : '';
+      imports[pkg] = `https://esm.sh/${pkg}${cleanVer}`;
+      imports[`${pkg}/`] = `https://esm.sh/${pkg}${cleanVer}/`;
+    }
+    importMapScript = `<script type="importmap">${JSON.stringify({ imports })}</script>\n`;
+  }
+
   // Bridge console.log/warn/error & uncaught errors out to parent PreviewPane without touching parent DOM
   const consoleBridgeScript = `<script>(function(){
     var send = function(level, args){
@@ -304,12 +341,28 @@ export function buildPreviewHtmlFromProject(project: StudioProject): {
   })();</script>`;
 
   if (/<head[^>]*>/i.test(html)) {
-    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${consoleBridgeScript}`);
+    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${importMapScript}${consoleBridgeScript}`);
   } else {
-    html = `${consoleBridgeScript}\n${html}`;
+    html = `${importMapScript}${consoleBridgeScript}\n${html}`;
   }
 
   return { html, entryPath: indexHtml.path, warnings };
+}
+
+export async function exportStandaloneHtmlBundle(
+  project: StudioProject,
+): Promise<{ ok: boolean; message: string; bytes: number }> {
+  const bundled = buildPreviewHtmlFromProject(project);
+  if (!bundled.entryPath) {
+    return {
+      ok: false,
+      message: 'Create an HTML entry file (e.g. index.html) before exporting a standalone dist build.',
+      bytes: 0,
+    };
+  }
+  const slug = project.name.trim().replace(/[^a-zA-Z0-9._-]+/g, '-').toLowerCase() || 'darkmask-app';
+  const res = await triggerFileDownload(`${slug}-dist.html`, 'text/html;charset=utf-8', bundled.html);
+  return { ...res, bytes: bundled.html.length };
 }
 
 export function getSuggestedExtension(lang: string): string {

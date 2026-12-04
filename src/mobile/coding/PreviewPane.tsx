@@ -9,24 +9,22 @@ import {
   TerminalSquare,
 } from 'lucide-react';
 import { buildPreviewHtmlFromProject } from './zipService';
-import type { StudioProject } from './types';
+import type { PreviewConsoleLine, StudioProject } from './types';
 
 interface PreviewPaneProps {
   project: StudioProject;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
-}
-
-interface PreviewConsoleLine {
-  id: number;
-  level: string;
-  text: string;
+  onConsoleEvent?: (entry: PreviewConsoleLine) => void;
+  onClearConsole?: () => void;
 }
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   project,
   isMaximized,
   onToggleMaximize,
+  onConsoleEvent,
+  onClearConsole,
 }) => {
   const [viewportMode, setViewportMode] = useState<'desktop' | 'mobile'>('desktop');
   const [refreshTick, setRefreshTick] = useState(0);
@@ -44,14 +42,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       const level = String(event.data.level || 'log');
       const text = String(event.data.text || '');
       if (!text) return;
-      setConsoleLines((prev) => [
-        ...prev.slice(-39),
-        { id: Date.now() + Math.random(), level, text },
-      ]);
+      const entry: PreviewConsoleLine = { id: Date.now() + Math.random(), level, text, at: Date.now() };
+      setConsoleLines((prev) => [...prev.slice(-39), entry]);
+      onConsoleEvent?.(entry);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [onConsoleEvent]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-100 dark:bg-[#060911]">
@@ -95,6 +92,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             type="button"
             onClick={() => {
               setConsoleLines([]);
+              onClearConsole?.();
               setRefreshTick((t) => t + 1);
             }}
             title="Refresh Preview"
@@ -157,7 +155,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <span>PREVIEW CONSOLE</span>
             <button
               type="button"
-              onClick={() => setConsoleLines([])}
+              onClick={() => {
+                setConsoleLines([]);
+                onClearConsole?.();
+              }}
               className="hover:text-white cursor-pointer"
             >
               Clear

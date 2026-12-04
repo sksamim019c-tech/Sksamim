@@ -81,7 +81,7 @@ export class TextConversation {
       : '';
     return {
       purpose: 'conversation.text',
-      system: `${MYRAA_PERSONALITY}\n${turnDirective}${mediaContext}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. Otherwise reply naturally in one complete, meaningful response matching the user's language and tone.${memoryContext}`,
+      system: `${MYRAA_PERSONALITY}\n${turnDirective}${mediaContext}\nFor a PC action use startTask with the user's exact request. The task engine requests permissions and verifies results. Otherwise reply naturally in one short, clear, meaningful message matching the user's language and tone—keep everyday chat concise (1–2 brief sentences unless asked for detail), ask a quick clarifying question if unclear, and NEVER share links/videos unless explicitly asked.${memoryContext}`,
       messages: [
         ...this.turns.slice(-16).map((t) => ({ role: t.role, parts: [{ type: 'text' as const, text: t.text }] })),
         { role: 'user', parts: [{ type: 'text', text }] },
@@ -94,7 +94,7 @@ export class TextConversation {
         },
       ],
       reasoning: needsStructuredDepth ? 'low' : 'off',
-      maxOutputTokens: needsStructuredDepth ? 1600 : 768,
+      maxOutputTokens: needsStructuredDepth ? 1600 : 384,
     };
   }
 

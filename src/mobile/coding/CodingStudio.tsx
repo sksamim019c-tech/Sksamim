@@ -2,35 +2,51 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bot,
+  Bug,
   Code2,
   Download,
   FolderTree,
   Globe,
   Hammer,
+  LayoutDashboard,
+  Menu,
   Moon,
+  Package,
   PanelLeft,
   PanelRight,
+  PhoneCall,
+  PhoneOff,
   Play,
   Save,
-  Sparkles,
   SplitSquareHorizontal,
   Square,
   Sun,
   Terminal as TerminalIcon,
   TestTube2,
+  X,
 } from 'lucide-react';
+import { MyraaAudioSession, type LiveState } from '../../lib/audio';
 import { getMobileBridge } from '../mobileTypes';
 import {
   applyPatchesToProject,
+  applyWorkspaceOperations,
   buildSpokenCodingSummary,
   buildWorkspaceContext,
+  executeOfficeWorkspaceAction,
   extractProposedFilePatches,
+  extractWorkspaceOperations,
   requestCodingAssistant,
+  type OfficeToolExecutionHooks,
+  type WorkspaceOperations,
 } from './aiProtocol';
 import { CodeEditorPane } from './CodeEditorPane';
 import { CodingAssistantPane } from './CodingAssistantPane';
+import { CodingOfficeTransport } from './CodingOfficeTransport';
+import { DebuggerPane } from './DebuggerPane';
 import { analyzeCodeDiagnostics } from './diagnostics';
 import { FileExplorerPane } from './FileExplorerPane';
+import { OfficeDashboardPane } from './OfficeDashboardPane';
+import { PackagesAndBuildPane } from './PackagesAndBuildPane';
 import { PreviewPane } from './PreviewPane';
 import {
   createStarterProject,
@@ -49,6 +65,9 @@ import type {
   CodingMessage,
   CodingStudioPersistedState,
   LanguageId,
+  OfficeOperationLog,
+  OfficeSectionId,
+  PreviewConsoleLine,
   ProjectTemplateId,
   ProposedFilePatch,
   StudioProject,
@@ -61,9 +80,11 @@ import {
   startBrowserVadMonitor,
   type BrowserMicMonitor,
 } from './voiceController';
+import { VoiceCallPane } from './VoiceCallPane';
 import {
   exportProjectAsZip,
   exportSingleProjectFile,
+  exportStandaloneHtmlBundle,
   importLocalFilesIntoProject,
   importZipToProject,
 } from './zipService';
@@ -74,6 +95,27 @@ interface CodingStudioProps {
 
 type MobilePane = 'files' | 'editor' | 'preview' | 'terminal' | 'assistant';
 type MaximizedPane = 'none' | 'editor' | 'preview' | 'terminal' | 'assistant';
+
+const OFFICE_SECTIONS: Array<{
+  id: OfficeSectionId;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+}> = [
+  { id: 'dashboard', label: 'Overview', shortLabel: 'Home', icon: LayoutDashboard },
+  { id: 'voice-call', label: 'AI Voice Call', shortLabel: 'Call AI', icon: PhoneCall },
+  { id: 'ide', label: 'Code IDE', shortLabel: 'IDE', icon: Code2 },
+  { id: 'preview', label: 'Live Preview', shortLabel: 'Preview', icon: Globe },
+  { id: 'debugger', label: 'Debugger', shortLabel: 'Debug', icon: Bug },
+  { id: 'packages', label: 'Packages & Build', shortLabel: 'Build', icon: Package },
+  { id: 'files', label: 'Files & Import', shortLabel: 'Files', icon: FolderTree },
+];
+
+function formatCallDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const bridge = useMemo(() => getMobileBridge(), []);
@@ -98,7 +140,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     return studioState.terminalHistoryByProject[activeProject.id] || [];
   }, [studioState.terminalHistoryByProject, activeProject.id]);
 
-  // Layout & Pane controls
+  // Unified AI Developer Office Navigation & Layout controls
+  const [activeSection, setActiveSection] = useState<OfficeSectionId>('dashboard');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>('editor');
   const [maximizedPane, setMaximizedPane] = useState<MaximizedPane>('none');
   const [showExplorerDesktop, setShowExplorerDesktop] = useState(true);
@@ -106,6 +150,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [showPreviewSplitDesktop, setShowPreviewSplitDesktop] = useState(true);
   const [showTerminalDesktop, setShowTerminalDesktop] = useState(true);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
+
+  // Runtime Preview Logs (shared across Preview, Debugger, and AI context)
+  const [runtimeLogs, setRuntimeLogs] = useState<PreviewConsoleLine[]>([]);
+  const runtimeLogsRef = useRef(runtimeLogs);
+  runtimeLogsRef.current = runtimeLogs;
 
   // Editor & Terminal runtime state
   const [selectedCode, setSelectedCode] = useState('');
@@ -119,7 +169,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [terminalRunning, setTerminalRunning] = useState(false);
   const workerAbortRef = useRef<(() => void) | null>(null);
 
-  // Independent AI Chat & Voice state
+  // Independent AI Chat & Speech Turn state
   const [aiBusy, setAiBusy] = useState(false);
   const [streamingReply, setStreamingReply] = useState('');
   const activeReqIdRef = useRef<string | null>(null);
@@ -136,6 +186,35 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const browserVadRef = useRef<BrowserMicMonitor | null>(null);
   const continuousLoopRef = useRef(studioState.settings.voice.continuousLoop);
   continuousLoopRef.current = studioState.settings.voice.continuousLoop;
+
+  // Live Duplex AI Voice Call Session state (persists across Office section tabs)
+  const audioSessionRef = useRef<MyraaAudioSession | null>(null);
+  const [callState, setCallState] = useState<LiveState>('disconnected');
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [callError, setCallError] = useState<string | null>(null);
+  const [callTranscript, setCallTranscript] = useState<CodingMessage[]>([]);
+  const [officeOpsLog, setOfficeOpsLog] = useState<OfficeOperationLog[]>([]);
+
+  // Count project diagnostics for Sidebar badge
+  const totalProjectIssues = useMemo(() => {
+    let count = 0;
+    for (const node of activeProject.nodes) {
+      if (node.kind !== 'file' || node.path.startsWith('dist/')) continue;
+      count += analyzeCodeDiagnostics(node.content || '', node.language || 'text').length;
+    }
+    return count;
+  }, [activeProject.nodes]);
+
+  // Call duration timer
+  useEffect(() => {
+    if (callState !== 'listening' && callState !== 'speaking') return;
+    const id = setInterval(() => {
+      setCallSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [callState]);
 
   // Persist changes safely across reloads & APK restarts
   useEffect(() => {
@@ -174,6 +253,92 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     },
     [],
   );
+
+  const appendCallTranscriptChunk = useCallback(
+    (role: 'user' | 'model' | 'system', rawText: string) => {
+      const piece = rawText;
+      if (!piece.trim()) return;
+      setCallTranscript((prev) => {
+        const last = prev[prev.length - 1];
+        if (role !== 'system' && last && last.role === role) {
+          const needsSpace =
+            last.text.length > 0 &&
+            !/\s$/.test(last.text) &&
+            !/^[\s.,!?;:']/.test(piece);
+          const merged = `${last.text}${needsSpace ? ' ' : ''}${piece}`;
+          return [...prev.slice(0, -1), { ...last, text: merged, at: Date.now() }];
+        }
+        return [
+          ...prev.slice(-49),
+          {
+            id: makeNodeId(),
+            role,
+            text: piece.trim(),
+            at: Date.now(),
+            source: 'voice',
+          },
+        ];
+      });
+    },
+    [],
+  );
+
+  // Hooks used by Gemini Live voice call tool execution
+  const officeToolHooksRef = useRef<OfficeToolExecutionHooks>({
+    getProject: () =>
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0],
+    setProject: () => {},
+    createAndSelectProject: () => activeProject,
+  });
+
+  officeToolHooksRef.current = {
+    getProject: () =>
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0],
+    setProject: (nextProj, opSummary) => {
+      setStudioState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === nextProj.id ? nextProj : p)),
+      }));
+      if (opSummary) {
+        setOfficeOpsLog((prev) => [
+          ...prev.slice(-49),
+          {
+            id: makeNodeId(),
+            at: Date.now(),
+            operation: opSummary.operation,
+            detail: opSummary.detail,
+            status: opSummary.status || 'ok',
+          },
+        ]);
+        appendCallTranscriptChunk('system', `${opSummary.operation}: ${opSummary.detail}`);
+      }
+    },
+    createAndSelectProject: (name, template) => {
+      const created = createStarterProject(template, name);
+      setStudioState((prev) => ({
+        ...prev,
+        projects: [created, ...prev.projects],
+        activeProjectId: created.id,
+        recentProjectIds: [created.id, ...prev.recentProjectIds].slice(0, 8),
+        chatsByProject: { ...prev.chatsByProject, [created.id]: [] },
+      }));
+      setOfficeOpsLog((prev) => [
+        ...prev.slice(-49),
+        {
+          id: makeNodeId(),
+          at: Date.now(),
+          operation: 'create_project',
+          detail: `${created.name} (${created.template})`,
+          status: 'ok',
+        },
+      ]);
+      appendCallTranscriptChunk('system', `create_project: ${created.name} (${created.template})`);
+      return created;
+    },
+    getRuntimeLogs: () => runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
+  };
 
   // Stop any Coding Studio speech playback cleanly
   const stopCodingSpeech = useCallback(() => {
@@ -223,6 +388,82 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     [bridge],
   );
 
+  // Live Duplex AI Voice Call lifecycle
+  const endOfficeVoiceCall = useCallback(() => {
+    const s = audioSessionRef.current;
+    audioSessionRef.current = null;
+    if (s) {
+      s.disconnect();
+    }
+    setCallState('disconnected');
+    setMicMuted(false);
+    setSpeakerMuted(false);
+  }, []);
+
+  const startOfficeVoiceCall = useCallback(async () => {
+    if (audioSessionRef.current) {
+      audioSessionRef.current.disconnect();
+      audioSessionRef.current = null;
+    }
+    stopCodingSpeech();
+    setCallError(null);
+    setCallSeconds(0);
+    setMicMuted(false);
+    setSpeakerMuted(false);
+
+    const project =
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0];
+
+    const contextSummary = buildWorkspaceContext(
+      project,
+      selectedCode,
+      terminalEntries.slice(-6).map((e) => e.text),
+      runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
+    );
+
+    const session = new MyraaAudioSession({
+      connection: {
+        createSocket: () =>
+          new CodingOfficeTransport({
+            contextSummary,
+            voiceName: 'Zephyr',
+            language: stateRef.current.settings.voice.language,
+            projectName: project.name,
+          }),
+      },
+      onStateChange: (next) => {
+        setCallState(next);
+        if (next === 'disconnected') {
+          audioSessionRef.current = null;
+        }
+      },
+      onTranscription: (role, text) => {
+        appendCallTranscriptChunk(role, text);
+      },
+      onToolCall: async (_name, args, callback) => {
+        const result = await executeOfficeWorkspaceAction(args || {}, officeToolHooksRef.current);
+        callback(result);
+      },
+      onError: (errMsg) => {
+        setCallError(errMsg);
+      },
+    });
+
+    audioSessionRef.current = session;
+    await session.connect(true);
+  }, [appendCallTranscriptChunk, selectedCode, stopCodingSpeech, terminalEntries]);
+
+  // Cleanup live voice call on unmount
+  useEffect(() => {
+    return () => {
+      if (audioSessionRef.current) {
+        audioSessionRef.current.disconnect();
+        audioSessionRef.current = null;
+      }
+    };
+  }, []);
+
   // Send AI Coding prompt (native bridge OR Express /api/coding-studio/chat)
   const handleSendCodingPrompt = useCallback(
     async (rawText: string, source: 'text' | 'voice' = 'text') => {
@@ -242,6 +483,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         source,
       };
       appendChatMessages(project.id, userMsg);
+      if (source === 'voice') {
+        appendCallTranscriptChunk('user', prompt);
+      }
 
       const reqId = `code_${makeNodeId()}`;
       activeReqIdRef.current = reqId;
@@ -254,6 +498,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         project,
         selectedCode,
         terminalEntries.slice(-8).map((e) => e.text),
+        runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
       );
 
       if (bridge?.codingChat) {
@@ -267,7 +512,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             speakReply: false,
             history: historySnapshot
               .filter((m) => m.role === 'user' || m.role === 'model')
-              .slice(-12)
+              .slice(-14)
               .map((m) => ({ role: m.role, text: m.text })),
           }),
         );
@@ -287,14 +532,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         if (activeReqIdRef.current !== reqId) return;
         activeReqIdRef.current = null;
         setAiBusy(false);
-        const patches = extractProposedFilePatches(res.text, project.activePath);
+        const ops = extractWorkspaceOperations(res.text, project.activePath);
         appendChatMessages(project.id, {
           id: makeNodeId(),
           role: 'model',
           text: res.text,
           at: Date.now(),
-          proposedFiles: patches.length ? patches : undefined,
+          proposedFiles: ops.patches.length ? ops.patches : undefined,
         });
+        if (source === 'voice') {
+          appendCallTranscriptChunk('model', buildSpokenCodingSummary(res.text));
+        }
         if (speakOnReplyRef.current) {
           speakCodingAnswer(res.text);
         }
@@ -313,6 +561,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     },
     [
       aiBusy,
+      appendCallTranscriptChunk,
       appendChatMessages,
       bridge,
       selectedCode,
@@ -349,7 +598,6 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return;
       }
 
-      // Barge-in: stop speaking when user taps mic
       stopCodingSpeech();
       setVoiceError(null);
       setClarificationPrompt(null);
@@ -360,7 +608,6 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return;
       }
 
-      // Browser Preview: start real Web Audio AEC/NS/AGC + VAD RMS monitor & SpeechRecognition
       const monitor = await startBrowserVadMonitor(stateRef.current.settings.voice, {
         onLevel: (norm) => setVoiceLevel(norm),
         onPermissionError: (msg) => {
@@ -378,7 +625,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!Ctor) {
         setVoiceError(
-          'Speech-to-text uses native Android SpeechRecognizer in the APK or Chrome/Edge Web Speech API.',
+          'Push-to-talk speech recognition uses native Android SpeechRecognizer in the APK or Chrome/Edge Web Speech API.',
         );
         monitor.stop();
         browserVadRef.current = null;
@@ -625,12 +872,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
         }
+        const lastOut = res.entries[res.entries.length - 1];
+        if (lastOut?.text && (cmd.startsWith('npm ') || cmd.startsWith('pip ') || cmd === 'build' || cmd === 'clean')) {
+          showToast(lastOut.text.split('\n')[0].slice(0, 90));
+        }
       } finally {
         workerAbortRef.current = null;
         setTerminalRunning(false);
       }
     },
-    [cwd, updateProject],
+    [cwd, showToast, updateProject],
   );
 
   // Project Controls
@@ -644,7 +895,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     showToast(res.message);
   };
 
-  const handleImportZip = async (file: File) => {
+  const handleExportDistHtml = async () => {
+    const res = await exportStandaloneHtmlBundle(activeProject);
+    showToast(res.message);
+  };
+
+  const handleImportZip = async (file: File, inspectWithAi = false) => {
     try {
       const imported = await importZipToProject(file);
       setStudioState((prev) => ({
@@ -655,17 +911,40 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         chatsByProject: { ...prev.chatsByProject, [imported.id]: [] },
       }));
       showToast(`Imported "${imported.name}" (${imported.nodes.length} items).`);
+      setActiveSection('ide');
       setMobilePane('editor');
+      if (inspectWithAi) {
+        setShowAssistantDesktop(true);
+        setMobilePane('assistant');
+        setTimeout(() => {
+          void sendPromptRef.current(
+            `Inspect the uploaded ZIP project "${imported.name}", summarize its architecture, spot any syntax or runtime issues, and propose fixes.`,
+            'text',
+          );
+        }, 120);
+      }
     } catch (err: any) {
       showToast(err?.message || 'Could not read ZIP archive.');
     }
   };
 
-  const handleImportFiles = async (files: FileList) => {
+  const handleImportFiles = async (files: FileList, inspectWithAi = false) => {
     try {
       const nextProj = await importLocalFilesIntoProject(activeProject, files);
       updateProject(activeProject.id, () => nextProj);
       showToast(`Imported ${files.length} file(s) into "${activeProject.name}".`);
+      setActiveSection('ide');
+      setMobilePane('editor');
+      if (inspectWithAi) {
+        setShowAssistantDesktop(true);
+        setMobilePane('assistant');
+        setTimeout(() => {
+          void sendPromptRef.current(
+            `Inspect the ${files.length} uploaded file(s) inside "${activeProject.name}", identify any bugs or improvements, and return fixed FILE: updates.`,
+            'text',
+          );
+        }, 120);
+      }
     } catch (err: any) {
       showToast(err?.message || 'Could not import files.');
     }
@@ -676,17 +955,55 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     showToast(`Applied ${patches.length} file update(s).`);
   };
 
+  const handleApplyOperations = (ops: WorkspaceOperations) => {
+    updateProject(activeProject.id, (prev) => applyWorkspaceOperations(prev, ops));
+    const total = ops.patches.length + ops.deletes.length + ops.renames.length + ops.installs.length;
+    showToast(`Applied ${total} workspace update(s).`);
+  };
+
   const handleAskAiFix = (diags: CodeDiagnostic[]) => {
     const summary = diags
       .slice(0, 8)
       .map((d) => `Line ${d.line}: ${d.message}`)
       .join('; ');
+    setActiveSection('ide');
     setShowAssistantDesktop(true);
     setMobilePane('assistant');
     void handleSendCodingPrompt(
       `Automatically fix all errors and warnings in ${activeFile?.path || 'active file'}: ${summary}`,
       'text',
     );
+  };
+
+  const handleJumpToLocation = (filePath: string, line: number) => {
+    updateProject(activeProject.id, (prev) => ({
+      ...prev,
+      openPaths: prev.openPaths.includes(filePath) ? prev.openPaths : [...prev.openPaths, filePath],
+      activePath: filePath,
+    }));
+    setActiveSection('ide');
+    setMaximizedPane('none');
+    setMobilePane('editor');
+    setJumpRequest({ path: filePath, line, nonce: Date.now() });
+  };
+
+  const handleConsoleEvent = useCallback((entry: PreviewConsoleLine) => {
+    setRuntimeLogs((prev) => [...prev.slice(-49), entry]);
+  }, []);
+
+  const handleClearConsole = useCallback(() => {
+    setRuntimeLogs([]);
+  }, []);
+
+  const handleSendCallNote = (text: string) => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    if (audioSessionRef.current && callState !== 'disconnected') {
+      appendCallTranscriptChunk('user', cleaned);
+      audioSessionRef.current.sendText(cleaned);
+    } else {
+      void handleSendCodingPrompt(cleaned, 'voice');
+    }
   };
 
   const isDark = studioState.settings.themeMode === 'dark';
@@ -703,6 +1020,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
         }));
         setCwd('');
+        setRuntimeLogs([]);
       }}
       onCreateProject={(name, template: ProjectTemplateId) => {
         const proj = createStarterProject(template, name);
@@ -714,6 +1032,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
         }));
         setCwd('');
+        setRuntimeLogs([]);
         showToast(`Created project "${proj.name}".`);
       }}
       onRenameProject={(projectId, newName) => {
@@ -739,6 +1058,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           openPaths: prev.openPaths.includes(path) ? prev.openPaths : [...prev.openPaths, path],
           activePath: path,
         }));
+        setActiveSection('ide');
         setMobilePane('editor');
       }}
       onCreateNode={(rawPath, kind) => {
@@ -782,8 +1102,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           };
         });
       }}
-      onImportZip={handleImportZip}
-      onImportFiles={handleImportFiles}
+      onImportZip={(f) => void handleImportZip(f, false)}
+      onImportFiles={(fs) => void handleImportFiles(fs, false)}
       onExportZip={handleExportZip}
     />
   );
@@ -793,6 +1113,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       openTabs={openTabs}
       activeFile={activeFile}
       settings={studioState.settings}
+      jumpRequest={jumpRequest}
       isMaximized={maximizedPane === 'editor'}
       onToggleMaximize={() =>
         setMaximizedPane((m) => (m === 'editor' ? 'none' : 'editor'))
@@ -847,6 +1168,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       onToggleMaximize={() =>
         setMaximizedPane((m) => (m === 'preview' ? 'none' : 'preview'))
       }
+      onConsoleEvent={handleConsoleEvent}
+      onClearConsole={handleClearConsole}
     />
   );
 
@@ -906,6 +1229,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }))
       }
       onApplyPatches={handleApplyPatches}
+      onApplyOperations={handleApplyOperations}
       onUpdateVoiceSettings={(patch: Partial<StudioVoiceSettings>) =>
         setStudioState((prev) => ({
           ...prev,
@@ -926,18 +1250,32 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     />
   );
 
+  const handleCloseOffice = () => {
+    endOfficeVoiceCall();
+    onClose();
+  };
+
   return (
     <section
       id="ai-coding-studio"
-      aria-label="DARK MASK AI Coding Studio"
+      aria-label="DARK MASK AI Developer Office & Coding Studio"
       className={`${isDark ? 'dark' : ''} fixed inset-0 z-[75] flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-100 dark:bg-[#050811] text-slate-900 dark:text-slate-100`}
     >
-      {/* Top Developer Command Bar */}
+      {/* Top Developer Office Header */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] px-2.5 sm:px-4 py-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => setMobileNavOpen((v) => !v)}
+            aria-label="Toggle Office sections menu"
+            className="inline-flex lg:hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+          >
+            {mobileNavOpen ? <X size={16} /> : <Menu size={16} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCloseOffice}
             aria-label="Back to AI Chat"
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2.5 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer shrink-0"
           >
@@ -952,7 +1290,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="font-display text-xs sm:text-sm font-bold tracking-wide truncate">
-                  AI CODING STUDIO
+                  AI DEVELOPER OFFICE
                 </h1>
                 <span className="hidden md:inline-block text-[10px] font-mono text-cyan-600 dark:text-cyan-400">
                   by SK Sefa Official
@@ -967,6 +1305,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
         {/* Workspace Controls */}
         <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveSection('voice-call')}
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-mono font-bold cursor-pointer ${
+              callState !== 'disconnected'
+                ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 animate-pulse'
+                : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/22'
+            }`}
+          >
+            <PhoneCall size={12} />
+            <span className="tabular-nums">
+              {callState !== 'disconnected' ? `Call ${formatCallDuration(callSeconds)}` : 'Call AI'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handleSaveProject}
@@ -990,6 +1343,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <button
               type="button"
               onClick={() => {
+                setActiveSection('ide');
                 setShowTerminalDesktop(true);
                 if (activeFile?.language === 'html') {
                   setMobilePane('preview');
@@ -1011,6 +1365,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           <button
             type="button"
             onClick={() => {
+              setActiveSection('ide');
               setShowTerminalDesktop(true);
               setMobilePane('terminal');
               void handleRunTerminalCommand('build');
@@ -1025,6 +1380,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           <button
             type="button"
             onClick={() => {
+              setActiveSection('ide');
               setShowTerminalDesktop(true);
               setMobilePane('terminal');
               void handleRunTerminalCommand('test');
@@ -1046,73 +1402,75 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <span className="hidden sm:inline">ZIP</span>
           </button>
 
-          {/* Desktop Pane Toggles */}
-          <div className="hidden lg:flex items-center gap-1 border-l border-slate-200 dark:border-white/10 pl-1.5 ml-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setMaximizedPane('none');
-                setShowExplorerDesktop((v) => !v);
-              }}
-              title="Toggle File Explorer"
-              aria-pressed={showExplorerDesktop}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                showExplorerDesktop
-                  ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                  : 'border-slate-200 dark:border-white/10 text-slate-500'
-              }`}
-            >
-              <PanelLeft size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMaximizedPane('none');
-                setShowPreviewSplitDesktop((v) => !v);
-              }}
-              title="Toggle Website Preview Split"
-              aria-pressed={showPreviewSplitDesktop}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                showPreviewSplitDesktop
-                  ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                  : 'border-slate-200 dark:border-white/10 text-slate-500'
-              }`}
-            >
-              <SplitSquareHorizontal size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMaximizedPane('none');
-                setShowTerminalDesktop((v) => !v);
-              }}
-              title="Toggle Terminal"
-              aria-pressed={showTerminalDesktop}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                showTerminalDesktop
-                  ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                  : 'border-slate-200 dark:border-white/10 text-slate-500'
-              }`}
-            >
-              <TerminalIcon size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMaximizedPane('none');
-                setShowAssistantDesktop((v) => !v);
-              }}
-              title="Toggle AI Coding Assistant"
-              aria-pressed={showAssistantDesktop}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                showAssistantDesktop
-                  ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                  : 'border-slate-200 dark:border-white/10 text-slate-500'
-              }`}
-            >
-              <PanelRight size={14} />
-            </button>
-          </div>
+          {/* Desktop IDE Pane Toggles (only when in Code IDE section) */}
+          {activeSection === 'ide' && (
+            <div className="hidden lg:flex items-center gap-1 border-l border-slate-200 dark:border-white/10 pl-1.5 ml-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMaximizedPane('none');
+                  setShowExplorerDesktop((v) => !v);
+                }}
+                title="Toggle File Explorer"
+                aria-pressed={showExplorerDesktop}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
+                  showExplorerDesktop
+                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-500'
+                }`}
+              >
+                <PanelLeft size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMaximizedPane('none');
+                  setShowPreviewSplitDesktop((v) => !v);
+                }}
+                title="Toggle Website Preview Split"
+                aria-pressed={showPreviewSplitDesktop}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
+                  showPreviewSplitDesktop
+                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-500'
+                }`}
+              >
+                <SplitSquareHorizontal size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMaximizedPane('none');
+                  setShowTerminalDesktop((v) => !v);
+                }}
+                title="Toggle Terminal"
+                aria-pressed={showTerminalDesktop}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
+                  showTerminalDesktop
+                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-500'
+                }`}
+              >
+                <TerminalIcon size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMaximizedPane('none');
+                  setShowAssistantDesktop((v) => !v);
+                }}
+                title="Toggle AI Coding Assistant"
+                aria-pressed={showAssistantDesktop}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
+                  showAssistantDesktop
+                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-500'
+                }`}
+              >
+                <PanelRight size={14} />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -1135,6 +1493,103 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         </div>
       </header>
 
+      {/* Mobile Office Section Strip (scrolls cleanly on 375px phones) */}
+      <nav
+        aria-label="AI Developer Office sections mobile"
+        className="flex lg:hidden items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#070b14] px-2 py-1.5 shrink-0"
+      >
+        {OFFICE_SECTIONS.map((sec) => {
+          const Icon = sec.icon;
+          const active = activeSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              onClick={() => {
+                setActiveSection(sec.id);
+                setMobileNavOpen(false);
+              }}
+              aria-current={active ? 'page' : undefined}
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-mono font-semibold cursor-pointer ${
+                active
+                  ? 'border-cyan-500/50 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200'
+                  : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Icon size={13} />
+              <span>{sec.shortLabel}</span>
+              {sec.id === 'debugger' && totalProjectIssues > 0 && (
+                <span className="font-mono text-[10px] text-rose-500 tabular-nums">
+                  {totalProjectIssues}
+                </span>
+              )}
+              {sec.id === 'voice-call' && callState !== 'disconnected' && (
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Optional Slide-Down Full Section Menu on Mobile */}
+      {mobileNavOpen && (
+        <div className="lg:hidden border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080d18] p-2 grid grid-cols-2 gap-1.5 shrink-0">
+          {OFFICE_SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => {
+                  setActiveSection(sec.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`flex min-h-[42px] items-center gap-2 rounded-lg border px-3 text-xs font-mono font-semibold cursor-pointer ${
+                  active
+                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Icon size={14} />
+                <span>{sec.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Persistent Active Voice Call Strip when user switches to Code / Preview / Debugger */}
+      {callState !== 'disconnected' && activeSection !== 'voice-call' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/35 bg-emerald-500/12 px-4 py-1.5 text-xs font-mono shrink-0">
+          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
+            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="font-bold">AI CALL ACTIVE</span>
+            <span className="tabular-nums">{formatCallDuration(callSeconds)}</span>
+            <span className="hidden sm:inline text-emerald-700/80 dark:text-emerald-300/80">
+              {callState === 'speaking' ? '· AI Speaking' : '· Listening'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveSection('voice-call')}
+              className="rounded border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-100 cursor-pointer"
+            >
+              Open Call
+            </button>
+            <button
+              type="button"
+              onClick={endOfficeVoiceCall}
+              className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+            >
+              <PhoneOff size={11} />
+              <span>End</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {statusBanner && (
         <div
           role="status"
@@ -1144,98 +1599,271 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         </div>
       )}
 
-      {/* Desktop / Large Tablet Multi-Pane IDE Workspace */}
-      <div className="hidden lg:flex flex-1 min-h-0 overflow-hidden">
-        {maximizedPane !== 'none' ? (
-          <div className="flex-1 min-h-0 min-w-0">
-            {maximizedPane === 'editor' && editorNode}
-            {maximizedPane === 'preview' && previewNode}
-            {maximizedPane === 'terminal' && terminalNode}
-            {maximizedPane === 'assistant' && assistantNode}
+      {/* Main Office Shell: Left Navigation Rail (Desktop) + Active Section Body */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <aside
+          aria-label="AI Developer Office navigation"
+          className="hidden lg:flex w-48 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] p-2.5"
+        >
+          <div className="space-y-1">
+            <div className="px-2 pb-1 text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400">
+              Office Tools
+            </div>
+            {OFFICE_SECTIONS.map((sec) => {
+              const Icon = sec.icon;
+              const active = activeSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => {
+                    setMaximizedPane('none');
+                    setActiveSection(sec.id);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`flex w-full min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-mono font-semibold transition cursor-pointer ${
+                    active
+                      ? 'border-cyan-500/50 bg-cyan-500/16 text-cyan-800 dark:text-cyan-200'
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon size={15} className="shrink-0" />
+                    <span className="truncate">{sec.label}</span>
+                  </span>
+                  {sec.id === 'debugger' && totalProjectIssues > 0 && (
+                    <span className="font-mono text-[10px] text-rose-500 tabular-nums">
+                      {totalProjectIssues}
+                    </span>
+                  )}
+                  {sec.id === 'voice-call' && callState !== 'disconnected' && (
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        ) : (
-          <>
-            {showExplorerDesktop && (
-              <aside className="w-64 shrink-0 border-r border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                {explorerNode}
-              </aside>
-            )}
 
-            <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
-              <div className="flex flex-1 min-h-0 overflow-hidden">
-                <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
-                  {editorNode}
-                </div>
-                {showPreviewSplitDesktop && (
-                  <div className="w-[40%] max-w-[540px] min-w-[280px] border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                    {previewNode}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] p-2.5 text-[11px] font-mono space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Active Project</div>
+            <div className="font-semibold truncate text-slate-800 dark:text-slate-100">
+              {activeProject.name}
+            </div>
+            <div className="text-slate-500 tabular-nums">
+              {activeProject.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/')).length} files · {activeProject.template}
+            </div>
+          </div>
+        </aside>
+
+        {/* Active Office Section Content */}
+        <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+          {activeSection === 'dashboard' && (
+            <OfficeDashboardPane
+              projects={studioState.projects}
+              activeProject={activeProject}
+              runtimeLogs={runtimeLogs}
+              aiBusy={aiBusy}
+              onSelectProject={(projectId) => {
+                setStudioState((prev) => ({
+                  ...prev,
+                  activeProjectId: projectId,
+                  recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
+                }));
+                setCwd('');
+                setRuntimeLogs([]);
+              }}
+              onCreateProject={(name, template) => {
+                const proj = createStarterProject(template, name);
+                setStudioState((prev) => ({
+                  ...prev,
+                  projects: [proj, ...prev.projects],
+                  activeProjectId: proj.id,
+                  recentProjectIds: [proj.id, ...prev.recentProjectIds].slice(0, 8),
+                  chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
+                }));
+                setCwd('');
+                setRuntimeLogs([]);
+                showToast(`Created "${proj.name}".`);
+              }}
+              onBuildWithAi={(prompt) => {
+                setActiveSection('ide');
+                setShowAssistantDesktop(true);
+                setMobilePane('assistant');
+                void handleSendCodingPrompt(prompt, 'text');
+              }}
+              onNavigateSection={(sec) => {
+                setActiveSection(sec);
+                setMaximizedPane('none');
+              }}
+              onImportFiles={(files, inspect) => void handleImportFiles(files, inspect)}
+              onImportZip={(file, inspect) => void handleImportZip(file, inspect)}
+              onExportZip={handleExportZip}
+              onExportDistHtml={handleExportDistHtml}
+            />
+          )}
+
+          {activeSection === 'voice-call' && (
+            <VoiceCallPane
+              projectName={activeProject.name}
+              activePath={activeProject.activePath}
+              callState={callState}
+              callSeconds={callSeconds}
+              micMuted={micMuted}
+              speakerMuted={speakerMuted}
+              callError={callError}
+              transcript={callTranscript}
+              operationsLog={officeOpsLog}
+              inputAnalyser={audioSessionRef.current?.inputAnalyser || null}
+              outputAnalyser={audioSessionRef.current?.outputAnalyser || null}
+              fallbackListening={voiceListening}
+              onStartCall={() => void startOfficeVoiceCall()}
+              onEndCall={endOfficeVoiceCall}
+              onToggleMicMute={() => {
+                const next = !micMuted;
+                setMicMuted(next);
+                audioSessionRef.current?.setMicMuted(next);
+              }}
+              onToggleSpeakerMute={() => {
+                const next = !speakerMuted;
+                setSpeakerMuted(next);
+                audioSessionRef.current?.setSpeakerMuted(next);
+              }}
+              onInterrupt={() => audioSessionRef.current?.interruptPlayback()}
+              onSendCallNote={handleSendCallNote}
+              onToggleTurnVoiceFallback={() => void toggleCodingMic(false)}
+              onNavigateSection={(sec) => setActiveSection(sec)}
+            />
+          )}
+
+          {activeSection === 'preview' && <div className="flex-1 min-h-0">{previewNode}</div>}
+
+          {activeSection === 'debugger' && (
+            <DebuggerPane
+              project={activeProject}
+              runtimeLogs={runtimeLogs}
+              aiBusy={aiBusy}
+              onJumpToLocation={handleJumpToLocation}
+              onFixWithAi={(summaryPrompt) => {
+                setActiveSection('ide');
+                setShowAssistantDesktop(true);
+                setMobilePane('assistant');
+                void handleSendCodingPrompt(summaryPrompt, 'text');
+              }}
+              onRunCommand={(cmd) => void handleRunTerminalCommand(cmd)}
+              onClearRuntimeLogs={handleClearConsole}
+              onNavigateSection={(sec) => setActiveSection(sec)}
+            />
+          )}
+
+          {activeSection === 'packages' && (
+            <PackagesAndBuildPane
+              project={activeProject}
+              terminalRunning={terminalRunning}
+              onRunTerminalCommand={(cmd) => void handleRunTerminalCommand(cmd)}
+              onExportZip={handleExportZip}
+              onExportDistHtml={handleExportDistHtml}
+            />
+          )}
+
+          {activeSection === 'files' && <div className="flex-1 min-h-0">{explorerNode}</div>}
+
+          {activeSection === 'ide' && (
+            <>
+              {/* Desktop Multi-Pane IDE Workspace */}
+              <div className="hidden lg:flex flex-1 min-h-0 overflow-hidden">
+                {maximizedPane !== 'none' ? (
+                  <div className="flex-1 min-h-0 min-w-0">
+                    {maximizedPane === 'editor' && editorNode}
+                    {maximizedPane === 'preview' && previewNode}
+                    {maximizedPane === 'terminal' && terminalNode}
+                    {maximizedPane === 'assistant' && assistantNode}
                   </div>
+                ) : (
+                  <>
+                    {showExplorerDesktop && (
+                      <aside className="w-60 shrink-0 border-r border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
+                        {explorerNode}
+                      </aside>
+                    )}
+
+                    <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+                      <div className="flex flex-1 min-h-0 overflow-hidden">
+                        <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
+                          {editorNode}
+                        </div>
+                        {showPreviewSplitDesktop && (
+                          <div className="w-[38%] max-w-[520px] min-w-[260px] border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
+                            {previewNode}
+                          </div>
+                        )}
+                      </div>
+
+                      {showTerminalDesktop && (
+                        <div className="h-52 shrink-0 border-t border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
+                          {terminalNode}
+                        </div>
+                      )}
+                    </div>
+
+                    {showAssistantDesktop && (
+                      <aside className="w-[330px] xl:w-[375px] shrink-0 border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
+                        {assistantNode}
+                      </aside>
+                    )}
+                  </>
                 )}
               </div>
 
-              {showTerminalDesktop && (
-                <div className="h-52 shrink-0 border-t border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                  {terminalNode}
+              {/* Android Mobile & Compact Tablet IDE Pane Switcher */}
+              <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden">
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  {mobilePane === 'files' && explorerNode}
+                  {mobilePane === 'editor' && editorNode}
+                  {mobilePane === 'preview' && previewNode}
+                  {mobilePane === 'terminal' && terminalNode}
+                  {mobilePane === 'assistant' && assistantNode}
                 </div>
-              )}
-            </div>
 
-            {showAssistantDesktop && (
-              <aside className="w-[340px] xl:w-[390px] shrink-0 border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                {assistantNode}
-              </aside>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Android Mobile & Compact Tablet Full-Screen Pane Switcher */}
-      <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden">
-        <div className="flex-1 min-h-0 overflow-hidden">
-          {mobilePane === 'files' && explorerNode}
-          {mobilePane === 'editor' && editorNode}
-          {mobilePane === 'preview' && previewNode}
-          {mobilePane === 'terminal' && terminalNode}
-          {mobilePane === 'assistant' && assistantNode}
+                <nav
+                  aria-label="Coding Studio panes"
+                  className="grid grid-cols-5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] shrink-0"
+                >
+                  {(
+                    [
+                      { id: 'files', label: 'Files', icon: FolderTree },
+                      { id: 'editor', label: 'Code', icon: Code2 },
+                      { id: 'preview', label: 'Preview', icon: Globe },
+                      { id: 'terminal', label: 'Terminal', icon: TerminalIcon },
+                      { id: 'assistant', label: 'AI & Mic', icon: Bot },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = mobilePane === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setMobilePane(tab.id)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-mono font-semibold transition cursor-pointer ${
+                          active
+                            ? 'text-cyan-600 dark:text-cyan-300 bg-cyan-500/10'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <Icon size={15} />
+                        <span>{tab.label}</span>
+                        {tab.id === 'assistant' && voiceListening && (
+                          <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </div>
+            </>
+          )}
         </div>
-
-        {/* 5-Tab Mobile IDE Bottom Navigation (44px+ hitboxes) */}
-        <nav
-          aria-label="Coding Studio panes"
-          className="grid grid-cols-5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] shrink-0"
-        >
-          {(
-            [
-              { id: 'files', label: 'Files', icon: FolderTree },
-              { id: 'editor', label: 'Code', icon: Code2 },
-              { id: 'preview', label: 'Preview', icon: Globe },
-              { id: 'terminal', label: 'Terminal', icon: TerminalIcon },
-              { id: 'assistant', label: 'AI & Mic', icon: Bot },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = mobilePane === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setMobilePane(tab.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-mono font-semibold transition cursor-pointer ${
-                  active
-                    ? 'text-cyan-600 dark:text-cyan-300 bg-cyan-500/10'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Icon size={15} />
-                <span>{tab.label}</span>
-                {tab.id === 'assistant' && voiceListening && (
-                  <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-                )}
-              </button>
-            );
-          })}
-        </nav>
       </div>
     </section>
   );

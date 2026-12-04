@@ -18,10 +18,35 @@ export type EditorThemeId =
 
 export type ProjectTemplateId =
   | 'web-app'
+  | 'portfolio-site'
   | 'python-cli'
   | 'java-cli'
   | 'c-app'
   | 'cpp-app';
+
+export type OfficeSectionId =
+  | 'dashboard'
+  | 'voice-call'
+  | 'ide'
+  | 'preview'
+  | 'debugger'
+  | 'packages'
+  | 'files';
+
+export interface PreviewConsoleLine {
+  id: number;
+  level: string;
+  text: string;
+  at?: number;
+}
+
+export interface OfficeOperationLog {
+  id: string;
+  at: number;
+  operation: string;
+  detail: string;
+  status: 'ok' | 'error';
+}
 
 export interface StudioNode {
   id: string;

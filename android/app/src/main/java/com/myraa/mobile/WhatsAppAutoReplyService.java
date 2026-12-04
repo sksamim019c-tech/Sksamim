@@ -17,6 +17,8 @@ import android.os.Parcelable;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -36,10 +38,14 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String text;
     final long timestamp;
     final boolean fromSelf;
-    IncomingPayload(String text, long timestamp, boolean fromSelf) {
+    final List<String> contextRoles;
+    final List<String> contextTexts;
+    IncomingPayload(String text, long timestamp, boolean fromSelf, List<String> contextRoles, List<String> contextTexts) {
       this.text = text;
       this.timestamp = timestamp;
       this.fromSelf = fromSelf;
+      this.contextRoles = contextRoles != null ? contextRoles : Collections.<String>emptyList();
+      this.contextTexts = contextTexts != null ? contextTexts : Collections.<String>emptyList();
     }
   }
 
@@ -133,8 +139,15 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (senderDisplay.isEmpty()) return;
     if (!AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) return;
 
-    final IncomingPayload payload = extractIncomingPayload(extras, notification.when);
-    if (payload == null || payload.fromSelf || payload.text.isEmpty()) return;
+    final IncomingPayload payload = extractIncomingPayload(extras, notification.when, senderDisplay);
+    if (payload == null) return;
+    if (payload.fromSelf) {
+      if (!payload.contextRoles.isEmpty()) {
+        AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
+      }
+      return;
+    }
+    if (payload.text.isEmpty()) return;
     if (AutoReplyBrain.isSystemStatusMessage(senderDisplay, payload.text)) return;
 
     final String senderKey = pkg + "|" + senderDisplay.toLowerCase(Locale.ROOT);
@@ -148,7 +161,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String sbnKey = sbn.getKey();
 
     try {
-      executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, isGroup, replyAction, autoSend));
+      executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, payload.contextRoles, payload.contextTexts, isGroup, replyAction, autoSend));
     } catch (Throwable submitError) {
       AutoReplyBrain.rollbackAndReleaseInFlight(state);
     }
@@ -161,6 +174,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       String sbnKey,
       String sender,
       String incomingText,
+      List<String> contextRoles,
+      List<String> contextTexts,
       boolean isGroup,
       Notification.Action replyAction,
       boolean autoSend) {
@@ -170,6 +185,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
           || AutoReplyBrain.isAutoReplyPaused(prefs)) {
         return;
+      }
+      if (contextRoles != null && !contextRoles.isEmpty()) {
+        AutoReplyBrain.syncExternalContextTurns(prefs, sender, isGroup, contextRoles, contextTexts);
       }
       String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
 
@@ -278,7 +296,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     return lower.contains("reply") || lower.contains("उत्तर") || lower.contains("জবাব") || lower.contains("উত্তর");
   }
 
-  private static IncomingPayload extractIncomingPayload(Bundle extras, long fallbackWhen) {
+  private static IncomingPayload extractIncomingPayload(Bundle extras, long fallbackWhen, String senderDisplay) {
     String selfName = readCharSeq(extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)).toLowerCase(Locale.ROOT);
     Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
     if (messages != null && messages.length > 0) {
@@ -305,6 +323,22 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           startIndex = i;
         }
       }
+
+      List<String> contextRoles = new ArrayList<>();
+      List<String> contextTexts = new ArrayList<>();
+      int contextEndExclusive = lastFromSelf ? messages.length : startIndex;
+      int contextStart = Math.max(0, contextEndExclusive - 8);
+      for (int i = contextStart; i < contextEndExclusive; i++) {
+        Parcelable item = messages[i];
+        if (!(item instanceof Bundle)) continue;
+        Bundle msgBundle = (Bundle) item;
+        String partText = readCharSeq(msgBundle.getCharSequence("text"));
+        if (partText.isEmpty() || AutoReplyBrain.isSystemStatusMessage(senderDisplay, partText)) continue;
+        boolean itemSelf = isMessageFromSelf(msgBundle, selfName);
+        contextRoles.add(itemSelf ? "model" : "user");
+        contextTexts.add(partText);
+      }
+
       if (!lastFromSelf) {
         for (int i = startIndex; i < messages.length && collected < 4; i++) {
           Parcelable item = messages[i];
@@ -312,7 +346,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           Bundle msgBundle = (Bundle) item;
           if (isMessageFromSelf(msgBundle, selfName)) continue;
           String partText = readCharSeq(msgBundle.getCharSequence("text"));
-          if (partText.isEmpty() || AutoReplyBrain.isSystemStatusMessage("", partText)) continue;
+          if (partText.isEmpty() || AutoReplyBrain.isSystemStatusMessage(senderDisplay, partText)) continue;
           if (merged.length() > 0) merged.append("\n");
           merged.append(partText);
           long t = msgBundle.getLong("time", 0L);
@@ -320,22 +354,22 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           collected++;
         }
         if (merged.length() > 0) {
-          return new IncomingPayload(merged.toString(), latestTime > 0 ? latestTime : fallbackWhen, false);
+          return new IncomingPayload(merged.toString(), latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts);
         }
       } else {
         Parcelable last = messages[messages.length - 1];
         if (last instanceof Bundle) {
           String text = readCharSeq(((Bundle) last).getCharSequence("text"));
           if (!text.isEmpty()) {
-            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true);
+            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true, contextRoles, contextTexts);
           }
         }
       }
     }
     String bigText = readCharSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
-    if (!bigText.isEmpty()) return new IncomingPayload(bigText, fallbackWhen, false);
+    if (!bigText.isEmpty()) return new IncomingPayload(bigText, fallbackWhen, false, null, null);
     String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
-    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false);
+    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null);
     return null;
   }
 

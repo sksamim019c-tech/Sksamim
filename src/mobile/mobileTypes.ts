@@ -209,6 +209,7 @@ export interface MobileBridge {
   stopCodingVoiceInput?(): void;
   codingSpeak?(text: string): void;
   stopCodingSpeech?(): void;
+  startCodingLive?(id: string, contextJson: string): void;
   exportCodingFile?(filename: string, mimeType: string, data: string, isBase64: boolean): void;
 }
 

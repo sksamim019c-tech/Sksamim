@@ -54,6 +54,194 @@ export function createStarterProject(
 ): StudioProject {
   const now = Date.now();
   const id = makeNodeId();
+  if (template === 'portfolio-site') {
+    const title = customName?.trim() || 'Personal Studio Website';
+    return {
+      id,
+      name: title,
+      template,
+      createdAt: now,
+      updatedAt: now,
+      openPaths: ['index.html', 'styles.css', 'app.js', 'package.json'],
+      activePath: 'index.html',
+      nodes: [
+        {
+          id: makeNodeId(),
+          name: 'index.html',
+          path: 'index.html',
+          kind: 'file',
+          language: 'html',
+          updatedAt: now,
+          content: [
+            '<!DOCTYPE html>',
+            '<html lang="en">',
+            '<head>',
+            '  <meta charset="UTF-8" />',
+            '  <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+            `  <title>${title} — Personal Portfolio</title>`,
+            '  <link rel="stylesheet" href="styles.css" />',
+            '</head>',
+            '<body>',
+            '  <header class="topbar">',
+            `    <a class="brand" href="#top">${title}</a>`,
+            '    <nav class="nav">',
+            '      <a href="#work">Work</a>',
+            '      <a href="#services">Services</a>',
+            '      <a href="#contact">Contact</a>',
+            '    </nav>',
+            '  </header>',
+            '  <main id="top" class="wrap">',
+            '    <section class="hero">',
+            '      <p class="eyebrow">FULL-STACK CREATOR &amp; ENGINEER</p>',
+            '      <h1>Designing crisp software and high-craft digital products.</h1>',
+            '      <p class="lead">Fast interfaces, resilient architecture, and real interactive tools built inside DARK MASK AI Developer Office.</p>',
+            '      <div class="hero-actions">',
+            '        <a class="btn primary" href="#work">Explore Projects</a>',
+            '        <a class="btn ghost" href="#contact">Start a Conversation</a>',
+            '      </div>',
+            '    </section>',
+            '    <section id="work" class="section">',
+            '      <div class="section-head">',
+            '        <h2>Selected Work</h2>',
+            '        <div class="filters" role="tablist">',
+            '          <button type="button" class="filter active" data-filter="all">All</button>',
+            '          <button type="button" class="filter" data-filter="web">Web</button>',
+            '          <button type="button" class="filter" data-filter="mobile">Mobile</button>',
+            '        </div>',
+            '      </div>',
+            '      <div class="grid" id="project-grid">',
+            '        <article class="card" data-category="web">',
+            '          <h3>Commerce Engine</h3>',
+            '          <p>Edge-cached storefront with instant search and optimistic cart updates.</p>',
+            '        </article>',
+            '        <article class="card" data-category="mobile">',
+            '          <h3>Voice Workspace App</h3>',
+            '          <p>Duplex low-latency audio studio with live code execution and previews.</p>',
+            '        </article>',
+            '        <article class="card" data-category="web">',
+            '          <h3>Analytics Telemetry Console</h3>',
+            '          <p>Dense multi-metric dashboard built with responsive grid tables.</p>',
+            '        </article>',
+            '      </div>',
+            '    </section>',
+            '    <section id="services" class="section">',
+            '      <h2>Core Capabilities</h2>',
+            '      <div class="grid">',
+            '        <div class="card"><h3>Web Engineering</h3><p>React, TypeScript, HTML5, CSS Grid, and Node APIs.</p></div>',
+            '        <div class="card"><h3>Mobile &amp; Android</h3><p>Hybrid native bridges, speech interfaces, and offline storage.</p></div>',
+            '        <div class="card"><h3>Performance Audits</h3><p>Sub-second page loads, bundle trimming, and accessibility.</p></div>',
+            '      </div>',
+            '    </section>',
+            '    <section id="contact" class="section">',
+            '      <h2>Quick Contact</h2>',
+            '      <form id="contact-form" class="contact-form">',
+            '        <input type="text" id="sender-name" placeholder="Your name" required />',
+            '        <input type="email" id="sender-email" placeholder="Email address" required />',
+            '        <textarea id="sender-msg" rows="3" placeholder="Tell me about your project..." required></textarea>',
+            '        <button type="submit" class="btn primary">Send Message</button>',
+            '        <p id="form-status" class="status"></p>',
+            '      </form>',
+            '    </section>',
+            '  </main>',
+            '  <script src="app.js"></script>',
+            '</body>',
+            '</html>',
+          ].join('\n'),
+        },
+        {
+          id: makeNodeId(),
+          name: 'styles.css',
+          path: 'styles.css',
+          kind: 'file',
+          language: 'css',
+          updatedAt: now,
+          content: [
+            ':root { --bg: #080b12; --surface: #111726; --border: rgba(255,255,255,0.1); --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; }',
+            '* { box-sizing: border-box; margin: 0; padding: 0; }',
+            'body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; }',
+            '.topbar { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: rgba(8,11,18,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }',
+            '.brand { color: var(--text); text-decoration: none; font-weight: 700; letter-spacing: 0.04em; }',
+            '.nav { display: flex; gap: 16px; }',
+            '.nav a { color: var(--muted); text-decoration: none; font-size: 14px; }',
+            '.nav a:hover { color: var(--text); }',
+            '.wrap { max-width: 960px; margin: 0 auto; padding: 36px 20px 64px; }',
+            '.hero { padding: 32px 0 44px; border-bottom: 1px solid var(--border); }',
+            '.eyebrow { font-size: 11px; letter-spacing: 0.14em; color: var(--accent); font-weight: 700; }',
+            'h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.12; margin-top: 10px; max-width: 18ch; }',
+            '.lead { color: var(--muted); margin-top: 14px; max-width: 56ch; }',
+            '.hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }',
+            '.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid var(--border); }',
+            '.btn.primary { background: var(--accent); color: #06101d; border-color: var(--accent); }',
+            '.btn.ghost { background: transparent; color: var(--text); }',
+            '.section { margin-top: 40px; }',
+            '.section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }',
+            'h2 { font-size: 20px; margin-bottom: 14px; }',
+            '.section-head h2 { margin-bottom: 0; }',
+            '.filters { display: flex; gap: 6px; }',
+            '.filter { background: var(--surface); color: var(--muted); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; }',
+            '.filter.active { color: #06101d; background: var(--accent); border-color: var(--accent); font-weight: 600; }',
+            '.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }',
+            '.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }',
+            '.card h3 { font-size: 16px; margin-bottom: 6px; }',
+            '.card p { font-size: 13px; color: var(--muted); }',
+            '.contact-form { display: grid; gap: 10px; max-width: 460px; }',
+            '.contact-form input, .contact-form textarea { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; color: var(--text); font: inherit; }',
+            '.status { font-size: 13px; color: var(--accent); min-height: 20px; }',
+          ].join('\n'),
+        },
+        {
+          id: makeNodeId(),
+          name: 'app.js',
+          path: 'app.js',
+          kind: 'file',
+          language: 'javascript',
+          updatedAt: now,
+          content: [
+            'document.querySelectorAll(".filter").forEach((btn) => {',
+            '  btn.addEventListener("click", () => {',
+            '    document.querySelectorAll(".filter").forEach((b) => b.classList.remove("active"));',
+            '    btn.classList.add("active");',
+            '    const cat = btn.dataset.filter || "all";',
+            '    document.querySelectorAll("#project-grid .card").forEach((card) => {',
+            '      const match = cat === "all" || card.getAttribute("data-category") === cat;',
+            '      card.style.display = match ? "block" : "none";',
+            '    });',
+            '  });',
+            '});',
+            'document.getElementById("contact-form")?.addEventListener("submit", (e) => {',
+            '  e.preventDefault();',
+            '  const name = document.getElementById("sender-name").value.trim();',
+            '  const status = document.getElementById("form-status");',
+            '  if (status) status.textContent = `Thanks, ${name || "friend"}! Message captured locally.`;',
+            '  console.log("Contact form submitted by:", name);',
+            '});',
+          ].join('\n'),
+        },
+        {
+          id: makeNodeId(),
+          name: 'package.json',
+          path: 'package.json',
+          kind: 'file',
+          language: 'json',
+          updatedAt: now,
+          content: JSON.stringify(
+            {
+              name: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'personal-site',
+              version: '1.0.0',
+              private: true,
+              scripts: {
+                build: 'darkmask build',
+                check: 'darkmask check',
+              },
+              dependencies: {},
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
   if (template === 'python-cli') {
     return {
       id,
@@ -544,3 +732,111 @@ export function sortNodes(nodes: StudioNode[]): StudioNode[] {
     return a.path.localeCompare(b.path);
   });
 }
+
+export function installPackageIntoNodes(
+  nodes: StudioNode[],
+  packageName: string,
+  manager: 'npm' | 'pip' = 'npm',
+): { nodes: StudioNode[]; installedLabel: string } {
+  const clean = packageName.trim();
+  if (!clean || !/^[a-zA-Z0-9@/._=-]+$/.test(clean)) {
+    throw new Error(`Invalid package identifier "${clean}".`);
+  }
+
+  if (manager === 'pip') {
+    const reqFile = nodes.find((n) => n.kind === 'file' && n.path === 'requirements.txt');
+    const existingLines = (reqFile?.content || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const baseName = clean.split(/[=<>!]/)[0].toLowerCase();
+    const filtered = existingLines.filter((l) => l.split(/[=<>!]/)[0].toLowerCase() !== baseName);
+    filtered.push(clean);
+    const nextNodes = upsertVirtualNode(nodes, 'requirements.txt', 'file', `${filtered.join('\n')}\n`);
+    return { nodes: nextNodes, installedLabel: `${clean} (requirements.txt)` };
+  }
+
+  let pkgName = clean;
+  let version = 'latest';
+  const atIdx = clean.lastIndexOf('@');
+  if (atIdx > 0) {
+    pkgName = clean.slice(0, atIdx);
+    version = clean.slice(atIdx + 1) || 'latest';
+  }
+  const pkgFile = nodes.find((n) => n.kind === 'file' && n.path.toLowerCase() === 'package.json');
+  let pkgObj: Record<string, any> = {
+    name: 'workspace-app',
+    version: '1.0.0',
+    private: true,
+    dependencies: {},
+  };
+  if (pkgFile?.content) {
+    try {
+      const parsed = JSON.parse(pkgFile.content);
+      if (parsed && typeof parsed === 'object') pkgObj = parsed;
+    } catch {
+      /* recreate clean package.json if invalid */
+    }
+  }
+  if (!pkgObj.dependencies || typeof pkgObj.dependencies !== 'object') {
+    pkgObj.dependencies = {};
+  }
+  pkgObj.dependencies[pkgName] = version;
+  const nextNodes = upsertVirtualNode(
+    nodes,
+    'package.json',
+    'file',
+    `${JSON.stringify(pkgObj, null, 2)}\n`,
+  );
+  return { nodes: nextNodes, installedLabel: `${pkgName}@${version} (package.json)` };
+}
+
+export function uninstallPackageFromNodes(
+  nodes: StudioNode[],
+  packageName: string,
+  manager: 'npm' | 'pip' = 'npm',
+): { nodes: StudioNode[]; removed: boolean; label: string } {
+  const clean = packageName.trim();
+  if (!clean) throw new Error('Package name is required.');
+
+  if (manager === 'pip') {
+    const reqFile = nodes.find((n) => n.kind === 'file' && n.path === 'requirements.txt');
+    if (!reqFile) return { nodes, removed: false, label: clean };
+    const baseName = clean.split(/[=<>!]/)[0].toLowerCase();
+    const existingLines = (reqFile.content || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const filtered = existingLines.filter((l) => l.split(/[=<>!]/)[0].toLowerCase() !== baseName);
+    if (filtered.length === existingLines.length) {
+      return { nodes, removed: false, label: clean };
+    }
+    const nextNodes = upsertVirtualNode(
+      nodes,
+      'requirements.txt',
+      'file',
+      filtered.length ? `${filtered.join('\n')}\n` : '',
+    );
+    return { nodes: nextNodes, removed: true, label: `${clean} (requirements.txt)` };
+  }
+
+  const pkgFile = nodes.find((n) => n.kind === 'file' && n.path.toLowerCase() === 'package.json');
+  if (!pkgFile?.content) return { nodes, removed: false, label: clean };
+  try {
+    const pkgObj = JSON.parse(pkgFile.content);
+    if (!pkgObj?.dependencies || typeof pkgObj.dependencies !== 'object' || !(clean in pkgObj.dependencies)) {
+      return { nodes, removed: false, label: clean };
+    }
+    delete pkgObj.dependencies[clean];
+    const nextNodes = upsertVirtualNode(
+      nodes,
+      pkgFile.path,
+      'file',
+      `${JSON.stringify(pkgObj, null, 2)}\n`,
+    );
+    return { nodes: nextNodes, removed: true, label: `${clean} (package.json)` };
+  } catch {
+    return { nodes, removed: false, label: clean };
+  }
+}
+

@@ -187,6 +187,7 @@ interface CodeEditorPaneProps {
   onSelectionChange: (selectedText: string) => void;
   onDownloadFile: (node: StudioNode) => void;
   onAskAiFix: (diagnostics: CodeDiagnostic[]) => void;
+  jumpRequest?: { path: string; line: number; nonce: number } | null;
 }
 
 export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
@@ -203,6 +204,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   onSelectionChange,
   onDownloadFile,
   onAskAiFix,
+  jumpRequest,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -335,6 +337,19 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       ],
     });
   }, [settings.editorTheme, settings.fontSize, settings.wordWrap, settings.tabSize]);
+
+  // Support external debugger jump-to-line navigation
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !activeFile || !jumpRequest || jumpRequest.path !== activeFile.path) return;
+    const clampedLine = Math.max(1, Math.min(view.state.doc.lines, jumpRequest.line));
+    const lineInfo = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineInfo.from },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }, [jumpRequest?.nonce, jumpRequest?.path, jumpRequest?.line, activeFile?.path]);
 
   const handleFormat = () => {
     if (!activeFile) return;

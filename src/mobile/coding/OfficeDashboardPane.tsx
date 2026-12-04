@@ -1,0 +1,514 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Code2,
+  Download,
+  FileCode2,
+  FolderUp,
+  Globe,
+  Package,
+  PhoneCall,
+  Plus,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import { analyzeCodeDiagnostics } from './diagnostics';
+import type {
+  OfficeSectionId,
+  PreviewConsoleLine,
+  ProjectTemplateId,
+  StudioProject,
+} from './types';
+import { parsePackageDependencies } from './zipService';
+
+interface OfficeDashboardPaneProps {
+  projects: StudioProject[];
+  activeProject: StudioProject;
+  runtimeLogs: PreviewConsoleLine[];
+  aiBusy: boolean;
+  onSelectProject: (projectId: string) => void;
+  onCreateProject: (name: string, template: ProjectTemplateId) => void;
+  onBuildWithAi: (prompt: string) => void;
+  onNavigateSection: (section: OfficeSectionId) => void;
+  onImportFiles: (files: FileList, inspectAfterUpload: boolean) => void;
+  onImportZip: (file: File, inspectAfterUpload: boolean) => void;
+  onExportZip: () => void;
+  onExportDistHtml: () => void;
+}
+
+const STARTER_CARDS: Array<{
+  template: ProjectTemplateId;
+  title: string;
+  desc: string;
+  defaultName: string;
+}> = [
+  {
+    template: 'portfolio-site',
+    title: 'Personal Website',
+    desc: 'Responsive multi-section creator portfolio with filterable grid & contact form.',
+    defaultName: 'My Personal Website',
+  },
+  {
+    template: 'web-app',
+    title: 'Web App Starter',
+    desc: 'Interactive HTML5, CSS3 & modular JavaScript workspace with Live Preview.',
+    defaultName: 'Interactive Web App',
+  },
+  {
+    template: 'python-cli',
+    title: 'Python Tool',
+    desc: 'Clean Python entry module with requirements.txt package tracking.',
+    defaultName: 'Python Utility',
+  },
+  {
+    template: 'java-cli',
+    title: 'Java Project',
+    desc: 'Object-oriented Java src/Main.java workspace ready for ZIP export.',
+    defaultName: 'Java Core Service',
+  },
+  {
+    template: 'c-app',
+    title: 'C Systems',
+    desc: 'Standard C workspace with syntax & delimiter linting.',
+    defaultName: 'C Systems App',
+  },
+  {
+    template: 'cpp-app',
+    title: 'C++ Engine',
+    desc: 'Modern C++ starter with vector & STL inspection.',
+    defaultName: 'C++ Module',
+  },
+];
+
+const QUICK_AI_BUILDS = [
+  'Create a sleek personal portfolio website with dark & cyan studio theme, projects showcase, skills section, and working contact form.',
+  'Build a modern SaaS product landing page with pricing toggle, FAQ accordion, and responsive mobile menu.',
+  'Inspect my current files, clean up the UI layout, fix any bugs, and optimize mobile responsiveness.',
+];
+
+export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
+  projects,
+  activeProject,
+  runtimeLogs,
+  aiBusy,
+  onSelectProject,
+  onCreateProject,
+  onBuildWithAi,
+  onNavigateSection,
+  onImportFiles,
+  onImportZip,
+  onExportZip,
+  onExportDistHtml,
+}) => {
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [inspectAfterUpload, setInspectAfterUpload] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const filesRef = useRef<HTMLInputElement | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
+  const zipRef = useRef<HTMLInputElement | null>(null);
+
+  const stats = useMemo(() => {
+    const sourceFiles = activeProject.nodes.filter(
+      (n) => n.kind === 'file' && !n.path.startsWith('dist/'),
+    );
+    let errors = 0;
+    let warnings = 0;
+    for (const f of sourceFiles) {
+      const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text');
+      for (const d of diags) {
+        if (d.severity === 'error') errors += 1;
+        else warnings += 1;
+      }
+    }
+    const npmCount = Object.keys(parsePackageDependencies(activeProject)).length;
+    const reqFile = activeProject.nodes.find((n) => n.kind === 'file' && n.path === 'requirements.txt');
+    const pipCount = (reqFile?.content || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean).length;
+    return {
+      filesCount: sourceFiles.length,
+      errors,
+      warnings,
+      packagesCount: npmCount + pipCount,
+      runtimeErrors: runtimeLogs.filter((l) => l.level === 'error').length,
+    };
+  }, [activeProject, runtimeLogs]);
+
+  const handleAiBuildSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = aiPrompt.trim();
+    if (!trimmed) return;
+    setAiPrompt('');
+    onBuildWithAi(trimmed);
+  };
+
+  return (
+    <div className="h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#050811] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Workspace Hero Header */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 sm:p-5">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-400">
+                DARK MASK AI · PERSONAL ENGINEERING OFFICE
+              </div>
+              <h2 className="font-display text-lg sm:text-xl font-bold truncate">
+                {activeProject.name}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Direct AI Voice Call developer, multi-file IDE, instant preview sandbox, package manager, debugger, and ZIP/HTML release tools.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigateSection('voice-call')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-500/18 px-3.5 py-2 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/28 cursor-pointer"
+              >
+                <PhoneCall size={15} />
+                <span>Start AI Voice Call</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateSection('ide')}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500/45 cursor-pointer"
+              >
+                <Code2 size={14} />
+                <span>Open IDE</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateSection('preview')}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
+              >
+                <Globe size={14} />
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={onExportDistHtml}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Dist HTML</span>
+              </button>
+              <button
+                type="button"
+                onClick={onExportZip}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer"
+              >
+                <Archive size={14} />
+                <span>Export ZIP</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 4-Card Workspace Metrics Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigateSection('ide')}
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>SOURCE FILES</span>
+              <FileCode2 size={14} className="text-cyan-500" />
+            </div>
+            <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">{stats.filesCount}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Click to open Code IDE
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection('debugger')}
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>DIAGNOSTICS</span>
+              <AlertTriangle
+                size={14}
+                className={stats.errors > 0 ? 'text-rose-500' : 'text-emerald-500'}
+              />
+            </div>
+            <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">
+              {stats.errors} <span className="text-sm font-normal text-slate-500">/ {stats.warnings} warn</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Open cross-file Debugger
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection('packages')}
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>DEPENDENCIES</span>
+              <Package size={14} className="text-cyan-500" />
+            </div>
+            <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">{stats.packagesCount}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Manage npm / pip packages
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection('preview')}
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>RUNTIME LOGS</span>
+              <Globe size={14} className={stats.runtimeErrors > 0 ? 'text-rose-500' : 'text-emerald-500'} />
+            </div>
+            <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">
+              {runtimeLogs.length} <span className="text-sm font-normal text-slate-500">({stats.runtimeErrors} err)</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Inspect Live Website Preview
+            </div>
+          </button>
+        </section>
+
+        {/* AI Natural-Language Project Builder + Upload & Inspect */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Sparkles size={16} className="text-cyan-500" />
+              <h3 className="font-display text-sm font-bold">Ask AI to Build or Upgrade Any Project</h3>
+            </div>
+            <form onSubmit={handleAiBuildSubmit} className="space-y-2.5">
+              <textarea
+                rows={3}
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="Describe what to build, modify, or fix across your project (e.g., 'Create my personal developer website with projects, bio, and dark theme')..."
+                className="w-full rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0b1220] p-3 text-xs outline-none focus:border-cyan-500"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Generates multi-file updates ready to apply cleanly
+                </span>
+                <button
+                  type="submit"
+                  disabled={aiBusy || !aiPrompt.trim()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-4 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
+                >
+                  <Sparkles size={14} />
+                  <span>{aiBusy ? 'Working...' : 'Build With AI'}</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-1.5 pt-1">
+              {QUICK_AI_BUILDS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  disabled={aiBusy}
+                  onClick={() => onBuildWithAi(p)}
+                  className="block w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Project File / Folder / ZIP Upload & AI Inspection */}
+          <section
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const files = e.dataTransfer.files;
+              if (!files?.length) return;
+              if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip')) {
+                onImportZip(files[0], inspectAfterUpload);
+              } else {
+                onImportFiles(files, inspectAfterUpload);
+              }
+            }}
+            className={`lg:col-span-5 rounded-2xl border p-4 flex flex-col justify-between space-y-3 transition ${
+              isDragging
+                ? 'border-cyan-400 bg-cyan-500/10'
+                : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17]'
+            }`}
+          >
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Upload size={16} className="text-cyan-500" />
+                <h3 className="font-display text-sm font-bold">Upload &amp; Inspect Existing Project</h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Drop source files or a ZIP project here, or choose files/folders from your phone or computer so AI can inspect errors and upgrade them.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => filesRef.current?.click()}
+                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+              >
+                <Upload size={14} />
+                <span>Upload Project Files</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => folderRef.current?.click()}
+                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+              >
+                <FolderUp size={14} />
+                <span>Upload Folder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => zipRef.current?.click()}
+                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
+              >
+                <Archive size={14} />
+                <span>Import Project ZIP</span>
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={inspectAfterUpload}
+                onChange={(e) => setInspectAfterUpload(e.target.checked)}
+                className="accent-cyan-500"
+              />
+              <span>Automatically ask AI to inspect &amp; audit after upload</span>
+            </label>
+
+            <input
+              ref={filesRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) onImportFiles(e.target.files, inspectAfterUpload);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={folderRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) onImportFiles(e.target.files, inspectAfterUpload);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={zipRef}
+              type="file"
+              accept=".zip,application/zip"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onImportZip(f, inspectAfterUpload);
+                e.target.value = '';
+              }}
+            />
+          </section>
+        </div>
+
+        {/* Starter Templates Grid */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              1-Click New Project Templates
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {STARTER_CARDS.map((card) => (
+              <div
+                key={card.template}
+                className="flex flex-col justify-between rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5"
+              >
+                <div>
+                  <div className="font-display text-sm font-bold">{card.title}</div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {card.desc}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCreateProject(card.defaultName, card.template);
+                    onNavigateSection(card.template === 'portfolio-site' || card.template === 'web-app' ? 'ide' : 'ide');
+                  }}
+                  className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Create {card.title}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* All Workspace Projects List */}
+        {projects.length > 0 && (
+          <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 space-y-2.5">
+            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Saved Projects ({projects.length})
+            </h3>
+            <div className="divide-y divide-slate-200 dark:divide-white/10">
+              {projects.map((p) => {
+                const count = p.nodes.filter((n) => n.kind === 'file').length;
+                const isActive = p.id === activeProject.id;
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">
+                        {p.name}
+                        {isActive && (
+                          <span className="ml-2 font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                            · ACTIVE
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {p.template} · {count} file(s)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectProject(p.id);
+                        onNavigateSection('ide');
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 py-1.5 font-mono text-[11px] font-semibold hover:border-cyan-500/45 cursor-pointer shrink-0"
+                    >
+                      {isActive ? 'Open IDE' : 'Switch & Open'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};

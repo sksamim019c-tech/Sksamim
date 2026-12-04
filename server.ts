@@ -1297,26 +1297,31 @@ async function startServer() {
           ? [rawModel, "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"]
           : ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"];
 
-      const contextBlock = String(req.body?.context || "").trim().slice(0, 24_000);
-      const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : [];
+      const contextBlock = String(req.body?.context || "").trim().slice(0, 45_000);
+      const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
       const contents = historyItems
         .filter((h: any) => h && typeof h.text === "string" && h.text.trim())
         .map((h: any) => ({
           role: h.role === "model" ? "model" : "user",
-          parts: [{ text: String(h.text).trim().slice(0, 8_000) }],
+          parts: [{ text: String(h.text).trim().slice(0, 10_000) }],
         }));
 
       const combinedPrompt = contextBlock
-        ? `[ACTIVE CODING WORKSPACE CONTEXT]\n${contextBlock}\n\n[USER CODING INSTRUCTION]\n${prompt}`
+        ? `[ACTIVE AI DEVELOPER OFFICE WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
         : prompt;
       contents.push({ role: "user", parts: [{ text: combinedPrompt }] });
 
       const systemInstruction = [
-        "You are DARK MASK AI — AI CODING STUDIO, an expert senior software engineer inside DARK MASK AI.",
+        "You are DARK MASK AI — AI DEVELOPER OFFICE, an autonomous principal full-stack software engineer inside DARK MASK AI.",
         `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
-        "Capabilities & honesty: Generate, debug, refactor, explain, and optimize production code in HTML, CSS, JavaScript, Python, Java, C, C++, Android, databases, and APIs. Never claim a command or build ran unless reported by the user's terminal/preview.",
-        "Language matching: Reply naturally in the user's language (English, Hindi, Hinglish, or Bengali).",
-        "File application format: When outputting files to create or update in the workspace, include the exact header before each fenced code block:\nFILE: path/to/file.ext\n```lang\n...complete code...\n```",
+        "Capabilities & honesty: Inspect entire multi-file projects, design and build complete websites/apps from scratch, refactor architecture, fix syntax and runtime bugs, install packages, explain logic, and support HTML, CSS, JavaScript, Python, Java, C, and C++. Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.",
+        "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).",
+        "Workspace mutation directives:",
+        "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
+        "- Delete obsolete files with: DELETE_FILE: path/to/file.ext",
+        "- Rename/move files with: RENAME_FILE: old/path.ext -> new/path.ext",
+        "- Install packages (npm/pip) with: INSTALL_PACKAGE: package-name",
+        "Summarize what you built or changed clearly before or after code blocks so voice readout is clear.",
       ].join("\n");
 
       const ai = new GoogleGenAI({
@@ -1332,7 +1337,7 @@ async function startServer() {
             contents,
             config: {
               systemInstruction,
-              maxOutputTokens: 4096,
+              maxOutputTokens: 8192,
             },
           });
           const text = (response.text || "").trim();
@@ -1802,7 +1807,7 @@ async function startServer() {
   
   // Setup WebSocket server
   const wss = new WebSocketServer({ noServer: true });
-  
+  const codingLiveWss = new WebSocketServer({ noServer: true });
   const eventsWss = new WebSocketServer({ noServer: true });
   eventsWss.on("connection", (ws) => runtime.handleEventsSocket(ws));
 
@@ -1820,11 +1825,239 @@ async function startServer() {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit("connection", ws, request);
       });
+    } else if (pathname === "/coding-live") {
+      codingLiveWss.handleUpgrade(request, socket, head, (ws) => {
+        codingLiveWss.emit("connection", ws, request);
+      });
     } else if (pathname === "/events") {
       eventsWss.handleUpgrade(request, socket, head, (ws) => eventsWss.emit("connection", ws, request));
     } else {
       socket.destroy();
     }
+  });
+
+  // AI Developer Office — Real-time duplex phone call with workspace tool execution
+  codingLiveWss.on("connection", async (clientWs, req) => {
+    const apiKey = getGeminiApiKey();
+    if (!apiKey) {
+      clientWs.send(JSON.stringify({
+        type: "error",
+        code: "NO_API_KEY",
+        error: "Gemini API key is missing. Add it in Settings to start an AI Developer voice call.",
+      }));
+      clientWs.close();
+      return;
+    }
+
+    const urlObj = new URL(req.url || "/coding-live", `http://${req.headers.host || `localhost:${PORT}`}`);
+    const reqVoice = urlObj.searchParams.get("voice") || "Zephyr";
+    const safeVoice = ["Puck", "Charon", "Kore", "Fenrir", "Zephyr", "Aoede"].includes(reqVoice) ? reqVoice : "Zephyr";
+    const reqLang = urlObj.searchParams.get("language") || "en-US";
+    const projectName = (urlObj.searchParams.get("project") || "Active Workspace").slice(0, 120);
+
+    let session: any = null;
+    let closed = false;
+    let initStarted = false;
+    let pendingToolResponses: Array<{ id?: string; name: string; response: any }> = [];
+
+    const codingOfficeTools = [
+      {
+        functionDeclarations: [
+          {
+            name: "office_workspace_action",
+            description: "Inspect or modify files, install packages, run terminal checks/builds, or create projects inside the active DARK MASK AI Developer Office workspace.",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                operation: {
+                  type: Type.STRING,
+                  description: "One of: list_files, read_file, write_file, delete_file, rename_file, install_package, inspect_errors, run_command, build_project, create_project",
+                },
+                path: { type: Type.STRING, description: "Relative workspace file path (e.g. index.html, styles.css, src/app.js)" },
+                new_path: { type: Type.STRING, description: "Destination path for rename_file" },
+                content: { type: Type.STRING, description: "Complete file contents for write_file" },
+                package_name: { type: Type.STRING, description: "Package name for install_package (npm/pip)" },
+                manager: { type: Type.STRING, description: "npm or pip for install_package" },
+                command: { type: Type.STRING, description: "Terminal command for run_command (check, lint, test, run, build, ls)" },
+                project_name: { type: Type.STRING, description: "Project name for create_project" },
+                template: { type: Type.STRING, description: "Template id: web-app, portfolio-site, python-cli, java-cli, c-app, cpp-app" },
+              },
+              required: ["operation"],
+            },
+          },
+        ],
+      },
+    ];
+
+    const startGeminiSession = async (workspaceContext: string) => {
+      if (initStarted || closed) return;
+      initStarted = true;
+      try {
+        clientWs.send(JSON.stringify({ type: "status", status: "connecting_gemini" }));
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+        });
+        const systemInstruction = [
+          "You are DARK MASK AI — LEAD DEVELOPER inside the AI Developer Office on a live voice call with the developer.",
+          `Creator identity: ${CREATOR_OWNER_RESPONSE}`,
+          `Preferred spoken language: ${reqLang}. Match English, Hindi, Hinglish, or Bengali naturally as spoken by the user.`,
+          `Active Project: ${projectName}`,
+          workspaceContext ? `\n[WORKSPACE SNAPSHOT]\n${workspaceContext.slice(0, 16_000)}` : "",
+          "\nVOICE CALL ENGINEERING CONDUCT:",
+          "- Talk like an ultra-capable, friendly senior co-founder / staff software engineer on a real phone call: natural, crisp, sharp, zero robotic disclaimers.",
+          "- Never read raw brackets or full multi-line code blocks aloud. Use office_workspace_action to directly read files, create files, edit files, delete files, rename files, install packages, inspect errors, build dist, or spin up new websites/apps.",
+          "- When the user asks to create or update a website/app or fix a bug, call office_workspace_action(operation='write_file' / 'install_package' / 'build_project') immediately, verify diagnostics via inspect_errors, and then tell the user concisely what you implemented.",
+          "- If the user interrupts you mid-sentence, stop immediately and listen to their new direction.",
+          "- Ask one quick clarifying question whenever requirements are ambiguous instead of guessing blindly.",
+        ].filter(Boolean).join("\n");
+
+        session = await ai.live.connect({
+          model: "gemini-3.8-live",
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: codingOfficeTools,
+            systemInstruction,
+          },
+          callbacks: {
+            onopen: () => {
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
+              }
+            },
+            onmessage: (message: LiveServerMessage) => {
+              if (closed || clientWs.readyState !== 1) return;
+              if (message.setupComplete) {
+                clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
+              }
+              const sc = message.serverContent;
+              if (sc?.interrupted) {
+                clientWs.send(JSON.stringify({ type: "interrupted" }));
+              }
+              if (sc?.inputTranscription?.text) {
+                clientWs.send(JSON.stringify({
+                  type: "transcription",
+                  role: "user",
+                  text: sc.inputTranscription.text,
+                }));
+              }
+              if (sc?.outputTranscription?.text) {
+                clientWs.send(JSON.stringify({
+                  type: "transcription",
+                  role: "model",
+                  text: sc.outputTranscription.text,
+                }));
+              }
+              for (const part of sc?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith("audio/pcm")) {
+                  clientWs.send(JSON.stringify({ type: "audio", audio: part.inlineData.data }));
+                }
+              }
+              for (const call of message.toolCall?.functionCalls ?? []) {
+                clientWs.send(JSON.stringify({
+                  type: "toolCall",
+                  callId: call.id || randomUUID(),
+                  name: call.name,
+                  args: call.args || {},
+                }));
+              }
+              if (sc?.turnComplete) {
+                clientWs.send(JSON.stringify({ type: "turnComplete" }));
+              }
+            },
+            onerror: (err: any) => {
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.send(JSON.stringify({
+                  type: "error",
+                  error: redactSecrets(String(err?.message || "Developer Voice Call link encountered an error.")),
+                }));
+              }
+            },
+            onclose: () => {
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.send(JSON.stringify({ type: "status", status: "session_closed" }));
+                clientWs.close();
+              }
+            },
+          },
+        });
+      } catch (err: any) {
+        if (!closed && clientWs.readyState === 1) {
+          clientWs.send(JSON.stringify({
+            type: "error",
+            error: redactSecrets(String(err?.message || "Failed to connect Developer Voice Call.")),
+          }));
+          clientWs.close();
+        }
+      }
+    };
+
+    const fallbackTimer = setTimeout(() => {
+      if (!initStarted && !closed) {
+        void startGeminiSession("");
+      }
+    }, 350);
+
+    clientWs.on("message", (raw) => {
+      if (closed) return;
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === "office_init") {
+          clearTimeout(fallbackTimer);
+          void startGeminiSession(String(msg.context || ""));
+          return;
+        }
+        if (!session) {
+          if (!initStarted) {
+            clearTimeout(fallbackTimer);
+            void startGeminiSession("");
+          }
+          if (msg.type === "toolResponse") {
+            pendingToolResponses.push({
+              id: msg.id,
+              name: msg.name,
+              response: msg.output || {},
+            });
+          }
+          return;
+        }
+        if (msg.audio) {
+          session.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" },
+          });
+        } else if (msg.type === "audioStreamEnd") {
+          session.sendRealtimeInput({ audioStreamEnd: true });
+        } else if (msg.type === "text" && msg.text) {
+          session.sendRealtimeInput({ text: String(msg.text) });
+        } else if (msg.type === "toolResponse") {
+          session.sendToolResponse({
+            functionResponses: [{
+              id: msg.id,
+              name: msg.name,
+              response: msg.output || { ok: true },
+            }],
+          });
+        }
+      } catch {
+        /* ignore malformed packet */
+      }
+    });
+
+    clientWs.on("close", () => {
+      closed = true;
+      clearTimeout(fallbackTimer);
+      try {
+        session?.close?.();
+      } catch {
+        /* ignore */
+      }
+      session = null;
+    });
   });
 
   // Handle client WebSocket Connection

@@ -1,12 +1,15 @@
 import { analyzeCodeDiagnostics } from './diagnostics';
 import {
   deleteVirtualNode,
+  installPackageIntoNodes,
   makeNodeId,
   normalizeVirtualPath,
   renameVirtualNode,
+  uninstallPackageFromNodes,
   upsertVirtualNode,
 } from './storage';
 import type { StudioNode, StudioProject, TerminalEntry } from './types';
+import { buildPreviewHtmlFromProject } from './zipService';
 
 export interface TerminalCommandResult {
   entries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>>;
@@ -231,8 +234,14 @@ export async function runTerminalCommand(
             '  grep <term> [file]    Search text across project files',
             '  find [pattern]        List matching project paths',
             '  check [file]          Run syntax & structural checks on files',
+            '  lint / debug          Scan entire workspace for errors & warnings',
+            '  npm install <pkg>     Add ESM dependency to package.json',
+            '  npm uninstall <pkg>   Remove dependency from package.json',
+            '  npm ls / npm run <k>  Inspect dependencies or run build/check/test',
+            '  pip install <pkg>     Add Python dependency to requirements.txt',
             '  run / node <file.js>  Execute JS inside isolated sandbox worker',
-            '  build                 Validate & generate dist/ artifacts',
+            '  build                 Validate & generate bundled dist/ artifacts',
+            '  clean                 Remove dist/ build artifacts',
             '  test                  Execute *.test.js / assertion checks',
             '  history               Show recent terminal commands',
             '  clear                 Clear terminal output',
@@ -569,7 +578,8 @@ export async function runTerminalCommand(
     );
     nextNodes = upsertVirtualNode(nextNodes, 'dist/build-manifest.json', 'file', manifest);
     if (htmlEntry) {
-      nextNodes = upsertVirtualNode(nextNodes, 'dist/index.html', 'file', htmlEntry.content || '');
+      const bundled = buildPreviewHtmlFromProject(project);
+      nextNodes = upsertVirtualNode(nextNodes, 'dist/index.html', 'file', bundled.html || htmlEntry.content || '');
     }
     return {
       nextCwd: cwd,
@@ -581,9 +591,219 @@ export async function runTerminalCommand(
       entries: [
         {
           kind: 'success',
-          text: `Build succeeded (${files.length} files, ${totalBytes} bytes). Generated dist/build-manifest.json${htmlEntry ? ' & dist/index.html' : ''}.`,
+          text: `Build succeeded (${files.length} files, ${totalBytes} bytes). Generated dist/build-manifest.json${htmlEntry ? ' & bundled dist/index.html' : ''}.`,
         },
       ],
+    };
+  }
+
+  if (cmd === 'clean') {
+    const hasDist = project.nodes.some((n) => n.path === 'dist' || n.path.startsWith('dist/'));
+    if (!hasDist) {
+      return { nextCwd: cwd, entries: [{ kind: 'info', text: 'Workspace already clean (no dist/ folder).' }] };
+    }
+    const nextNodes = deleteVirtualNode(project.nodes, 'dist');
+    const nextOpen = project.openPaths.filter((p) => p !== 'dist' && !p.startsWith('dist/'));
+    return {
+      nextCwd: cwd,
+      nextProject: {
+        ...project,
+        nodes: nextNodes,
+        openPaths: nextOpen,
+        activePath: project.activePath?.startsWith('dist/') ? nextOpen[0] || null : project.activePath,
+        updatedAt: Date.now(),
+      },
+      entries: [{ kind: 'success', text: 'Removed dist/ build output directory.' }],
+    };
+  }
+
+  if (cmd === 'lint' || cmd === 'debug') {
+    const files = project.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'));
+    if (!files.length) {
+      return { nextCwd: cwd, entries: [{ kind: 'info', text: 'No source files to scan.' }] };
+    }
+    const reportLines: string[] = [];
+    let errCount = 0;
+    let warnCount = 0;
+    for (const f of files) {
+      const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text');
+      for (const d of diags) {
+        if (d.severity === 'error') errCount += 1;
+        else warnCount += 1;
+        reportLines.push(`${d.severity.toUpperCase()}  ${f.path}:${d.line}:${d.col}  ${d.message}`);
+      }
+    }
+    if (!reportLines.length) {
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'success', text: `Workspace clean: scanned ${files.length} source file(s), 0 errors, 0 warnings.` }],
+      };
+    }
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: errCount > 0 ? 'stderr' : 'info',
+          text: `${errCount} error(s), ${warnCount} warning(s) across ${files.length} file(s):\n${reportLines.join('\n')}`,
+        },
+      ],
+    };
+  }
+
+  if (cmd === 'npm') {
+    const sub = (rest[0] || '').toLowerCase();
+    if (sub === 'install' || sub === 'i' || sub === 'add') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
+      if (!targets.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm install <package> [package2 ...]' }] };
+      }
+      try {
+        let nextNodes = project.nodes;
+        const labels: string[] = [];
+        for (const pkg of targets) {
+          const out = installPackageIntoNodes(nextNodes, pkg, 'npm');
+          nextNodes = out.nodes;
+          labels.push(out.installedLabel);
+        }
+        const openPaths = project.openPaths.includes('package.json')
+          ? project.openPaths
+          : [...project.openPaths, 'package.json'];
+        return {
+          nextCwd: cwd,
+          nextProject: { ...project, nodes: nextNodes, openPaths, updatedAt: Date.now() },
+          entries: [
+            {
+              kind: 'success',
+              text: `Installed ${labels.join(', ')}. Live Preview automatically resolves ESM packages via importmap (esm.sh).`,
+            },
+          ],
+        };
+      } catch (err: any) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'npm install failed.' }] };
+      }
+    }
+    if (sub === 'uninstall' || sub === 'rm' || sub === 'remove') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
+      if (!targets.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm uninstall <package>' }] };
+      }
+      let nextNodes = project.nodes;
+      const removed: string[] = [];
+      for (const pkg of targets) {
+        const res = uninstallPackageFromNodes(nextNodes, pkg, 'npm');
+        nextNodes = res.nodes;
+        if (res.removed) removed.push(res.label);
+      }
+      return {
+        nextCwd: cwd,
+        nextProject: removed.length ? { ...project, nodes: nextNodes, updatedAt: Date.now() } : undefined,
+        entries: [
+          {
+            kind: removed.length ? 'info' : 'stderr',
+            text: removed.length
+              ? `Removed ${removed.join(', ')}.`
+              : `Package(s) not listed in package.json dependencies.`,
+          },
+        ],
+      };
+    }
+    if (sub === 'ls' || sub === 'list') {
+      const pkgFile = project.nodes.find((n) => n.kind === 'file' && n.path.toLowerCase() === 'package.json');
+      if (!pkgFile?.content) {
+        return { nextCwd: cwd, entries: [{ kind: 'info', text: '(no package.json in project yet)' }] };
+      }
+      try {
+        const parsed = JSON.parse(pkgFile.content);
+        const deps = Object.entries(parsed?.dependencies || {});
+        return {
+          nextCwd: cwd,
+          entries: [
+            {
+              kind: 'stdout',
+              text: deps.length
+                ? deps.map(([k, v]) => `${k}@${v}`).join('\n')
+                : '(no npm dependencies installed)',
+            },
+          ],
+        };
+      } catch {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'package.json contains invalid JSON.' }] };
+      }
+    }
+    if (sub === 'run') {
+      const script = (rest[1] || '').toLowerCase();
+      if (script === 'build' || script === 'check' || script === 'test' || script === 'lint') {
+        return runTerminalCommand(script, project, cwd, commandHistory, onSpawnWorkerAbort);
+      }
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'stderr', text: 'Supported npm scripts: build, check, lint, test.' }],
+      };
+    }
+    if (sub === 'test') {
+      return runTerminalCommand('test', project, cwd, commandHistory, onSpawnWorkerAbort);
+    }
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'stderr', text: 'Supported npm commands: install <pkg>, uninstall <pkg>, ls, run <script>, test' }],
+    };
+  }
+
+  if (cmd === 'pip' || cmd === 'pip3') {
+    const sub = (rest[0] || '').toLowerCase();
+    if (sub === 'install') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
+      if (!targets.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip install <package>' }] };
+      }
+      try {
+        let nextNodes = project.nodes;
+        const labels: string[] = [];
+        for (const pkg of targets) {
+          const out = installPackageIntoNodes(nextNodes, pkg, 'pip');
+          nextNodes = out.nodes;
+          labels.push(out.installedLabel);
+        }
+        const openPaths = project.openPaths.includes('requirements.txt')
+          ? project.openPaths
+          : [...project.openPaths, 'requirements.txt'];
+        return {
+          nextCwd: cwd,
+          nextProject: { ...project, nodes: nextNodes, openPaths, updatedAt: Date.now() },
+          entries: [{ kind: 'success', text: `Added ${labels.join(', ')}.` }],
+        };
+      } catch (err: any) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'pip install failed.' }] };
+      }
+    }
+    if (sub === 'uninstall') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
+      if (!targets.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip uninstall <package>' }] };
+      }
+      let nextNodes = project.nodes;
+      const removed: string[] = [];
+      for (const pkg of targets) {
+        const res = uninstallPackageFromNodes(nextNodes, pkg, 'pip');
+        nextNodes = res.nodes;
+        if (res.removed) removed.push(res.label);
+      }
+      return {
+        nextCwd: cwd,
+        nextProject: removed.length ? { ...project, nodes: nextNodes, updatedAt: Date.now() } : undefined,
+        entries: [{ kind: removed.length ? 'info' : 'stderr', text: removed.length ? `Removed ${removed.join(', ')}.` : 'Package not found in requirements.txt.' }],
+      };
+    }
+    if (sub === 'list') {
+      const req = project.nodes.find((n) => n.kind === 'file' && n.path === 'requirements.txt');
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'stdout', text: req?.content?.trim() || '(no requirements.txt packages)' }],
+      };
+    }
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'stderr', text: 'Supported pip commands: install <pkg>, uninstall <pkg>, list' }],
     };
   }
 

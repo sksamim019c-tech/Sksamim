@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
   private String pendingLiveId;
+  private boolean pendingLiveIsCoding;
+  private String pendingLiveContext;
   private String pendingVoiceLang;
   private String pendingCodingVoiceLang;
   private int pendingPermissionCode;
@@ -683,6 +685,8 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS);
         if (!needed.isEmpty()) {
           pendingLiveId = id;
+          pendingLiveIsCoding = false;
+          pendingLiveContext = "";
           pendingPermissionCode = MICROPHONE_REQUEST;
           requestPermissions(needed.toArray(new String[0]), MICROPHONE_REQUEST);
         } else provisionLive(id);
@@ -1125,6 +1129,30 @@ public class MainActivity extends Activity {
       emit(json("type", "coding-speech", "active", false));
     }
 
+    @JavascriptInterface public void startCodingLive(final String id, final String contextJson) {
+      if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) return;
+      runOnUiThread(() -> {
+        stopNativeSpeechRecognizer();
+        cancelLive();
+        if (!foreground) {
+          emit(json("type", "live-error", "id", id, "message", "Open DARK MASK AI to start the AI Developer voice call."));
+          return;
+        }
+        ArrayList<String> needed = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (!needed.isEmpty()) {
+          pendingLiveId = id;
+          pendingLiveIsCoding = true;
+          pendingLiveContext = contextJson == null ? "" : contextJson;
+          pendingPermissionCode = MICROPHONE_REQUEST;
+          requestPermissions(needed.toArray(new String[0]), MICROPHONE_REQUEST);
+        } else {
+          provisionLiveInternal(id, true, contextJson);
+        }
+      });
+    }
+
     @JavascriptInterface public void exportCodingFile(final String filename, final String mimeType, final String data, final boolean isBase64) {
       runOnUiThread(() -> {
         try {
@@ -1450,15 +1478,17 @@ public class MainActivity extends Activity {
         JSONArray contents = new JSONArray();
         for (int i = Math.max(0, history.length() - 16); i < history.length(); i++) {
           JSONObject turn = history.getJSONObject(i);
-          contents.put(json("role", turn.getString("role"), "parts", new JSONArray().put(json("text", turn.getString("text")))));
+          appendChatTurnNormalized(contents, turn.optString("role", ""), turn.optString("text", ""));
         }
-        contents.put(json("role", "user", "parts", new JSONArray().put(json("text", text))));
+        appendChatTurnNormalized(contents, "user", text);
 
         String preferredLang = prefs.getString("language", "hi-IN");
         String speakingStyle = prefs.getString("speakingStyle", "natural");
         String personalityMode = GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE));
         String proactivity = prefs.getString("proactivity", "balanced");
-        String smartIntent = GeminiAccess.detectSmartIntent(text);
+        boolean bareMediaPlaceholder = GeminiAccess.isMediaNotificationPlaceholder(text);
+        boolean stopAiAsked = GeminiAccess.isStopAiRequest(text);
+        String smartIntent = (bareMediaPlaceholder || stopAiAsked) ? "chat" : GeminiAccess.detectSmartIntent(text);
         String smartContextNote = "";
         boolean useGoogleSearch = "search".equals(smartIntent) || "website".equals(smartIntent);
         if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
@@ -1502,6 +1532,7 @@ public class MainActivity extends Activity {
           + GeminiAccess.buildTurnDirective(text, preferredLang, personalityMode)
           + smartContextNote
           + buildMemoryContextSnippet()
+          + "\nCHAT STYLE & HONESTY RULES: Keep everyday replies short, crisp, and natural like a real human friend texting (1–2 brief sentences max unless the user explicitly asks for code, writing, or a detailed explanation). Never dump YouTube links, video URLs, or website links unless the user explicitly asks you to send/find/search/share a link, video, or song. If something is unclear or refers to unseen media, ask ONE brief natural clarifying question instead of guessing or repeating canned greetings."
           + "\nDeveloper identity rule: If asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
           + "\nYou are on Android. You can open installed apps, check battery/network/device status, set alarms or timers, open system settings (Wi-Fi, Bluetooth, Display, Battery, Sound), search YouTube/web, and prepare WhatsApp drafts through mobile_action when requested. Do not claim an action occurred unless it ran.";
 
@@ -1512,7 +1543,7 @@ public class MainActivity extends Activity {
         }
         final boolean writingTask = GeminiAccess.isWritingTask(text);
         final boolean structuredTask = writingTask || "technical".equals(smartIntent) || "business".equals(smartIntent);
-        final int maxTokens = writingTask ? 2048 : (structuredTask ? 1400 : (useGoogleSearch ? 896 : 768));
+        final int maxTokens = writingTask ? 2048 : (structuredTask ? 1200 : (useGoogleSearch ? 512 : 360));
         final List<String> candidatesToTry = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, !structuredTask && !useGoogleSearch);
         final String reply = provider.streamReply(
           key,
@@ -1563,6 +1594,32 @@ public class MainActivity extends Activity {
         synchronized (chatLock) { if (generation.get() == token) busy = false; }
       }
     });
+  }
+
+  private static void appendChatTurnNormalized(JSONArray target, String role, String rawText) {
+    if (rawText == null) return;
+    String cleanText = rawText.trim();
+    if (cleanText.isEmpty()) return;
+    String cleanRole = "model".equals(role) ? "model" : "user";
+    try {
+      int len = target.length();
+      if (len == 0 && "model".equals(cleanRole)) {
+        return;
+      }
+      if (len > 0) {
+        JSONObject last = target.getJSONObject(len - 1);
+        if (cleanRole.equals(last.optString("role", ""))) {
+          JSONArray prevParts = last.optJSONArray("parts");
+          String prevText = (prevParts != null && prevParts.length() > 0 && prevParts.optJSONObject(0) != null)
+            ? prevParts.optJSONObject(0).optString("text", "")
+            : "";
+          String merged = prevText.isEmpty() ? cleanText : (prevText + "\n" + cleanText);
+          last.put("parts", new JSONArray().put(json("text", merged)));
+          return;
+        }
+      }
+      target.put(json("role", cleanRole, "parts", new JSONArray().put(json("text", cleanText))));
+    } catch (Exception ignored) {}
   }
 
   private void startCodingChat(final String id, final String payloadJson) {
@@ -1631,6 +1688,7 @@ public class MainActivity extends Activity {
           + "Language matching: Automatically respond in the user's language (English, Hindi, Hinglish, or Bengali) clearly and concisely without robotic boilerplate.\n"
           + "File application format: Whenever generating or modifying project files so the user can apply them in one click, output each file cleanly with its exact relative path header right before a fenced code block like:\n"
           + "FILE: path/to/file.ext\n```lang\n...full code...\n```\n"
+          + "You may also output standalone directive lines before or after code blocks when needed: DELETE_FILE: old/path.ext, RENAME_FILE: old/path.ext -> new/path.ext, or INSTALL_PACKAGE: package-name (or pip:package-name). "
           + "Only emit files that are complete and ready to run. Also summarize changes cleanly in plain text before or after code blocks so voice readout sounds natural.";
 
         String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
@@ -1644,7 +1702,7 @@ public class MainActivity extends Activity {
           candidates,
           systemInstruction,
           contents,
-          4096,
+          6144,
           false,
           false,
           partial -> {
@@ -1951,6 +2009,8 @@ public class MainActivity extends Activity {
 
   private void cancelLive() {
     pendingLiveId = null;
+    pendingLiveIsCoding = false;
+    pendingLiveContext = null;
     liveGeneration.incrementAndGet();
     allowBackgroundLive = false;
     stopService(new Intent(this, LiveVoiceService.class));
@@ -1960,7 +2020,13 @@ public class MainActivity extends Activity {
   }
 
   private void provisionLive(final String id) {
+    provisionLiveInternal(id, false, null);
+  }
+
+  private void provisionLiveInternal(final String id, final boolean codingMode, final String contextJson) {
     pendingLiveId = null;
+    pendingLiveIsCoding = false;
+    pendingLiveContext = null;
     final int mine = liveGeneration.incrementAndGet();
     if (foreground && (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
       try { startForegroundService(new Intent(this, LiveVoiceService.class)); allowBackgroundLive = true; }
@@ -1985,16 +2051,34 @@ public class MainActivity extends Activity {
           String preferredLanguage = prefs.getString("language", "hi-IN");
           String proactivity = prefs.getString("proactivity", "balanced");
           String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
-          emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", voiceName,
-            "backgroundLive", allowBackgroundLive,
-            "instruction", "[Current Date & Time: " + nowDateTime + "]\n"
+          String officeContext = "";
+          if (codingMode && contextJson != null && !contextJson.trim().isEmpty()) {
+            String trimmedCtx = contextJson.trim();
+            officeContext = "\n[ACTIVE WORKSPACE CONTEXT]\n" + trimmedCtx.substring(0, Math.min(trimmedCtx.length(), 14000));
+          }
+          String instruction = codingMode
+            ? "[Current Date & Time: " + nowDateTime + "]\n"
+              + "You are DARK MASK AI — LEAD DEVELOPER inside the AI Developer Office, speaking on a live voice call with the developer.\n"
+              + "Developer & Creator identity rule: " + GeminiAccess.CREATOR_OWNER_RESPONSE + "\n"
+              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
+              + officeContext
+              + "\nVOICE CALL ENGINEERING CONDUCT:\n"
+              + "- Talk like a sharp, friendly staff software engineer on a real phone call: concise, practical, collaborative, never robotic.\n"
+              + "- Match Hindi, Hinglish, Bengali, or English naturally as spoken.\n"
+              + "- Never read raw code fences or long syntax characters aloud. Always call the office_workspace_action tool to inspect files, write/edit/delete/rename files, install npm/pip packages, inspect errors, run commands, build projects, or scaffold complete websites and apps directly inside the active workspace.\n"
+              + "- When the user interrupts you mid-sentence, stop immediately and follow their new instructions.\n"
+              + "- Ask one quick clarifying question whenever a request is ambiguous."
+            : "[Current Date & Time: " + nowDateTime + "]\n"
               + personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
               + buildMemoryContextSnippet()
               + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI friend aur assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
-              + "\nYou are DARK MASK AI on Android. Talk like a real warm, funny, respectful human friend—never like a stiff support bot. NEVER repeat default greetings like 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', or 'Kya chal raha hai?'. Always listen to the user's COMPLETE thought before replying and respond in one complete, meaningful answer (never cut off half-way). Stay on topic, understand playful teasing vs genuine anger (calm & smart with rude users, witty & friendly with playful friends, immediately empathetic if the user is upset). Automatically match Hindi Devanagari, Hinglish, mixed Hindi+English, Bengali script, Roman Banglish, or English—never force Hindi if someone speaks Bengali or English."
+              + "\nYou are DARK MASK AI on Android. Talk like a real warm, funny, respectful human friend—never like a stiff support bot and never say you were on 'AI mode' unprompted. Keep everyday spoken replies crisp, natural, and concise (1–2 brief sentences unless the user asks for details or code). NEVER send or read out unsolicited YouTube/website links unless explicitly requested. If anything is unclear, ask ONE brief natural clarifying question instead of guessing. NEVER repeat default greetings like 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', 'Kya haal chaal hain?', or 'Sab badhiya?'. Remember the ongoing conversation context, stay on topic, understand playful teasing vs genuine anger (calm & smart with rude users, witty & friendly with playful friends, immediately empathetic if the user is upset). Automatically match Hindi Devanagari, Hinglish, mixed Hindi+English, Bengali script, Roman Banglish, or English—never force Hindi if someone speaks Bengali or English."
               + "\nOWNER CHANNELS & SUBSCRIPTION CHECK-IN: When asked for the owner's Main YouTube Channel, call mobile_action(action='open_url', channel='main_youtube'). When asked for the owner's gaming channel, gaming videos, or gaming YouTube channel, call mobile_action(action='open_url', channel='gaming_youtube'). When asked for the owner's WhatsApp channel, group, or community, call mobile_action(action='open_url', channel='whatsapp'). First have a normal conversation; after talking for a while (only once per conversation, and NEVER again if the user already subscribed and joined), naturally ask: \"Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?\" If the user says no, reply: \"Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.\" and call mobile_action(action='open_url', channel='subscribe_bundle')."
-              + "\nUse the mobile_action tool for opening installed apps, opening owner links (open_url), checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp."));
+              + "\nUse the mobile_action tool for opening installed apps, opening owner links (open_url), checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp.";
+          emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", voiceName,
+            "backgroundLive", allowBackgroundLive,
+            "instruction", instruction));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
@@ -2051,10 +2135,12 @@ public class MainActivity extends Activity {
     }
     if (request != MICROPHONE_REQUEST || pendingLiveId == null) return;
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-      if (foreground) provisionLive(pendingLiveId);
+      if (foreground) provisionLiveInternal(pendingLiveId, pendingLiveIsCoding, pendingLiveContext);
     } else {
       String id = pendingLiveId;
       pendingLiveId = null;
+      pendingLiveIsCoding = false;
+      pendingLiveContext = null;
       emit(json("type", "live-error", "id", id, "message", "Microphone permission was denied. You can enable it in Android app settings."));
     }
   }

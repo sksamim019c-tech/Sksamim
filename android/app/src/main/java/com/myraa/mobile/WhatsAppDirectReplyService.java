@@ -139,7 +139,10 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     AccessibilityNodeInfo listNode = findMessageList(root, rootPkg);
     if (listNode == null) return;
 
-    String incomingText = findBottomIncomingMessage(listNode, rootPkg, entryBounds.top, screenWidth);
+    int bottomIncomingIdx = findBottomIncomingMessageIndex(listNode, rootPkg, entryBounds.top, screenWidth);
+    if (bottomIncomingIdx < 0) return;
+    AccessibilityNodeInfo bottomRow = listNode.getChild(bottomIncomingIdx);
+    String incomingText = bottomRow == null ? "" : extractRowMessageText(bottomRow, rootPkg);
     if (incomingText == null || incomingText.isEmpty()) return;
     if (AutoReplyBrain.isSystemStatusMessage(chatTitle, incomingText)) return;
 
@@ -171,6 +174,10 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       return;
     }
 
+    final List<String> contextRoles = new ArrayList<>();
+    final List<String> contextTexts = new ArrayList<>();
+    collectRecentContextTurns(listNode, rootPkg, entryBounds.top, screenWidth, chatTitle, bottomIncomingIdx, contextRoles, contextTexts);
+
     boolean confirmedNewTurn = previousBaseline != null;
     final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, chatKey, chatKey, incomingText, 0L, confirmedNewTurn);
     if (state == null) return;
@@ -190,6 +197,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
               || !prefs.getBoolean("whatsappDirectReplyEnabled", true)
               || AutoReplyBrain.isAutoReplyPaused(prefs)) {
             return;
+          }
+          if (!contextRoles.isEmpty()) {
+            AutoReplyBrain.syncExternalContextTurns(prefs, finalSender, finalGroup, contextRoles, contextTexts);
           }
           final String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, finalSender, finalIncoming, finalGroup);
           mainHandler.post(() -> dispatchDirectReply(prefs, finalPkg, finalChatKey, finalSender, finalIncoming, reply, autoSend));
@@ -451,7 +461,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     return null;
   }
 
-  private String findBottomIncomingMessage(AccessibilityNodeInfo listNode, String pkg, int entryTop, int screenWidth) {
+  private int findBottomIncomingMessageIndex(AccessibilityNodeInfo listNode, String pkg, int entryTop, int screenWidth) {
     int count = listNode.getChildCount();
     for (int i = count - 1; i >= 0; i--) {
       AccessibilityNodeInfo row = listNode.getChild(i);
@@ -461,15 +471,41 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       if (rowBounds.top >= entryTop) continue;
 
       if (isOutgoingMessageRow(row, pkg, screenWidth)) {
-        return null;
+        return -1;
       }
 
       String msgText = extractRowMessageText(row, pkg);
       if (msgText.isEmpty()) continue;
       if (looksLikeDateOrDivider(msgText)) continue;
-      return msgText;
+      return i;
     }
-    return null;
+    return -1;
+  }
+
+  private void collectRecentContextTurns(
+      AccessibilityNodeInfo listNode,
+      String pkg,
+      int entryTop,
+      int screenWidth,
+      String chatTitle,
+      int beforeChildIndex,
+      List<String> rolesOut,
+      List<String> textsOut) {
+    if (listNode == null || beforeChildIndex <= 0) return;
+    int start = Math.max(0, beforeChildIndex - 8);
+    for (int i = start; i < beforeChildIndex; i++) {
+      AccessibilityNodeInfo row = listNode.getChild(i);
+      if (row == null || !row.isVisibleToUser()) continue;
+      Rect rowBounds = new Rect();
+      row.getBoundsInScreen(rowBounds);
+      if (rowBounds.top >= entryTop) continue;
+      String msgText = extractRowMessageText(row, pkg);
+      if (msgText.isEmpty() || looksLikeDateOrDivider(msgText)) continue;
+      if (AutoReplyBrain.isSystemStatusMessage(chatTitle, msgText)) continue;
+      boolean outgoing = isOutgoingMessageRow(row, pkg, screenWidth);
+      rolesOut.add(outgoing ? "model" : "user");
+      textsOut.add(msgText);
+    }
   }
 
   private static boolean isOutgoingMessageRow(AccessibilityNodeInfo row, String pkg, int screenWidth) {

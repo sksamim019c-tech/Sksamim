@@ -17,6 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { extractWorkspaceOperations, type WorkspaceOperations } from './aiProtocol';
 import type {
   CodingMessage,
   ProposedFilePatch,
@@ -45,6 +46,7 @@ interface CodingAssistantPaneProps {
   onStopSpeaking: () => void;
   onClearChat: () => void;
   onApplyPatches: (patches: ProposedFilePatch[]) => void;
+  onApplyOperations?: (ops: WorkspaceOperations) => void;
   onUpdateVoiceSettings: (patch: Partial<StudioVoiceSettings>) => void;
   onUpdateModel: (model: string) => void;
   onDismissClarification: () => void;
@@ -108,6 +110,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   onStopSpeaking,
   onClearChat,
   onApplyPatches,
+  onApplyOperations,
   onUpdateVoiceSettings,
   onUpdateModel,
   onDismissClarification,
@@ -371,29 +374,45 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
 
               <div className="whitespace-pre-wrap break-words font-sans">{msg.text}</div>
 
-              {msg.proposedFiles && msg.proposedFiles.length > 0 && (
-                <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onApplyPatches(msg.proposedFiles!);
-                      setAppliedMsgIds((prev) => new Set(prev).add(msg.id));
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-semibold transition cursor-pointer ${
-                      isApplied
-                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25'
-                    }`}
-                  >
-                    <FileCheck2 size={13} />
-                    <span>
-                      {isApplied
-                        ? `Applied ${msg.proposedFiles.length} file(s)`
-                        : `Apply to Project (${msg.proposedFiles.map((f) => f.path).join(', ')})`}
-                    </span>
-                  </button>
-                </div>
-              )}
+              {(() => {
+                const ops = extractWorkspaceOperations(msg.text, null);
+                const patches = msg.proposedFiles?.length ? msg.proposedFiles : ops.patches;
+                const totalOps =
+                  patches.length + ops.deletes.length + ops.renames.length + ops.installs.length;
+                if (totalOps === 0) return null;
+                const summaryParts: string[] = [];
+                if (patches.length) summaryParts.push(`${patches.length} file(s)`);
+                if (ops.installs.length) summaryParts.push(`${ops.installs.length} pkg`);
+                if (ops.renames.length) summaryParts.push(`${ops.renames.length} rename`);
+                if (ops.deletes.length) summaryParts.push(`${ops.deletes.length} delete`);
+                return (
+                  <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onApplyOperations) {
+                          onApplyOperations({ ...ops, patches });
+                        } else if (patches.length) {
+                          onApplyPatches(patches);
+                        }
+                        setAppliedMsgIds((prev) => new Set(prev).add(msg.id));
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-semibold transition cursor-pointer ${
+                        isApplied
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25'
+                      }`}
+                    >
+                      <FileCheck2 size={13} />
+                      <span>
+                        {isApplied
+                          ? `Applied (${summaryParts.join(' · ')})`
+                          : `Apply to Project (${summaryParts.join(' · ')})`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

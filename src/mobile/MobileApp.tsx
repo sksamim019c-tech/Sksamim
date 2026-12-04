@@ -63,6 +63,7 @@ import {
   detectCreatorOwnerIntent,
   detectDateTimeIntent,
   detectOwnerChannelIntent,
+  detectSenderBehavior,
   detectSmartIntent,
   detectSubscriptionResponse,
   formatLocalDateTimeAnswer,
@@ -1039,8 +1040,12 @@ export default function MobileApp() {
         const askedPrompt = pendingTextRef.current;
         if (askedPrompt && detectSmartIntent(askedPrompt) === 'chat' && !isWritingRequest(askedPrompt)) {
           normalChatTurnsRef.current += 1;
+          const behavior = detectSenderBehavior(askedPrompt);
           if (
-            normalChatTurnsRef.current >= 4 &&
+            normalChatTurnsRef.current >= 5 &&
+            askedPrompt.trim().length >= 4 &&
+            behavior !== 'serious' &&
+            behavior !== 'rude' &&
             subscriptionStatusRef.current === 'unasked' &&
             !/subscribed to our owner sk sefa/i.test(replyText)
           ) {
@@ -2326,40 +2331,21 @@ export default function MobileApp() {
           }`}
         />
 
-        {/* COMPACT TOP HEADER BAR */}
-        <header className={`relative z-30 flex items-center justify-between gap-1.5 w-full max-w-4xl mx-auto rounded-xl border ${isDarkMode ? 'border-amber-400/20 bg-[#050a14]' : `${lockTheme.headerBorder} bg-white/95`} px-2.5 py-2 shadow-lg select-none shrink-0`}>
-          <div className="flex items-center gap-2 min-w-0">
-            <img
-              src={darkMaskLogo}
-              alt={BRAND_NAME}
-              className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/45"
-            />
-            <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-amber-50 uppercase font-display truncate">
-              {BRAND_NAME}
-            </span>
-          </div>
+        {/* COMPACT TOP HEADER BAR + FLIPKART-STYLE SECTION SWITCHER */}
+        <div className="relative z-30 flex w-full max-w-4xl mx-auto flex-col gap-1.5 shrink-0 select-none">
+          <header className={`flex items-center justify-between gap-1.5 w-full rounded-xl border ${isDarkMode ? 'border-amber-400/20 bg-[#050a14]' : `${lockTheme.headerBorder} bg-white/95`} px-2.5 py-2 shadow-lg`}>
+            <div className="flex items-center gap-2 min-w-0">
+              <img
+                src={darkMaskLogo}
+                alt={BRAND_NAME}
+                className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/45"
+              />
+              <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-amber-50 uppercase font-display truncate">
+                {BRAND_NAME}
+              </span>
+            </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              id="nav-coding-studio"
-              type="button"
-              onClick={() => {
-                if (liveState !== 'disconnected') stopVoice();
-                if (voiceInputActive) {
-                  bridge?.stopVoiceInput?.();
-                  setVoiceInputActive(false);
-                }
-                bridge?.stopSpeech?.();
-                setShowCodingStudio(true);
-              }}
-              aria-label="Open AI Coding Studio"
-              title="Open AI Coding Studio"
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/12 px-2 py-1 text-[10px] font-mono font-bold tracking-wider text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 whitespace-nowrap transition cursor-pointer shrink-0"
-            >
-              <Code2 size={13} className="shrink-0" />
-              <span className="hidden md:inline">AI CODING STUDIO</span>
-              <span className="md:hidden">CODE</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
 
             <button
               type="button"
@@ -2540,7 +2526,50 @@ export default function MobileApp() {
               <span className="hidden sm:inline text-[10px] tracking-wider">SETTINGS</span>
             </button>
           </div>
-        </header>
+          </header>
+
+          {/* FLIPKART-STYLE TOP SECTION BAR: AI Chat vs AI Developer Office */}
+          <nav
+            aria-label="Primary app sections"
+            className={`grid grid-cols-2 gap-1.5 rounded-xl border ${isDarkMode ? 'border-white/10 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'} p-1 shadow-md`}
+          >
+            <button
+              type="button"
+              aria-current={!showCodingStudio ? 'page' : undefined}
+              onClick={() => setShowCodingStudio(false)}
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-mono font-bold tracking-wide transition cursor-pointer ${
+                !showCodingStudio
+                  ? 'border-amber-400/45 bg-amber-400/15 text-amber-800 dark:text-amber-100'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
+              }`}
+            >
+              <Sparkles size={14} className="shrink-0 text-amber-500 dark:text-amber-300" />
+              <span className="truncate">AI CHAT</span>
+            </button>
+
+            <button
+              id="nav-coding-studio"
+              type="button"
+              onClick={() => {
+                if (liveState !== 'disconnected') stopVoice();
+                if (voiceInputActive) {
+                  bridge?.stopVoiceInput?.();
+                  setVoiceInputActive(false);
+                }
+                bridge?.stopSpeech?.();
+                setShowCodingStudio(true);
+              }}
+              aria-label="Open AI Developer Office"
+              title="Open AI Developer Office"
+              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-cyan-500/45 bg-cyan-500/14 px-2.5 text-xs font-mono font-bold tracking-wide text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/24 transition cursor-pointer"
+            >
+              <Code2 size={14} className="shrink-0 text-cyan-600 dark:text-cyan-300" />
+              <span className="truncate hidden sm:inline">AI DEVELOPER OFFICE</span>
+              <span className="truncate sm:hidden">DEV OFFICE</span>
+              <ArrowRight size={13} className="shrink-0 opacity-80" />
+            </button>
+          </nav>
+        </div>
 
 
 

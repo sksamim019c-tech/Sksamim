@@ -233,7 +233,7 @@ public final class GeminiAccess {
       boolean stripTools = false;
       for (int pass = 0; pass < 3; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(256, maxOutputTokens));
+          .put("maxOutputTokens", Math.max(160, maxOutputTokens));
         if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
           genConfig.put("temperature", 0.5);
         }
@@ -366,7 +366,7 @@ public final class GeminiAccess {
       int ioRetries = 0;
       for (int pass = 0; pass < 4; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(256, maxOutputTokens));
+          .put("maxOutputTokens", Math.max(160, maxOutputTokens));
         if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
           genConfig.put("temperature", 0.5);
         }
@@ -681,17 +681,41 @@ public final class GeminiAccess {
     return null;
   }
 
+  public static boolean isMediaNotificationPlaceholder(String text) {
+    if (text == null) return false;
+    String clean = text.trim().toLowerCase(Locale.ROOT);
+    if (clean.isEmpty()) return false;
+    if (clean.matches("^(?:sent|shared|forwarded)\\s+(?:a|an)\\s+(?:video|photo|image|picture|pic|audio|voice\\s*message|voice\\s*note|sticker|gif|document|file|contact|location)\\.?$")) {
+      return true;
+    }
+    String stripped = clean.replaceAll("[\\p{So}\\p{Cn}\\u200d\\ufe0f]+", " ").trim();
+    return stripped.matches("^(?:video|photo|image|audio|voice\\s*message|sticker|gif|document)(?:\\s*\\(\\d{1,2}:\\d{2}\\))?$");
+  }
+
+  public static boolean isStopAiRequest(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.trim().toLowerCase(Locale.ROOT);
+    return lower.matches(".*\\b(?:ai\\s+(?:band|off|stop|hat[ao])|bot\\s+(?:band|off|stop)|auto\\s*reply\\s+(?:band|off|stop)|stop\\s+(?:the\\s+)?(?:ai|bot)|tu\\s+khud\\s+bol|khud\\s+(?:bol|baat\\s+kar)|ai\\s+band\\s+kar|insaan\\s+ki\\s+tarah\\s+bol)\\b.*");
+  }
+
   public static String detectSmartIntent(String text) {
     if (text == null || text.trim().isEmpty()) return "chat";
+    if (isMediaNotificationPlaceholder(text)) return "chat";
     String lower = text.toLowerCase(Locale.ROOT);
     if (detectRequestedLanguageOverride(lower) != null) return "translate";
-    if (lower.matches(".*\\b(song|songs|gaan|gan|gana|music|lofi|dj|remix|playlist|singer|shunte)\\b.*")) return "song";
-    if (lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial|youtube\\s+link|yt\\s+link)\\b.*")) return "video";
-    if (lower.matches(".*\\b(website|site|url|web\\s+link|official\\s+link|website\\s+link|link\\s+bhejo|link\\s+bhej|link\\s+dao|link\\s+de|link\\s+do|links|site\\s+batao|website\\s+batao)\\b.*")) return "website";
-    if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast|shayari|meme)\\b.*")) return "funny";
-    if (lower.matches(".*\\b(search|google|price|weather|mausam|news|score|match|latest|koto|kitna|who\\s+is|what\\s+is)\\b.*")) return "search";
     if (lower.matches(".*\\b(code|coding|bug|debug|error|exception|stack\\s*trace|typescript|javascript|python|java|kotlin|react|node\\.?js|sql|database|api|endpoint|server|docker|linux|git|regex|algorithm|latency|compile|build\\s+failed|fix\\s+this|http\\s*[45]\\d\\d|json|html|css)\\b.*")) return "technical";
     if (lower.matches(".*\\b(business|client|proposal|pitch|invoice|quotation|quote|contract|agreement|meeting|agenda|revenue|profit|pricing|startup|investor|stakeholder|marketing|sales|b2b|roi|kpi|deadline|quarterly|deck|official\\s+mail|formal\\s+reply|professional)\\b.*")) return "business";
+
+    boolean hasMediaRequestVerb = lower.matches(".*\\b(send|share|bhej|bhejo|bhej\\s+do|pathao|dao|dena|de\\s+do|do|dikhao|dekhao|play|chalao|lagao|sunao|shunte|shunbo|listen|watch|find|search|suggest|recommend|link|links|url|chahiye|mann\\s+hai|man\\s+hai|chai|ekta|ek|playlist)\\b.*");
+    boolean isMediaCommentOrReaction = lower.matches(".*\\b(kaisa\\s+laga|kaisi\\s+lagi|kaisa\\s+tha|kaisi\\s+thi|kemon\\s+chilo|kemon\\s+laglo|dekha\\s+kya|dekh\\s+liya|suna\\s+kya|sun\\s+liya|sent\\s+a|forwarded\\s+a|us\\s+video|that\\s+video|this\\s+video|is\\s+video)\\b.*")
+      && !lower.matches(".*\\b(link|url|bhejo|send|share|search|find)\\b.*");
+
+    if (!isMediaCommentOrReaction && hasMediaRequestVerb && lower.matches(".*\\b(song|songs|gaan|gan|gana|music|lofi|dj|remix|playlist|singer|shunte)\\b.*")) return "song";
+    if (!isMediaCommentOrReaction && (lower.matches(".*\\b(youtube\\s+link|yt\\s+link)\\b.*") || (hasMediaRequestVerb && lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial)\\b.*")))) return "video";
+    if (lower.matches(".*\\b(website\\s+link|official\\s+link|web\\s+link|link\\s+bhejo|link\\s+bhej|link\\s+dao|link\\s+de|link\\s+do|site\\s+batao|website\\s+batao)\\b.*")
+        || (hasMediaRequestVerb && lower.matches(".*\\b(website|site|url)\\b.*"))) return "website";
+    if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast|shayari|meme)\\b.*")) return "funny";
+    if (lower.matches(".*\\b(search|google|weather|mausam|news|live\\s+score|cricket\\s+score|price\\s+of|who\\s+is|what\\s+is)\\b.*")) return "search";
     return "chat";
   }
 
@@ -883,15 +907,15 @@ public final class GeminiAccess {
     } else if ("business".equals(smartIntent) || "professional".equals(activeMode)) {
       intentLine = "\nBUSINESS / PROFESSIONAL MODE: Respond with sharp, polite, structured clarity suited to work/client discussions—no casual slang or off-topic chatter.";
     } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
-      intentLine = "\nMEDIA MODE: Help with the requested video or song; share ONLY verified YouTube links provided in context/search or an honest YouTube search URL—never invent fake watch IDs.";
+      intentLine = "\nMEDIA MODE: User explicitly requested a video or song; reply in 1 short friendly line and share ONLY verified YouTube links provided in context or an honest search URL—never invent fake watch IDs.";
     } else if ("search".equals(smartIntent)) {
-      intentLine = "\nSEARCH MODE: Give an accurate, verified answer. If live info is unavailable, be honest rather than guessing.";
+      intentLine = "\nSEARCH MODE: Give an accurate, concise, verified answer. If live info is unavailable or unclear, be honest rather than guessing.";
     } else if ("funny".equals(smartIntent) || "playful".equals(behavior) || "funny".equals(activeMode) || "roast".equals(activeMode)) {
       intentLine = "roast".equals(activeMode)
-        ? "\nTONE & ROAST MODE: Match their banter with friendly playful roasting and clever witty comebacks—never cross into cruelty or repeat old jokes."
-        : "\nTONE & FUNNY MODE: Match with lighthearted, genuinely witty humor, relatable jokes, or clever banter—never insult anyone or repeat old jokes.";
+        ? "\nTONE & ROAST MODE: Match their banter with brief, friendly playful roasting and witty comebacks (1–2 short lines)—never cross into cruelty, bloat, or repeat old jokes."
+        : "\nTONE & FUNNY MODE: Match with brief, lighthearted witty humor (1–2 short lines)—never insult anyone or repeat old jokes.";
     } else {
-      intentLine = "\nTOPIC & NATURAL FRIEND MODE: Understand the full message meaning and reply naturally on the user's exact topic like a close friend—NEVER reply with repetitive default lines ('How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', 'kya chal raha hai?').";
+      intentLine = "\nTOPIC & NATURAL FRIEND MODE: Read the complete message + prior conversation carefully and stay on the exact topic like a smart human friend—keep replies SHORT (1–2 brief sentences), NEVER send unsolicited links/videos, NEVER repeat fillers ('How are you?', 'Kya haal chaal', 'Sab badhiya?', 'Tell me more'), and ask 1 short clarifying question if anything is unclear.";
     }
 
     String modeLine;
@@ -900,7 +924,7 @@ public final class GeminiAccess {
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
       modeLine = "REPLY COMPLETENESS: Give a crisp, structured, complete answer in a cohesive message without fluff or arbitrary cutoff.";
     } else {
-      modeLine = "REPLY COMPLETENESS: Deliver ONE complete, clear, meaningful human-like response so the user clearly understands you—never cut off mid-thought, split replies awkwardly, repeat earlier questions, or tack on robotic sign-off questions.";
+      modeLine = "REPLY COMPLETENESS & BREVITY: Deliver ONE short, natural, meaningful human-like response (1–2 crisp sentences for everyday chat; longer ONLY when the user specifically asks for detail) so the user clearly understands you—never send cut-off fragments, unsolicited links, repeated questions, or robotic sign-offs.";
     }
     return "\n" + buildPersonalityModeDirective(activeMode) + "\n" + langLine + intentLine + "\n" + modeLine;
   }
@@ -941,11 +965,13 @@ public final class GeminiAccess {
       + "\n- Hinglish / Mixed Hindi+English (like 'kaise ho', 'aaj office mein bahut kaam tha yaar'): Understand the complete blend effortlessly and reply in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
       + "\nNATURAL HUMAN CONVERSATION, ANTI-REPETITION & RESPECT:"
-      + "\n- FULL-MESSAGE COMPREHENSION: Understand the user's complete message, mood, jokes, teasing, serious worries, and ongoing chat context before replying."
-      + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Kya chal raha hai?', or 'Sab theek?' as default replies. Use varied contextual starters (asking naturally about family, home, or daily life only when relevant—never mechanical or prying)."
+      + "\n- FULL-MESSAGE COMPREHENSION & CONTEXT: Read and remember the full ongoing conversation before replying so you never contradict yourself, miss context, or ask the same question twice."
+      + "\n- SHORT, NATURAL HUMAN REPLIES: Talk like a real friend texting—keep casual chat replies SHORT and crisp (1–2 brief sentences max). Only give detailed multi-paragraph replies when the user explicitly asks for code, writing, lists, or a detailed explanation."
+      + "\n- CLARIFY FIRST WHEN UNCLEAR: If a message is ambiguous, incomplete, or mentions media you cannot see (e.g. an unviewable video/photo), ask ONE short, natural clarifying question instead of guessing or talking about 'automated media messages'."
+      + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Kya haal chaal hain?', 'Sab badhiya?', or 'Sob thikthak?' as default replies. Never mention 'AI mode' unless asked who you are."
       + "\n- RESPECT & HUMOR BALANCE: Distinguish friendly teasing/banter from genuine anger or hostility. Match lighthearted teasing with clever jokes or playful roasting; respond empathetically if the user is serious/upset; respond calmly, confidently, and respectfully (never abusive or insulting) if someone is rude."
-      + "\n- COMPLETE & MEANINGFUL REPLIES: Always write one complete, clear reply that makes complete sense on its own—never leave cut-off fragments, split thoughts, repeat information, or tack on robotic customer-support closings."
-      + "\n- VIDEO & SONG LINKS: Only share verified YouTube URLs provided in prompt/search context (preferring official videos) or an honest YouTube search link. NEVER invent fake video IDs."
+      + "\n- COMPLETE & MEANINGFUL REPLIES: Always write one clear, complete reply that makes sense on its own—never leave cut-off fragments, split thoughts, repeat information, or tack on robotic customer-support closings."
+      + "\n- STRICT NO UNSOLICITED LINKS OR MEDIA: NEVER share YouTube URLs, video links, song links, or website links unless the user EXPLICITLY asks you to send/find/search/open a video, song, website, or link. If asked 'Kaisa laga video?' or similar, reply normally without sending any URL. When explicitly asked, use ONLY verified links from context or honest search URLs."
       + "\n- DATE & TIME HONESTY: Use the real current date/time provided in context when asked about today's date, day, or time."
       + "\n- Understand typos, voice misspellings, short commands, and mixed-language slang seamlessly."
       + "\n- AUTOMATIC WRITING: When asked to write a message, reply, caption, description, or email, create the complete, ready-to-send text immediately."

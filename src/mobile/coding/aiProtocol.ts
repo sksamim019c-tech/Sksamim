@@ -1,10 +1,22 @@
 import { getMobileBridge } from '../mobileTypes';
 import { analyzeCodeDiagnostics } from './diagnostics';
-import { normalizeVirtualPath, upsertVirtualNode } from './storage';
+import {
+  createStarterProject,
+  deleteVirtualNode,
+  installPackageIntoNodes,
+  makeNodeId,
+  normalizeVirtualPath,
+  renameVirtualNode,
+  uninstallPackageFromNodes,
+  upsertVirtualNode,
+} from './storage';
+export { installPackageIntoNodes, uninstallPackageFromNodes };
+import { runTerminalCommand } from './terminalEngine';
 import {
   inferLanguageFromPath,
   type CodingMessage,
   type LanguageId,
+  type ProjectTemplateId,
   type ProposedFilePatch,
   type StudioProject,
 } from './types';
@@ -13,11 +25,12 @@ export function buildWorkspaceContext(
   project: StudioProject,
   selectedCode?: string,
   terminalTail?: string[],
+  runtimeLogs?: string[],
 ): string {
   const files = project.nodes.filter((n) => n.kind === 'file');
   const fileTree = project.nodes
     .map((n) => (n.kind === 'folder' ? `${n.path}/` : `${n.path} (${(n.content || '').length}B)`))
-    .slice(0, 60)
+    .slice(0, 120)
     .join('\n');
 
   const activeFile = project.activePath
@@ -25,16 +38,33 @@ export function buildWorkspaceContext(
     : undefined;
 
   const parts: string[] = [
-    `Project: ${project.name} (template: ${project.template})`,
+    `Project: ${project.name} (template: ${project.template}, totalFiles: ${files.length})`,
     `Files:\n${fileTree || '(empty project)'}`,
   ];
+
+  // Include project-wide static diagnostics summary across all non-dist files
+  const allProjectDiags: string[] = [];
+  for (const f of files) {
+    if (f.path.startsWith('dist/')) continue;
+    const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text');
+    for (const d of diags) {
+      allProjectDiags.push(`${f.path}:${d.line}:${d.col} [${d.severity}] ${d.message}`);
+    }
+  }
+  if (allProjectDiags.length) {
+    parts.push(`Project Diagnostics Summary:\n${allProjectDiags.slice(0, 20).join('\n')}`);
+  }
+
+  if (runtimeLogs && runtimeLogs.length) {
+    parts.push(`Live Preview Runtime Logs/Errors:\n${runtimeLogs.slice(-10).join('\n').slice(0, 2_500)}`);
+  }
 
   if (activeFile) {
     const content = activeFile.content || '';
     const diags = analyzeCodeDiagnostics(content, activeFile.language || 'text');
     parts.push(
       `Active File: ${activeFile.path} (${activeFile.language || 'text'})`,
-      `Active File Code:\n\`\`\`${activeFile.language || 'text'}\n${content.slice(0, 12_000)}\n\`\`\``,
+      `Active File Code:\n\`\`\`${activeFile.language || 'text'}\n${content.slice(0, 14_000)}\n\`\`\``,
     );
     if (diags.length) {
       parts.push(
@@ -54,17 +84,32 @@ export function buildWorkspaceContext(
     parts.push(`Recent Terminal Output:\n${terminalTail.slice(-6).join('\n').slice(0, 2_500)}`);
   }
 
-  // Include secondary key files (up to 3 smaller files) for cross-file awareness
+  // Always prioritize package.json, requirements.txt, index.html, and files with errors
+  const priorityPaths = new Set(
+    allProjectDiags.map((line) => line.split(':')[0]),
+  );
   const secondaryFiles = files
     .filter((f) => f.path !== activeFile?.path && !f.path.startsWith('dist/'))
-    .slice(0, 3);
+    .sort((a, b) => {
+      const aScore =
+        (a.path === 'package.json' || a.path === 'requirements.txt' ? 10 : 0) +
+        (a.path === 'index.html' ? 8 : 0) +
+        (priorityPaths.has(a.path) ? 6 : 0);
+      const bScore =
+        (b.path === 'package.json' || b.path === 'requirements.txt' ? 10 : 0) +
+        (b.path === 'index.html' ? 8 : 0) +
+        (priorityPaths.has(b.path) ? 6 : 0);
+      return bScore - aScore;
+    })
+    .slice(0, 6);
+
   for (const sf of secondaryFiles) {
     parts.push(
-      `Related File (${sf.path}):\n\`\`\`${sf.language || 'text'}\n${(sf.content || '').slice(0, 3_000)}\n\`\`\``,
+      `Related File (${sf.path}):\n\`\`\`${sf.language || 'text'}\n${(sf.content || '').slice(0, 3_500)}\n\`\`\``,
     );
   }
 
-  return parts.join('\n\n');
+  return parts.join('\n\n').slice(0, 38_000);
 }
 
 function mapFenceToLanguage(rawFence: string, path: string): LanguageId {
@@ -126,6 +171,104 @@ export function extractProposedFilePatches(
   return patches;
 }
 
+export interface WorkspaceOperations {
+  patches: ProposedFilePatch[];
+  deletes: string[];
+  renames: Array<{ from: string; to: string }>;
+  installs: Array<{ manager: 'npm' | 'pip'; pkg: string }>;
+}
+
+export function extractWorkspaceOperations(
+  replyText: string,
+  fallbackActivePath: string | null,
+): WorkspaceOperations {
+  const patches = extractProposedFilePatches(replyText, fallbackActivePath);
+  const deletes: string[] = [];
+  const renames: Array<{ from: string; to: string }> = [];
+  const installs: Array<{ manager: 'npm' | 'pip'; pkg: string }> = [];
+
+  const delRe = /(?:^|\n)\s*DELETE_FILE\s*:\s*`?([A-Za-z0-9_./-]+)`?/gi;
+  let m: RegExpExecArray | null;
+  while ((m = delRe.exec(replyText)) !== null) {
+    try {
+      const safe = normalizeVirtualPath(m[1]);
+      if (safe && !deletes.includes(safe)) deletes.push(safe);
+    } catch {
+      /* ignore invalid path */
+    }
+  }
+
+  const renRe = /(?:^|\n)\s*RENAME_FILE\s*:\s*`?([A-Za-z0-9_./-]+)`?\s*(?:->|to)\s*`?([A-Za-z0-9_./-]+)`?/gi;
+  while ((m = renRe.exec(replyText)) !== null) {
+    try {
+      const from = normalizeVirtualPath(m[1]);
+      const to = normalizeVirtualPath(m[2]);
+      if (from && to) renames.push({ from, to });
+    } catch {
+      /* ignore invalid path */
+    }
+  }
+
+  const instRe = /(?:^|\n)\s*INSTALL_PACKAGE\s*:\s*`?([a-zA-Z0-9@/._-]+)`?/gi;
+  while ((m = instRe.exec(replyText)) !== null) {
+    const rawPkg = m[1].trim();
+    if (!rawPkg) continue;
+    const manager: 'npm' | 'pip' = rawPkg.startsWith('pip:') ? 'pip' : 'npm';
+    const pkg = rawPkg.replace(/^(?:npm|pip):/, '').trim();
+    if (pkg) installs.push({ manager, pkg });
+  }
+
+  return { patches, deletes, renames, installs };
+}
+
+export function applyWorkspaceOperations(
+  project: StudioProject,
+  ops: WorkspaceOperations,
+): StudioProject {
+  let updated = applyPatchesToProject(project, ops.patches);
+  let nodes = [...updated.nodes];
+  let openPaths = [...updated.openPaths];
+  let activePath = updated.activePath;
+
+  for (const ren of ops.renames) {
+    if (nodes.some((n) => n.path === ren.from)) {
+      nodes = renameVirtualNode(nodes, ren.from, ren.to);
+      openPaths = openPaths.map((p) => (p === ren.from ? ren.to : p));
+      if (activePath === ren.from) activePath = ren.to;
+    }
+  }
+
+  for (const del of ops.deletes) {
+    if (nodes.some((n) => n.path === del)) {
+      nodes = deleteVirtualNode(nodes, del);
+      const prefix = `${del}/`;
+      openPaths = openPaths.filter((p) => p !== del && !p.startsWith(prefix));
+      if (activePath === del || (activePath || '').startsWith(prefix)) {
+        activePath = openPaths[0] || null;
+      }
+    }
+  }
+
+  for (const inst of ops.installs) {
+    try {
+      const res = installPackageIntoNodes(nodes, inst.pkg, inst.manager);
+      nodes = res.nodes;
+      const manifestPath = inst.manager === 'pip' ? 'requirements.txt' : 'package.json';
+      if (!openPaths.includes(manifestPath)) openPaths.push(manifestPath);
+    } catch {
+      /* skip invalid package identifier */
+    }
+  }
+
+  return {
+    ...updated,
+    nodes,
+    openPaths,
+    activePath,
+    updatedAt: Date.now(),
+  };
+}
+
 export function applyPatchesToProject(
   project: StudioProject,
   patches: ProposedFilePatch[],
@@ -153,16 +296,237 @@ export function applyPatchesToProject(
   };
 }
 
+export const OFFICE_VOICE_TOOL = {
+  name: 'office_workspace_action',
+  description:
+    'Inspect or modify files, install packages, run terminal checks/builds, or create projects inside the active DARK MASK AI Developer Office workspace.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      operation: {
+        type: 'STRING',
+        description:
+          'One of: list_files, read_file, write_file, delete_file, rename_file, install_package, inspect_errors, run_command, build_project, create_project',
+      },
+      path: {
+        type: 'STRING',
+        description: 'Relative file path (e.g., index.html, styles.css, app.js)',
+      },
+      new_path: {
+        type: 'STRING',
+        description: 'Destination path for rename_file',
+      },
+      content: {
+        type: 'STRING',
+        description: 'Complete file content for write_file',
+      },
+      package_name: {
+        type: 'STRING',
+        description: 'Package name for install_package',
+      },
+      manager: {
+        type: 'STRING',
+        description: 'npm or pip',
+      },
+      command: {
+        type: 'STRING',
+        description: 'Terminal command for run_command (ls, check, lint, run, test, build)',
+      },
+      project_name: {
+        type: 'STRING',
+        description: 'Project name for create_project',
+      },
+      template: {
+        type: 'STRING',
+        description: 'web-app, portfolio-site, python-cli, java-cli, c-app, cpp-app',
+      },
+    },
+    required: ['operation'],
+  },
+};
+
+export interface OfficeToolExecutionHooks {
+  getProject: () => StudioProject;
+  setProject: (next: StudioProject, opSummary?: { operation: string; detail: string; status?: 'ok' | 'error' }) => void;
+  createAndSelectProject: (name: string, template: ProjectTemplateId) => StudioProject;
+  getRuntimeLogs?: () => string[];
+}
+
+export async function executeOfficeWorkspaceAction(
+  args: Record<string, any>,
+  hooks: OfficeToolExecutionHooks,
+): Promise<Record<string, any>> {
+  const operation = String(args?.operation || '').trim().toLowerCase();
+  const project = hooks.getProject();
+
+  try {
+    if (operation === 'list_files') {
+      const files = project.nodes
+        .filter((n) => !n.path.startsWith('dist/'))
+        .map((n) => ({ path: n.path, kind: n.kind, bytes: (n.content || '').length }));
+      return { ok: true, project: project.name, activePath: project.activePath, files };
+    }
+
+    if (operation === 'read_file') {
+      const safePath = normalizeVirtualPath(String(args?.path || project.activePath || ''));
+      const node = project.nodes.find((n) => n.kind === 'file' && n.path === safePath);
+      if (!node) return { ok: false, error: `File "${safePath}" does not exist.` };
+      return {
+        ok: true,
+        path: node.path,
+        language: node.language || 'text',
+        content: (node.content || '').slice(0, 20_000),
+      };
+    }
+
+    if (operation === 'write_file') {
+      const safePath = normalizeVirtualPath(String(args?.path || ''));
+      if (!safePath) return { ok: false, error: 'File path is required for write_file.' };
+      const content = String(args?.content ?? '');
+      const nextNodes = upsertVirtualNode(project.nodes, safePath, 'file', content);
+      const nextOpen = project.openPaths.includes(safePath)
+        ? project.openPaths
+        : [...project.openPaths, safePath];
+      const nextProj: StudioProject = {
+        ...project,
+        nodes: nextNodes,
+        openPaths: nextOpen,
+        activePath: safePath,
+        updatedAt: Date.now(),
+      };
+      hooks.setProject(nextProj, {
+        operation: 'write_file',
+        detail: `${safePath} (${content.length}B)`,
+        status: 'ok',
+      });
+      const diags = analyzeCodeDiagnostics(content, inferLanguageFromPath(safePath));
+      return {
+        ok: true,
+        path: safePath,
+        bytes: content.length,
+        diagnostics: diags.slice(0, 8),
+      };
+    }
+
+    if (operation === 'delete_file') {
+      const safePath = normalizeVirtualPath(String(args?.path || ''));
+      if (!safePath || !project.nodes.some((n) => n.path === safePath)) {
+        return { ok: false, error: `Path "${safePath}" not found.` };
+      }
+      const nextNodes = deleteVirtualNode(project.nodes, safePath);
+      const prefix = `${safePath}/`;
+      const nextOpen = project.openPaths.filter((p) => p !== safePath && !p.startsWith(prefix));
+      const nextActive =
+        project.activePath === safePath || (project.activePath || '').startsWith(prefix)
+          ? nextOpen[0] || null
+          : project.activePath;
+      hooks.setProject(
+        { ...project, nodes: nextNodes, openPaths: nextOpen, activePath: nextActive, updatedAt: Date.now() },
+        { operation: 'delete_file', detail: safePath, status: 'ok' },
+      );
+      return { ok: true, deleted: safePath };
+    }
+
+    if (operation === 'rename_file') {
+      const oldPath = normalizeVirtualPath(String(args?.path || ''));
+      const newPath = normalizeVirtualPath(String(args?.new_path || ''));
+      const nextNodes = renameVirtualNode(project.nodes, oldPath, newPath);
+      const nextOpen = project.openPaths.map((p) => (p === oldPath ? newPath : p));
+      hooks.setProject(
+        {
+          ...project,
+          nodes: nextNodes,
+          openPaths: nextOpen,
+          activePath: project.activePath === oldPath ? newPath : project.activePath,
+          updatedAt: Date.now(),
+        },
+        { operation: 'rename_file', detail: `${oldPath} -> ${newPath}`, status: 'ok' },
+      );
+      return { ok: true, from: oldPath, to: newPath };
+    }
+
+    if (operation === 'install_package') {
+      const pkg = String(args?.package_name || '').trim();
+      const manager: 'npm' | 'pip' = String(args?.manager || '').toLowerCase() === 'pip' ? 'pip' : 'npm';
+      const { nodes: nextNodes, installedLabel } = installPackageIntoNodes(project.nodes, pkg, manager);
+      const manifestPath = manager === 'pip' ? 'requirements.txt' : 'package.json';
+      const nextOpen = project.openPaths.includes(manifestPath)
+        ? project.openPaths
+        : [...project.openPaths, manifestPath];
+      hooks.setProject(
+        { ...project, nodes: nextNodes, openPaths: nextOpen, updatedAt: Date.now() },
+        { operation: 'install_package', detail: installedLabel, status: 'ok' },
+      );
+      return { ok: true, installed: installedLabel };
+    }
+
+    if (operation === 'inspect_errors') {
+      const issues: Array<{ path: string; line: number; col: number; severity: string; message: string }> = [];
+      for (const f of project.nodes) {
+        if (f.kind !== 'file' || f.path.startsWith('dist/')) continue;
+        const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text');
+        for (const d of diags) {
+          issues.push({ path: f.path, line: d.line, col: d.col, severity: d.severity, message: d.message });
+        }
+      }
+      const runtimeLogs = hooks.getRuntimeLogs?.() || [];
+      return { ok: true, staticIssues: issues.slice(0, 30), runtimeLogs: runtimeLogs.slice(-15) };
+    }
+
+    if (operation === 'run_command' || operation === 'build_project') {
+      const cmd = operation === 'build_project' ? 'build' : String(args?.command || 'check');
+      const res = await runTerminalCommand(cmd, project, '', []);
+      if (res.nextProject) {
+        hooks.setProject(res.nextProject, {
+          operation,
+          detail: cmd,
+          status: res.entries.some((e) => e.kind === 'stderr') ? 'error' : 'ok',
+        });
+      }
+      return {
+        ok: !res.entries.some((e) => e.kind === 'stderr'),
+        output: res.entries.map((e) => e.text).join('\n'),
+      };
+    }
+
+    if (operation === 'create_project') {
+      const allowedTemplates: ProjectTemplateId[] = [
+        'web-app',
+        'portfolio-site',
+        'python-cli',
+        'java-cli',
+        'c-app',
+        'cpp-app',
+      ];
+      const tplRaw = String(args?.template || 'web-app') as ProjectTemplateId;
+      const tpl = allowedTemplates.includes(tplRaw) ? tplRaw : 'web-app';
+      const name = String(args?.project_name || 'AI Built Project').trim() || 'AI Built Project';
+      const created = hooks.createAndSelectProject(name, tpl);
+      return {
+        ok: true,
+        projectId: created.id,
+        name: created.name,
+        template: created.template,
+        files: created.nodes.map((n) => n.path),
+      };
+    }
+
+    return { ok: false, error: `Unsupported workspace operation "${operation}".` };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Workspace action failed.' };
+  }
+}
+
 /** Build natural spoken text summarizing AI coding responses without reading raw symbols aloud. */
 export function buildSpokenCodingSummary(replyText: string): string {
   const withoutBlocks = replyText
     .replace(/```[\s\S]*?```/g, ' Code has been generated and is ready in the editor. ')
-    .replace(/(?:FILE|File|Path)\s*:\s*`?[A-Za-z0-9_./-]+`?/g, '')
+    .replace(/(?:FILE|File|Path|DELETE_FILE|RENAME_FILE|INSTALL_PACKAGE)\s*:\s*`?[^\n`]+`?/g, '')
     .replace(/[*_`#>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!withoutBlocks) {
-    return 'Code is ready in Coding Studio. You can apply it to your project or review the editor.';
+    return 'Updates are ready inside DARK MASK AI Developer Office.';
   }
   return withoutBlocks.slice(0, 1400);
 }

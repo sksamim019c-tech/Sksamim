@@ -8,6 +8,8 @@ import {
   DEFAULT_PERSONALITY_MODE,
   detectConversationLanguage,
   detectSenderBehavior,
+  detectSmartIntent,
+  isMediaNotificationPlaceholder,
   MYRAA_PERSONALITY,
   normalizePersonalityMode,
   PERSONALITY_MODE_META,
@@ -168,3 +170,40 @@ test('verifies Android native upgrades: persistent dedup, multi-message burst ex
     assert.doesNotMatch(src, /\bList\.of\(|Map\.of\(|Set\.of\(|\.isBlank\(/, `${name} must remain Java 8 compatible`);
   }
 });
+
+test('prevents unsolicited media/search links on casual remarks and syncs Android WhatsApp conversation context', async () => {
+  // Conversational reactions & unviewable media placeholders must NOT trigger video/song/search links
+  for (const casualRemark of [
+    'Kaisa laga video',
+    'Sent a video',
+    'video mast tha bhai',
+    'song acha laga',
+    'latest kya scene hai',
+  ]) {
+    assert.equal(detectSmartIntent(casualRemark), 'chat', casualRemark);
+  }
+
+  // Explicit requests still route accurately
+  assert.equal(detectSmartIntent('mujhe ek funny video bhejo'), 'video');
+  assert.equal(detectSmartIntent('arijit singh song link bhejo'), 'song');
+  assert.equal(detectSmartIntent('kesariya song sunao'), 'song');
+
+  assert.equal(isMediaNotificationPlaceholder('Sent a video'), true);
+  assert.equal(isMediaNotificationPlaceholder('📷 Photo'), true);
+  assert.equal(isMediaNotificationPlaceholder('Aaj kya chal raha hai'), false);
+
+  const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+  const listenerJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8');
+  const directJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppDirectReplyService.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+
+  assert.match(geminiJava, /isMediaNotificationPlaceholder/);
+  assert.match(geminiJava, /isStopAiRequest/);
+  assert.match(brainJava, /syncExternalContextTurns/);
+  assert.match(brainJava, /NEVER SEND UNSOLICITED LINKS OR VIDEOS/);
+  assert.match(listenerJava, /syncExternalContextTurns/);
+  assert.match(directJava, /syncExternalContextTurns/);
+  assert.match(mainJava, /appendChatTurnNormalized/);
+});
+

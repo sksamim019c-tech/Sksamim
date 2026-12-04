@@ -299,6 +299,33 @@ export class MyraaAudioSession {
     }
   }
 
+  /** Mute or unmute live microphone tracks without tearing down the call session. */
+  public setMicMuted(muted: boolean) {
+    if (!this.micStream) return;
+    this.micStream.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
+    if (muted) {
+      this.userSpeaking = false;
+      this.voiceFrames = 0;
+    }
+  }
+
+  /** Mute or unmute speaker output gain without dropping the call session. */
+  public setSpeakerMuted(muted: boolean) {
+    if (this.outputGainNode) {
+      this.outputGainNode.gain.value = muted ? 0 : 1.1;
+    }
+  }
+
+  /** Immediately interrupt and flush active AI speech playback (manual barge-in). */
+  public interruptPlayback() {
+    if (this.currentState === "speaking" || this.activeSources.length > 0) {
+      this.emitConversationEvent("user_interrupted_myraa");
+      this.handleInterruption();
+    }
+  }
+
   /** Queue typed input; it is flushed once Gemini Live is ready. */
   public sendText(text: string) {
     const trimmed = text.trim();
