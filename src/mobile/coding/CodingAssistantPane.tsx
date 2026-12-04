@@ -1,0 +1,527 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  FileCheck2,
+  Loader2,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type {
+  CodingMessage,
+  ProposedFilePatch,
+  StudioVoiceSettings,
+} from './types';
+
+interface CodingAssistantPaneProps {
+  messages: CodingMessage[];
+  streamingText: string;
+  busy: boolean;
+  voiceListening: boolean;
+  voicePartial: string;
+  voiceLevel: number;
+  voiceSpeaking: boolean;
+  voiceError: string | null;
+  clarificationPrompt: string | null;
+  voiceSettings: StudioVoiceSettings;
+  selectedModel: string;
+  hasSelection: boolean;
+  hasDiagnostics: boolean;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+  onSendPrompt: (text: string, source?: 'text' | 'voice') => void;
+  onStopGeneration: () => void;
+  onToggleMic: () => void;
+  onStopSpeaking: () => void;
+  onClearChat: () => void;
+  onApplyPatches: (patches: ProposedFilePatch[]) => void;
+  onUpdateVoiceSettings: (patch: Partial<StudioVoiceSettings>) => void;
+  onUpdateModel: (model: string) => void;
+  onDismissClarification: () => void;
+  onRunQuickFix: () => void;
+}
+
+const QUICK_ACTIONS = [
+  {
+    label: 'Generate',
+    prompt: 'Generate complete clean code for the active file feature.',
+  },
+  {
+    label: 'Debug',
+    prompt: 'Debug the current workspace code, identify root causes, and return fixed files.',
+  },
+  {
+    label: 'Explain',
+    prompt: 'Explain how the active file works step by step clearly.',
+  },
+  {
+    label: 'Optimize',
+    prompt: 'Optimize performance, memory usage, and readability of the active file.',
+  },
+  {
+    label: 'Refactor',
+    prompt: 'Refactor the active code into clean modular functions and best practices.',
+  },
+  {
+    label: 'Website',
+    prompt: 'Build a responsive modern HTML, CSS, and JavaScript web application in index.html, styles.css, and app.js.',
+  },
+  {
+    label: 'API / DB',
+    prompt: 'Show a clean, secure REST API + database integration module for this project.',
+  },
+  {
+    label: 'Android',
+    prompt: 'Provide clean Android (Java/Kotlin) integration code matching best practices.',
+  },
+];
+
+export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
+  messages,
+  streamingText,
+  busy,
+  voiceListening,
+  voicePartial,
+  voiceLevel,
+  voiceSpeaking,
+  voiceError,
+  clarificationPrompt,
+  voiceSettings,
+  selectedModel,
+  hasSelection,
+  hasDiagnostics,
+  isMaximized,
+  onToggleMaximize,
+  onSendPrompt,
+  onStopGeneration,
+  onToggleMic,
+  onStopSpeaking,
+  onClearChat,
+  onApplyPatches,
+  onUpdateVoiceSettings,
+  onUpdateModel,
+  onDismissClarification,
+  onRunQuickFix,
+}) => {
+  const [input, setInput] = useState('');
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [appliedMsgIds, setAppliedMsgIds] = useState<Set<string>>(() => new Set());
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, streamingText, voicePartial, clarificationPrompt]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || busy) return;
+    setInput('');
+    onSendPrompt(trimmed, 'text');
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.text || '';
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100">
+      {/* Assistant Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] px-3 py-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-semibold truncate">AI Coding Assistant</div>
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+              Independent Chat &amp; Voice Studio
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <select
+            aria-label="Coding Assistant AI Model"
+            value={selectedModel}
+            onChange={(e) => onUpdateModel(e.target.value)}
+            className="h-7 max-w-[115px] rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-1.5 text-[10px] font-mono outline-none"
+          >
+            <option value="auto">Auto (Best)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+            <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
+            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setShowVoiceSettings((v) => !v)}
+            title="Voice Coding Audio Settings (AEC / Noise Suppression / VAD)"
+            aria-expanded={showVoiceSettings}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
+              showVoiceSettings
+                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <SlidersHorizontal size={12} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onClearChat}
+            title="Clear Coding Chat History"
+            aria-label="Clear Coding Chat History"
+            className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-500 hover:text-rose-500 cursor-pointer"
+          >
+            <Trash2 size={12} />
+          </button>
+
+          {onToggleMaximize && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              title={isMaximized ? 'Restore AI Assistant' : 'Maximize AI Assistant'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Independent Voice Audio & AEC Settings Drawer */}
+      {showVoiceSettings && (
+        <div className="border-b border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0b1220] p-3 text-xs space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+              Coding Voice &amp; Noise Filter Settings
+            </span>
+            <select
+              aria-label="Coding Voice Recognition Language"
+              value={voiceSettings.language}
+              onChange={(e) =>
+                onUpdateVoiceSettings({
+                  language: e.target.value as StudioVoiceSettings['language'],
+                })
+              }
+              className="rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-[#070b14] px-2 py-0.5 text-[11px] font-mono"
+            >
+              <option value="en-US">English (US)</option>
+              <option value="en-IN">English (India)</option>
+              <option value="hi-IN">Hindi / Hinglish</option>
+              <option value="bn-IN">Bengali</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={voiceSettings.speakReplies}
+                onChange={(e) => onUpdateVoiceSettings({ speakReplies: e.target.checked })}
+              />
+              <span>Speak answers aloud</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={voiceSettings.continuousLoop}
+                onChange={(e) => onUpdateVoiceSettings({ continuousLoop: e.target.checked })}
+              />
+              <span>Continuous voice loop</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={voiceSettings.noiseSuppression}
+                onChange={(e) => onUpdateVoiceSettings({ noiseSuppression: e.target.checked })}
+              />
+              <span>Noise suppression</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={voiceSettings.echoCancellation}
+                onChange={(e) => onUpdateVoiceSettings({ echoCancellation: e.target.checked })}
+              />
+              <span>Echo cancellation</span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+              Voice Sensitivity ({voiceSettings.vadSensitivity}%)
+            </span>
+            <input
+              type="range"
+              min={20}
+              max={95}
+              value={voiceSettings.vadSensitivity}
+              onChange={(e) =>
+                onUpdateVoiceSettings({ vadSensitivity: Number(e.target.value) })
+              }
+              className="w-full accent-cyan-500"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Quick Coding Prompts */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-white/10 px-2.5 py-1.5 shrink-0">
+        {hasDiagnostics && (
+          <button
+            type="button"
+            onClick={onRunQuickFix}
+            disabled={busy}
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 shrink-0 cursor-pointer"
+          >
+            Fix Errors
+          </button>
+        )}
+        {QUICK_ACTIONS.map((qa) => (
+          <button
+            key={qa.label}
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              onSendPrompt(
+                hasSelection ? `${qa.prompt} Focus on my selected snippet.` : qa.prompt,
+                'text',
+              )
+            }
+            className="rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 shrink-0 disabled:opacity-40 cursor-pointer"
+          >
+            {qa.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Chat Conversation Stream */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+        {messages.length === 0 && !streamingText && (
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1424] p-3.5 text-xs space-y-2">
+            <div className="font-semibold text-cyan-700 dark:text-cyan-300">
+              DARK MASK AI — Coding Assistant
+            </div>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              Ask me to build multi-file apps, fix errors in your editor, explain code, refactor logic, or use the dedicated Coding Voice Mic below for hands-free spoken coding assistance.
+            </p>
+          </div>
+        )}
+
+        {messages.map((msg) => {
+          const isUser = msg.role === 'user';
+          const isApplied = appliedMsgIds.has(msg.id);
+          return (
+            <div
+              key={msg.id}
+              className={`rounded-xl border p-3 text-xs leading-relaxed ${
+                isUser
+                  ? 'ml-4 border-cyan-500/35 bg-cyan-500/10 text-slate-900 dark:text-cyan-50'
+                  : msg.error
+                    ? 'mr-2 border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                    : 'mr-2 border-slate-200 dark:border-white/10 bg-white dark:bg-[#0c1322] text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                <span className="uppercase font-semibold">
+                  {isUser ? (msg.source === 'voice' ? 'You (Voice)' : 'You') : 'Coding AI'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(msg.id, msg.text)}
+                    className="inline-flex items-center gap-1 hover:text-cyan-500 cursor-pointer"
+                  >
+                    {copiedId === msg.id ? <CheckCircle2 size={11} /> : <Copy size={11} />}
+                    <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  {msg.error && lastUserPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => onSendPrompt(lastUserPrompt, 'text')}
+                      className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-300 hover:underline cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="whitespace-pre-wrap break-words font-sans">{msg.text}</div>
+
+              {msg.proposedFiles && msg.proposedFiles.length > 0 && (
+                <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyPatches(msg.proposedFiles!);
+                      setAppliedMsgIds((prev) => new Set(prev).add(msg.id));
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-semibold transition cursor-pointer ${
+                      isApplied
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25'
+                    }`}
+                  >
+                    <FileCheck2 size={13} />
+                    <span>
+                      {isApplied
+                        ? `Applied ${msg.proposedFiles.length} file(s)`
+                        : `Apply to Project (${msg.proposedFiles.map((f) => f.path).join(', ')})`}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {streamingText && (
+          <div className="mr-2 rounded-xl border border-cyan-500/35 bg-white dark:bg-[#0c1322] p-3 text-xs leading-relaxed">
+            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-mono text-cyan-600 dark:text-cyan-300">
+              <Loader2 size={11} className="animate-spin" />
+              <span>STREAMING CODE...</span>
+            </div>
+            <div className="whitespace-pre-wrap break-words">{streamingText}</div>
+          </div>
+        )}
+
+        {busy && !streamingText && (
+          <div className="mr-2 flex items-center gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0c1322] px-3 py-2.5 text-xs font-mono text-slate-600 dark:text-slate-300">
+            <Loader2 size={14} className="animate-spin text-cyan-500" />
+            <span>Analyzing workspace &amp; generating solution...</span>
+          </div>
+        )}
+
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Live Voice Status / Clarification Banner */}
+      {(voiceListening || voiceSpeaking || voiceError || clarificationPrompt) && (
+        <div className="border-t border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0a1222] px-3 py-2 text-xs space-y-1.5 shrink-0">
+          {voiceListening && (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                <span className="font-mono text-[11px] text-cyan-700 dark:text-cyan-300 truncate">
+                  {voicePartial ? `"${voicePartial}"` : 'Listening (Noise & Echo filter ON)...'}
+                </span>
+              </div>
+              <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-300 dark:bg-white/10 shrink-0">
+                <div
+                  className="h-full bg-cyan-500 transition-all duration-75"
+                  style={{ width: `${Math.min(100, Math.round(voiceLevel * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {voiceSpeaking && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                <Volume2 size={13} />
+                <span>Speaking answer aloud...</span>
+              </span>
+              <button
+                type="button"
+                onClick={onStopSpeaking}
+                className="inline-flex items-center gap-1 rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-mono text-rose-700 dark:text-rose-200 cursor-pointer"
+              >
+                <VolumeX size={11} />
+                <span>Stop Voice</span>
+              </button>
+            </div>
+          )}
+
+          {clarificationPrompt && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+              <span>{clarificationPrompt}</span>
+              <button
+                type="button"
+                onClick={onDismissClarification}
+                className="font-mono text-[10px] underline shrink-0 cursor-pointer"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
+          {voiceError && (
+            <div className="text-[11px] text-rose-600 dark:text-rose-300">{voiceError}</div>
+          )}
+        </div>
+      )}
+
+      {/* Composer + Independent Microphone Control */}
+      <form
+        onSubmit={handleSubmit}
+        className="flex items-center gap-1.5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] p-2 shrink-0"
+      >
+        <button
+          type="button"
+          onClick={onToggleMic}
+          aria-label="Coding Studio Microphone"
+          aria-pressed={voiceListening}
+          title={voiceListening ? 'Stop voice coding mic' : 'Start voice coding instruction'}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${
+            voiceListening
+              ? 'border-rose-500 bg-rose-500/20 text-rose-600 dark:text-rose-300'
+              : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-cyan-600 dark:text-cyan-400 hover:border-cyan-500/50'
+          }`}
+        >
+          {voiceListening ? <MicOff size={16} /> : <Mic size={16} />}
+        </button>
+
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          aria-label="Ask Coding AI"
+          placeholder="Ask to generate, debug, fix, or explain code..."
+          className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-3 py-2 text-xs text-slate-900 dark:text-white outline-none placeholder:text-slate-500"
+        />
+
+        {busy ? (
+          <button
+            type="button"
+            onClick={onStopGeneration}
+            aria-label="Stop AI response"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 cursor-pointer"
+          >
+            <Square size={14} />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!input.trim()}
+            aria-label="Send coding instruction"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
+          >
+            <Send size={15} />
+          </button>
+        )}
+      </form>
+    </div>
+  );
+};

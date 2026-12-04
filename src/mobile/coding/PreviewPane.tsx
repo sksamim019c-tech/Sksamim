@@ -1,0 +1,188 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Globe,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  RefreshCw,
+  Smartphone,
+  TerminalSquare,
+} from 'lucide-react';
+import { buildPreviewHtmlFromProject } from './zipService';
+import type { StudioProject } from './types';
+
+interface PreviewPaneProps {
+  project: StudioProject;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+}
+
+interface PreviewConsoleLine {
+  id: number;
+  level: string;
+  text: string;
+}
+
+export const PreviewPane: React.FC<PreviewPaneProps> = ({
+  project,
+  isMaximized,
+  onToggleMaximize,
+}) => {
+  const [viewportMode, setViewportMode] = useState<'desktop' | 'mobile'>('desktop');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [consoleLines, setConsoleLines] = useState<PreviewConsoleLine[]>([]);
+  const [showConsole, setShowConsole] = useState(false);
+
+  const bundle = useMemo(() => {
+    void refreshTick;
+    return buildPreviewHtmlFromProject(project);
+  }, [project, refreshTick]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.source !== 'darkmask-preview') return;
+      const level = String(event.data.level || 'log');
+      const text = String(event.data.text || '');
+      if (!text) return;
+      setConsoleLines((prev) => [
+        ...prev.slice(-39),
+        { id: Date.now() + Math.random(), level, text },
+      ]);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-100 dark:bg-[#060911]">
+      {/* Preview Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] px-2.5 py-1.5 text-xs shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Globe size={13} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">
+            {bundle.entryPath || 'Preview'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setViewportMode('mobile')}
+            title="Mobile Viewport (375px)"
+            aria-pressed={viewportMode === 'mobile'}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+              viewportMode === 'mobile'
+                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Smartphone size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewportMode('desktop')}
+            title="Desktop Viewport (100%)"
+            aria-pressed={viewportMode === 'desktop'}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+              viewportMode === 'desktop'
+                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Monitor size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConsoleLines([]);
+              setRefreshTick((t) => t + 1);
+            }}
+            title="Refresh Preview"
+            aria-label="Refresh Preview"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+          >
+            <RefreshCw size={12} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowConsole((v) => !v)}
+            title="Toggle Preview Console"
+            className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-mono cursor-pointer ${
+              showConsole
+                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <TerminalSquare size={12} />
+            <span>{consoleLines.length}</span>
+          </button>
+          {onToggleMaximize && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              title={isMaximized ? 'Restore preview pane' : 'Maximize preview pane'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Sandboxed Viewport */}
+      <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto p-2 bg-slate-200/70 dark:bg-[#04070e]">
+        <div
+          className={`h-full bg-white shadow-xl overflow-hidden transition-all ${
+            viewportMode === 'mobile'
+              ? 'w-[375px] max-w-full rounded-2xl border-4 border-slate-800'
+              : 'w-full rounded-lg border border-slate-300 dark:border-white/10'
+          }`}
+        >
+          <iframe
+            key={refreshTick}
+            title="Live Website Preview"
+            sandbox="allow-scripts allow-modals"
+            referrerPolicy="no-referrer"
+            srcDoc={bundle.html}
+            className="h-full w-full border-0 bg-white"
+          />
+        </div>
+      </div>
+
+      {/* Live Preview Console */}
+      {showConsole && (
+        <div className="max-h-32 overflow-y-auto border-t border-slate-200 dark:border-white/10 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-slate-200 shrink-0">
+          <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+            <span>PREVIEW CONSOLE</span>
+            <button
+              type="button"
+              onClick={() => setConsoleLines([])}
+              className="hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+          {consoleLines.length === 0 ? (
+            <div className="text-slate-500">No console messages from preview.</div>
+          ) : (
+            consoleLines.map((line) => (
+              <div
+                key={line.id}
+                className={
+                  line.level === 'error'
+                    ? 'text-rose-400'
+                    : line.level === 'warn'
+                      ? 'text-amber-300'
+                      : 'text-cyan-200'
+                }
+              >
+                [{line.level}] {line.text}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

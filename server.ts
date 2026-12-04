@@ -1276,6 +1276,84 @@ async function startServer() {
     }
   });
 
+  app.post("/api/coding-studio/chat", async (req, res) => {
+    try {
+      const prompt = String(req.body?.prompt || "").trim().slice(0, 12_000);
+      if (!prompt) {
+        return res.status(400).json({ error: "Coding prompt is required." });
+      }
+      if (/who\s+(?:created|made|developed|built|owns)\s+you|tumhe\s+kisne\s+banaya|tomake\s+ke\s+baniyeche|creator\s+name|developer\s+name|owner\s+name/i.test(prompt)) {
+        return res.json({ text: CREATOR_OWNER_RESPONSE, model: "identity" });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({
+          error: "Gemini API key is not configured on the preview server. Add it in DARK MASK AI Settings or inside the Android APK.",
+        });
+      }
+      const rawModel = String(req.body?.model || "auto").trim();
+      const candidateModels =
+        rawModel && rawModel !== "auto" && /^[A-Za-z0-9._-]{1,100}$/.test(rawModel)
+          ? [rawModel, "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"]
+          : ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"];
+
+      const contextBlock = String(req.body?.context || "").trim().slice(0, 24_000);
+      const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : [];
+      const contents = historyItems
+        .filter((h: any) => h && typeof h.text === "string" && h.text.trim())
+        .map((h: any) => ({
+          role: h.role === "model" ? "model" : "user",
+          parts: [{ text: String(h.text).trim().slice(0, 8_000) }],
+        }));
+
+      const combinedPrompt = contextBlock
+        ? `[ACTIVE CODING WORKSPACE CONTEXT]\n${contextBlock}\n\n[USER CODING INSTRUCTION]\n${prompt}`
+        : prompt;
+      contents.push({ role: "user", parts: [{ text: combinedPrompt }] });
+
+      const systemInstruction = [
+        "You are DARK MASK AI — AI CODING STUDIO, an expert senior software engineer inside DARK MASK AI.",
+        `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
+        "Capabilities & honesty: Generate, debug, refactor, explain, and optimize production code in HTML, CSS, JavaScript, Python, Java, C, C++, Android, databases, and APIs. Never claim a command or build ran unless reported by the user's terminal/preview.",
+        "Language matching: Reply naturally in the user's language (English, Hindi, Hinglish, or Bengali).",
+        "File application format: When outputting files to create or update in the workspace, include the exact header before each fenced code block:\nFILE: path/to/file.ext\n```lang\n...complete code...\n```",
+      ].join("\n");
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      let lastErr: unknown = null;
+      for (const model of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              maxOutputTokens: 4096,
+            },
+          });
+          const text = (response.text || "").trim();
+          if (text) {
+            return res.json({ text, model });
+          }
+        } catch (err: any) {
+          lastErr = err;
+          const authErr = describeGoogleAuthError(err);
+          if (authErr) {
+            return res.status(401).json({ error: authErr.message, code: authErr.code });
+          }
+        }
+      }
+      throw lastErr || new Error("Coding Studio model returned an empty response.");
+    } catch (e: any) {
+      logError(`CODING_STUDIO_CHAT_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Coding Studio AI request failed.")) });
+    }
+  });
+
   // The renderer never receives the worker's session token or contacts it directly.
   app.get("/api/agent-health", async (_req, res) => {
     try {

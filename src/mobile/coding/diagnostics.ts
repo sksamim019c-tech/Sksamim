@@ -1,0 +1,290 @@
+import type { CodeDiagnostic, LanguageId } from './types';
+
+function lineColToOffset(text: string, line: number, col: number): { from: number; to: number } {
+  const lines = text.split('\n');
+  const clampedLine = Math.max(1, Math.min(lines.length, line));
+  let offset = 0;
+  for (let i = 0; i < clampedLine - 1; i++) {
+    offset += lines[i].length + 1;
+  }
+  const lineText = lines[clampedLine - 1] || '';
+  const from = Math.min(text.length, offset + Math.max(0, col - 1));
+  const to = Math.min(text.length, Math.max(from + 1, offset + lineText.length));
+  return { from, to };
+}
+
+function checkBalancedDelimiters(text: string, languageLabel: string): CodeDiagnostic[] {
+  const diags: CodeDiagnostic[] = [];
+  const stack: Array<{ ch: string; offset: number; line: number; col: number }> = [];
+  const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+  const closingToOpen: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let line = 1;
+  let col = 1;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1] || '';
+
+    if (ch === '\n') {
+      inLineComment = false;
+      line += 1;
+      col = 1;
+      continue;
+    }
+
+    if (inLineComment) {
+      col += 1;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+        col += 2;
+      } else {
+        col += 1;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\') {
+        i += 1;
+        col += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      col += 1;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') {
+        i += 1;
+        col += 2;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      col += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      col += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      col += 2;
+      continue;
+    }
+    if (ch === "'" ) {
+      inSingle = true;
+      col += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      col += 1;
+      continue;
+    }
+
+    if (pairs[ch]) {
+      stack.push({ ch, offset: i, line, col });
+    } else if (closingToOpen[ch]) {
+      const top = stack[stack.length - 1];
+      if (!top || top.ch !== closingToOpen[ch]) {
+        diags.push({
+          from: i,
+          to: Math.min(text.length, i + 1),
+          line,
+          col,
+          severity: 'error',
+          message: `Unexpected closing "${ch}" in ${languageLabel}.`,
+        });
+      } else {
+        stack.pop();
+      }
+    }
+    col += 1;
+  }
+
+  for (const unclosed of stack) {
+    diags.push({
+      from: unclosed.offset,
+      to: Math.min(text.length, unclosed.offset + 1),
+      line: unclosed.line,
+      col: unclosed.col,
+      severity: 'error',
+      message: `Unclosed "${unclosed.ch}" opened at line ${unclosed.line}.`,
+    });
+  }
+
+  return diags;
+}
+
+export function analyzeCodeDiagnostics(text: string, language: LanguageId): CodeDiagnostic[] {
+  if (!text.trim()) return [];
+
+  if (language === 'json') {
+    try {
+      JSON.parse(text);
+      return [];
+    } catch (err: any) {
+      const msg = String(err?.message || 'Invalid JSON syntax');
+      return [
+        {
+          from: 0,
+          to: Math.min(text.length, 40),
+          line: 1,
+          col: 1,
+          severity: 'error',
+          message: msg,
+        },
+      ];
+    }
+  }
+
+  if (language === 'javascript') {
+    try {
+      // Syntax-check only without executing user code.
+      new Function(text);
+      return [];
+    } catch (err: any) {
+      const msg = String(err?.message || 'JavaScript syntax error');
+      const match = String(err?.stack || '').match(/<anonymous>:(\d+):(\d+)/);
+      const line = match ? Math.max(1, Number(match[1]) - 2) : 1;
+      const col = match ? Number(match[2]) : 1;
+      const range = lineColToOffset(text, line, col);
+      return [
+        {
+          ...range,
+          line,
+          col,
+          severity: 'error',
+          message: msg,
+        },
+      ];
+    }
+  }
+
+  if (language === 'html') {
+    const voidTags = new Set([
+      'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+      'link', 'meta', 'param', 'source', 'track', 'wbr',
+    ]);
+    const diags: CodeDiagnostic[] = [];
+    const stack: Array<{ tag: string; offset: number; line: number }> = [];
+    const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tagRegex.exec(text)) !== null) {
+      const raw = match[0];
+      const tag = match[1].toLowerCase();
+      const offset = match.index;
+      const line = text.slice(0, offset).split('\n').length;
+      if (raw.startsWith('<!') || voidTags.has(tag) || raw.endsWith('/>')) continue;
+      if (raw.startsWith('</')) {
+        const top = stack[stack.length - 1];
+        if (!top || top.tag !== tag) {
+          diags.push({
+            from: offset,
+            to: offset + raw.length,
+            line,
+            col: 1,
+            severity: 'error',
+            message: `Mismatched closing tag </${tag}>${top ? ` (expected </${top.tag}>)` : ''}.`,
+          });
+        } else {
+          stack.pop();
+        }
+      } else {
+        stack.push({ tag, offset, line });
+      }
+    }
+    for (const open of stack) {
+      diags.push({
+        from: open.offset,
+        to: Math.min(text.length, open.offset + open.tag.length + 2),
+        line: open.line,
+        col: 1,
+        severity: 'warning',
+        message: `Unclosed <${open.tag}> tag from line ${open.line}.`,
+      });
+    }
+    return diags;
+  }
+
+  if (language === 'python') {
+    const diags: CodeDiagnostic[] = [];
+    const lines = text.split('\n');
+    const blockHeader = /^\s*(def|class|if|elif|else|for|while|try|except|finally|with|async\s+def|async\s+for|async\s+with)\b.*$/;
+    lines.forEach((lineStr, idx) => {
+      const trimmed = lineStr.trim();
+      if (!trimmed || trimmed.startsWith('#')) return;
+      if (trimmed.includes('\t') && /^ +/.test(lineStr)) {
+        const range = lineColToOffset(text, idx + 1, 1);
+        diags.push({
+          ...range,
+          line: idx + 1,
+          col: 1,
+          severity: 'warning',
+          message: 'Mixed tabs and spaces in indentation.',
+        });
+      }
+      if (blockHeader.test(lineStr) && !trimmed.endsWith(':') && !trimmed.endsWith('\\') && !trimmed.includes('#')) {
+        const openParens = (trimmed.match(/[([]/g) || []).length;
+        const closeParens = (trimmed.match(/[)\]]/g) || []).length;
+        if (openParens === closeParens) {
+          const range = lineColToOffset(text, idx + 1, 1);
+          diags.push({
+            ...range,
+            line: idx + 1,
+            col: lineStr.length,
+            severity: 'error',
+            message: 'Missing ":" at end of Python block header.',
+          });
+        }
+      }
+    });
+    return [...diags, ...checkBalancedDelimiters(text, 'Python')];
+  }
+
+  if (language === 'css' || language === 'java' || language === 'c' || language === 'cpp') {
+    const label = language === 'cpp' ? 'C++' : language.toUpperCase();
+    const diags = checkBalancedDelimiters(text, label);
+    if (language === 'c' || language === 'cpp') {
+      const lines = text.split('\n');
+      lines.forEach((lineStr, idx) => {
+        const t = lineStr.trim();
+        if (
+          t &&
+          !t.startsWith('#') &&
+          !t.startsWith('//') &&
+          !t.startsWith('/*') &&
+          !t.startsWith('*') &&
+          /^(return|printf|std::cout)\b/.test(t) &&
+          !t.endsWith(';') &&
+          !t.endsWith('{') &&
+          !t.endsWith('\\')
+        ) {
+          const range = lineColToOffset(text, idx + 1, 1);
+          diags.push({
+            ...range,
+            line: idx + 1,
+            col: lineStr.length,
+            severity: 'warning',
+            message: `Statement may be missing a trailing ";" on line ${idx + 1}.`,
+          });
+        }
+      });
+    }
+    return diags;
+  }
+
+  return [];
+}

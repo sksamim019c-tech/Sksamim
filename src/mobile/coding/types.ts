@@ -1,0 +1,162 @@
+export type LanguageId =
+  | 'html'
+  | 'css'
+  | 'javascript'
+  | 'python'
+  | 'java'
+  | 'c'
+  | 'cpp'
+  | 'json'
+  | 'markdown'
+  | 'text';
+
+export type EditorThemeId =
+  | 'obsidian'
+  | 'one-dark'
+  | 'midnight-neon'
+  | 'crisp-daylight';
+
+export type ProjectTemplateId =
+  | 'web-app'
+  | 'python-cli'
+  | 'java-cli'
+  | 'c-app'
+  | 'cpp-app';
+
+export interface StudioNode {
+  id: string;
+  name: string;
+  path: string;
+  kind: 'file' | 'folder';
+  language?: LanguageId;
+  content?: string;
+  updatedAt: number;
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  template: ProjectTemplateId;
+  nodes: StudioNode[];
+  openPaths: string[];
+  activePath: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProposedFilePatch {
+  path: string;
+  language: LanguageId;
+  content: string;
+}
+
+export interface CodingMessage {
+  id: string;
+  role: 'user' | 'model' | 'system';
+  text: string;
+  at: number;
+  source?: 'text' | 'voice';
+  error?: boolean;
+  clarificationNeeded?: boolean;
+  proposedFiles?: ProposedFilePatch[];
+}
+
+export interface TerminalEntry {
+  id: string;
+  kind: 'input' | 'stdout' | 'stderr' | 'info' | 'success';
+  text: string;
+  at: number;
+  cwd?: string;
+}
+
+export interface CodeDiagnostic {
+  from: number;
+  to: number;
+  line: number;
+  col: number;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+}
+
+export interface StudioVoiceSettings {
+  continuousLoop: boolean;
+  speakReplies: boolean;
+  language: 'en-US' | 'en-IN' | 'hi-IN' | 'bn-IN' | 'auto';
+  noiseSuppression: boolean;
+  echoCancellation: boolean;
+  autoGainControl: boolean;
+  vadSensitivity: number;
+}
+
+export interface StudioSettings {
+  themeMode: 'dark' | 'light';
+  editorTheme: EditorThemeId;
+  fontSize: number;
+  tabSize: number;
+  wordWrap: boolean;
+  autoIndent: boolean;
+  aiModel: string;
+  voice: StudioVoiceSettings;
+}
+
+export interface CodingStudioPersistedState {
+  version: 1;
+  projects: StudioProject[];
+  activeProjectId: string;
+  recentProjectIds: string[];
+  chatsByProject: Record<string, CodingMessage[]>;
+  terminalHistoryByProject: Record<string, string[]>;
+  settings: StudioSettings;
+}
+
+export const SUPPORTED_LANGUAGES: Array<{ id: LanguageId; label: string; ext: string }> = [
+  { id: 'html', label: 'HTML5', ext: 'html' },
+  { id: 'css', label: 'CSS3', ext: 'css' },
+  { id: 'javascript', label: 'JavaScript', ext: 'js' },
+  { id: 'python', label: 'Python', ext: 'py' },
+  { id: 'java', label: 'Java', ext: 'java' },
+  { id: 'c', label: 'C', ext: 'c' },
+  { id: 'cpp', label: 'C++', ext: 'cpp' },
+  { id: 'json', label: 'JSON', ext: 'json' },
+  { id: 'markdown', label: 'Markdown', ext: 'md' },
+];
+
+export const EDITOR_THEMES: Array<{ id: EditorThemeId; label: string; isDark: boolean }> = [
+  { id: 'obsidian', label: 'Obsidian Pro', isDark: true },
+  { id: 'one-dark', label: 'One Dark', isDark: true },
+  { id: 'midnight-neon', label: 'Midnight Cyber', isDark: true },
+  { id: 'crisp-daylight', label: 'Crisp Daylight', isDark: false },
+];
+
+export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
+  themeMode: 'dark',
+  editorTheme: 'obsidian',
+  fontSize: 13,
+  tabSize: 2,
+  wordWrap: false,
+  autoIndent: true,
+  aiModel: 'auto',
+  voice: {
+    continuousLoop: false,
+    speakReplies: true,
+    language: 'en-US',
+    noiseSuppression: true,
+    echoCancellation: true,
+    autoGainControl: true,
+    vadSensitivity: 62,
+  },
+};
+
+export function inferLanguageFromPath(path: string): LanguageId {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+  if (lower.endsWith('.css') || lower.endsWith('.scss')) return 'css';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.jsx')) return 'javascript';
+  if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.cpp') || lower.endsWith('.cc') || lower.endsWith('.cxx') || lower.endsWith('.hpp')) return 'cpp';
+  if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.md')) return 'markdown';
+  return 'text';
+}

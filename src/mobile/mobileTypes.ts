@@ -201,6 +201,15 @@ export interface MobileBridge {
   requestFullPermissions?(): void;
   requestCameraAndMicPermissions?(): void;
   analyzeVisionImage?(id: string, payloadJson: string): void;
+  getCodingStudioState?(): string;
+  saveCodingStudioState?(json: string): void;
+  codingChat?(id: string, payloadJson: string): void;
+  cancelCodingChat?(): void;
+  startCodingVoiceInput?(langHint: string): void;
+  stopCodingVoiceInput?(): void;
+  codingSpeak?(text: string): void;
+  stopCodingSpeech?(): void;
+  exportCodingFile?(filename: string, mimeType: string, data: string, isBase64: boolean): void;
 }
 
 export interface MobileExtendedSettings {

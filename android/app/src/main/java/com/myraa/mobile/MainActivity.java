@@ -81,6 +81,8 @@ public class MainActivity extends Activity {
   private static final int WAKE_WORD_REQUEST = 79;
   private static final int FULL_PERMISSIONS_REQUEST = 81;
   private static final int CAMERA_AND_MIC_REQUEST = 82;
+  private static final int CODING_VOICE_INPUT_REQUEST = 83;
+  private static final int CODING_EXPORT_REQUEST = 84;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final ExecutorService visionNetwork = Executors.newCachedThreadPool();
@@ -88,10 +90,13 @@ public class MainActivity extends Activity {
   private volatile HttpsURLConnection liveConnection;
   private String pendingLiveId;
   private String pendingVoiceLang;
+  private String pendingCodingVoiceLang;
   private int pendingPermissionCode;
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
   private boolean allowBackgroundLive;
+  private byte[] pendingCodingExportBytes;
+  private String pendingCodingExportName;
 
   private final BroadcastReceiver stopLiveReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
@@ -129,14 +134,20 @@ public class MainActivity extends Activity {
   private volatile boolean foreground;
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
+  private final ExecutorService codingNetwork = Executors.newSingleThreadExecutor();
   private final ExecutorService settingsNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger settingsGeneration = new AtomicInteger();
   private final Object settingsLock = new Object();
   private volatile HttpsURLConnection settingsConnection;
+  private volatile HttpsURLConnection activeCodingConnection;
   private GeminiAccess provider = new GeminiAccess();
   private final AtomicInteger generation = new AtomicInteger();
+  private final AtomicInteger codingGeneration = new AtomicInteger();
   private final Object chatLock = new Object();
+  private final Object codingLock = new Object();
   private boolean busy;
+  private boolean codingBusy;
+  private volatile String activeSpeechEventType = "speech";
   private int rendererFailures;
   private String personality;
 
@@ -146,6 +157,7 @@ public class MainActivity extends Activity {
   private boolean dictationRetryDone;
   private SpeechRecognizer speechRecognizer;
   private boolean speechDictationActive;
+  private boolean codingSpeechDictationActive;
   private boolean wakeWordEnabled;
   private String wakeWordPhrase = "hey dark mask";
   private int wakeWordSensitivity = 60;
@@ -171,12 +183,18 @@ public class MainActivity extends Activity {
           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
           .build());
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-          @Override public void onStart(String id) { emit(json("type", "speech", "active", true)); }
-          @Override public void onDone(String id) { abandonTtsFocus(); emit(json("type", "speech", "active", false)); }
+          @Override public void onStart(String id) {
+            emit(json("type", "coding-reply".equals(id) ? "coding-speech" : "speech", "active", true));
+          }
+          @Override public void onDone(String id) {
+            abandonTtsFocus();
+            emit(json("type", "coding-reply".equals(id) ? "coding-speech" : "speech", "active", false));
+          }
           @Override public void onError(String id) {
             abandonTtsFocus();
-            emit(json("type", "speech", "active", false));
-            error("tts", "The installed speech engine could not speak. Text remains available.", null);
+            boolean isCoding = "coding-reply".equals(id);
+            emit(json("type", isCoding ? "coding-speech" : "speech", "active", false));
+            error(isCoding ? "coding-tts" : "tts", "The installed speech engine could not speak. Text remains available.", null);
           }
         });
       }
@@ -251,7 +269,7 @@ public class MainActivity extends Activity {
           if (ext.equals("woff2")) mime = "font/woff2";
           Map<String, String> headers = new HashMap<>();
           headers.put("X-Content-Type-Options", "nosniff");
-          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");
+          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'");
           return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(file));
         } catch (Exception ignored) {
           return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
@@ -1042,6 +1060,96 @@ public class MainActivity extends Activity {
         }
       });
     }
+
+    @JavascriptInterface public String getCodingStudioState() {
+      java.io.File file = new java.io.File(getFilesDir(), "coding_studio_state_v1.json");
+      if (!file.exists()) return "";
+      try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+        return new String(readLimited(fis, 4 * 1024 * 1024), StandardCharsets.UTF_8);
+      } catch (Exception ignored) {
+        return "";
+      }
+    }
+
+    @JavascriptInterface public void saveCodingStudioState(final String raw) {
+      if (raw == null || raw.length() > 4 * 1024 * 1024) return;
+      java.io.File file = new java.io.File(getFilesDir(), "coding_studio_state_v1.json");
+      java.io.File tmp = new java.io.File(getFilesDir(), "coding_studio_state_v1.tmp");
+      try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+        fos.write(raw.getBytes(StandardCharsets.UTF_8));
+        fos.flush();
+      } catch (Exception ignored) {
+        return;
+      }
+      if (!tmp.renameTo(file)) {
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(file)) {
+          fos.write(raw.getBytes(StandardCharsets.UTF_8));
+          fos.flush();
+        } catch (Exception ignored) {}
+      }
+    }
+
+    @JavascriptInterface public void codingChat(final String id, final String payloadJson) {
+      startCodingChat(id, payloadJson);
+    }
+
+    @JavascriptInterface public void cancelCodingChat() {
+      codingGeneration.incrementAndGet();
+      HttpsURLConnection connection = activeCodingConnection;
+      activeCodingConnection = null;
+      if (connection != null) {
+        try { connection.disconnect(); } catch (Exception ignored) {}
+      }
+      synchronized (codingLock) { codingBusy = false; }
+    }
+
+    @JavascriptInterface public void startCodingVoiceInput(final String langHint) {
+      runOnUiThread(() -> beginCodingDictation(langHint));
+    }
+
+    @JavascriptInterface public void stopCodingVoiceInput() {
+      runOnUiThread(() -> {
+        codingSpeechDictationActive = false;
+        if (!speechDictationActive) stopNativeSpeechRecognizer();
+        emit(json("type", "coding-voice-input-state", "active", false));
+        maybeRestartWakeWord();
+      });
+    }
+
+    @JavascriptInterface public void codingSpeak(final String text) {
+      speakTextInternal(text, "coding-speech");
+    }
+
+    @JavascriptInterface public void stopCodingSpeech() {
+      stopActiveSpeechInternal();
+      emit(json("type", "coding-speech", "active", false));
+    }
+
+    @JavascriptInterface public void exportCodingFile(final String filename, final String mimeType, final String data, final boolean isBase64) {
+      runOnUiThread(() -> {
+        try {
+          if (data == null || data.isEmpty()) {
+            emit(json("type", "coding-export-result", "ok", false, "filename", filename == null ? "" : filename, "message", "Nothing to export."));
+            return;
+          }
+          String safeName = (filename == null || filename.trim().isEmpty()) ? "project-export.zip" : filename.trim().replaceAll("[\\\\/:*?\"<>|]+", "_");
+          String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/octet-stream" : mimeType.trim();
+          byte[] bytes = isBase64 ? android.util.Base64.decode(data, android.util.Base64.DEFAULT) : data.getBytes(StandardCharsets.UTF_8);
+          pendingCodingExportBytes = bytes;
+          pendingCodingExportName = safeName;
+          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+          intent.addCategory(Intent.CATEGORY_OPENABLE);
+          intent.setType(safeMime);
+          intent.putExtra(Intent.EXTRA_TITLE, safeName);
+          pendingPermissionCode = CODING_EXPORT_REQUEST;
+          startActivityForResult(intent, CODING_EXPORT_REQUEST);
+        } catch (Exception ex) {
+          pendingCodingExportBytes = null;
+          pendingCodingExportName = null;
+          emit(json("type", "coding-export-result", "ok", false, "filename", filename == null ? "" : filename, "message", "Could not open file exporter."));
+        }
+      });
+    }
   }
 
   private static void addNormalizedImagePart(JSONArray target, String rawInput, String defaultMime) throws JSONException {
@@ -1083,17 +1191,43 @@ public class MainActivity extends Activity {
     stopActiveSpeechInternal();
     stopNativeSpeechRecognizer();
     dictationRetryDone = false;
+    codingSpeechDictationActive = false;
     speechDictationActive = true;
     emit(json("type", "voice-input-state", "active", true));
     String tag = resolveRecognitionLanguage(langHint);
-    startSpeechRecognizerSession(tag, false);
+    startSpeechRecognizerSession(tag, false, false);
+  }
+
+  private void beginCodingDictation(String langHint) {
+    if (!foreground) {
+      emit(json("type", "coding-voice-input-error", "message", "Open DARK MASK AI to use Coding Studio voice input."));
+      return;
+    }
+    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+      emit(json("type", "coding-voice-input-error", "message", "Android speech recognition is unavailable on this device."));
+      return;
+    }
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      pendingCodingVoiceLang = (langHint == null ? "" : langHint);
+      pendingPermissionCode = CODING_VOICE_INPUT_REQUEST;
+      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, CODING_VOICE_INPUT_REQUEST);
+      return;
+    }
+    stopActiveSpeechInternal();
+    stopNativeSpeechRecognizer();
+    dictationRetryDone = false;
+    speechDictationActive = false;
+    codingSpeechDictationActive = true;
+    emit(json("type", "coding-voice-input-state", "active", true));
+    String tag = resolveRecognitionLanguage(langHint);
+    startSpeechRecognizerSession(tag, false, true);
   }
 
   private void maybeRestartWakeWord() {
-    if (!wakeWordEnabled || !foreground || speechDictationActive || LiveVoiceService.running) return;
+    if (!wakeWordEnabled || !foreground || speechDictationActive || codingSpeechDictationActive || LiveVoiceService.running) return;
     if (!SpeechRecognizer.isRecognitionAvailable(this)) return;
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
-    startSpeechRecognizerSession(resolveRecognitionLanguage(wakeWordLanguage), true);
+    startSpeechRecognizerSession(resolveRecognitionLanguage(wakeWordLanguage), true, false);
   }
 
   private String resolveRecognitionLanguage(String hint) {
@@ -1102,57 +1236,85 @@ public class MainActivity extends Activity {
     return lang;
   }
 
-  private void startSpeechRecognizerSession(final String languageTag, final boolean wakeMode) {
+  private void startSpeechRecognizerSession(final String languageTag, final boolean wakeMode, final boolean codingMode) {
     stopNativeSpeechRecognizer();
     try {
       speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
       speechRecognizer.setRecognitionListener(new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {}
         @Override public void onBeginningOfSpeech() {}
-        @Override public void onRmsChanged(float rmsdB) {}
+        @Override public void onRmsChanged(float rmsdB) {
+          if (codingMode && !wakeMode) {
+            emit(json("type", "coding-voice-rms", "rms", rmsdB));
+          }
+        }
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEndOfSpeech() {}
         @Override public void onError(int errorCode) {
           if (wakeMode) {
-            if (wakeWordEnabled && foreground && !speechDictationActive && !LiveVoiceService.running) {
+            if (wakeWordEnabled && foreground && !speechDictationActive && !codingSpeechDictationActive && !LiveVoiceService.running) {
               long delay = errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200L : 500L;
               mainHandler.postDelayed(wakeRestartRunnable, delay);
             }
             return;
           }
-          if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !dictationRetryDone && speechDictationActive && foreground) {
+          boolean activeFlag = codingMode ? codingSpeechDictationActive : speechDictationActive;
+          if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !dictationRetryDone && activeFlag && foreground) {
             dictationRetryDone = true;
             stopNativeSpeechRecognizer();
             pendingDictationRetry = () -> {
               pendingDictationRetry = null;
-              if (speechDictationActive && foreground) startSpeechRecognizerSession(languageTag, false);
+              boolean stillActive = codingMode ? codingSpeechDictationActive : speechDictationActive;
+              if (stillActive && foreground) startSpeechRecognizerSession(languageTag, false, codingMode);
             };
             mainHandler.postDelayed(pendingDictationRetry, 260L);
             return;
           }
-          speechDictationActive = false;
-          emit(json("type", "voice-input-state", "active", false));
-          if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-            emit(json("type", "voice-input-error", "message", "Didn't hear clear speech. Tap Voice and speak again."));
-          } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
-            emit(json("type", "voice-input-error", "message", "Could not recognize speech (code " + errorCode + "). Try again."));
+          if (codingMode) {
+            codingSpeechDictationActive = false;
+            emit(json("type", "coding-voice-input-state", "active", false));
+            if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+              emit(json("type", "coding-voice-input-error", "code", "NO_MATCH", "message", "Speech was unclear or silent. Could you please clarify your coding instruction?"));
+            } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
+              emit(json("type", "coding-voice-input-error", "code", "RECOGNIZER_" + errorCode, "message", "Speech recognizer stopped (code " + errorCode + "). Tap mic to try again."));
+            }
+          } else {
+            speechDictationActive = false;
+            emit(json("type", "voice-input-state", "active", false));
+            if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+              emit(json("type", "voice-input-error", "message", "Didn't hear clear speech. Tap Voice and speak again."));
+            } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
+              emit(json("type", "voice-input-error", "message", "Could not recognize speech (code " + errorCode + "). Try again."));
+            }
           }
           maybeRestartWakeWord();
         }
         @Override public void onResults(Bundle results) {
           ArrayList<String> matches = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+          float[] scores = results == null ? null : results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
           String best = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+          float confidence = (scores != null && scores.length > 0) ? scores[0] : -1.0f;
           if (wakeMode) {
             checkWakeWordMatch(matches);
-            if (wakeWordEnabled && foreground && !speechDictationActive && !LiveVoiceService.running) {
+            if (wakeWordEnabled && foreground && !speechDictationActive && !codingSpeechDictationActive && !LiveVoiceService.running) {
               mainHandler.postDelayed(wakeRestartRunnable, 350L);
             }
             return;
           }
-          speechDictationActive = false;
-          emit(json("type", "voice-input-state", "active", false));
-          if (!best.trim().isEmpty()) {
-            emit(json("type", "voice-input-result", "text", best.trim()));
+          if (codingMode) {
+            codingSpeechDictationActive = false;
+            emit(json("type", "coding-voice-input-state", "active", false));
+            if (!best.trim().isEmpty()) {
+              emit(json("type", "coding-voice-input-result", "text", best.trim(), "confidence", confidence));
+            } else {
+              emit(json("type", "coding-voice-input-error", "code", "EMPTY", "message", "No clear instruction detected. Please speak again."));
+            }
+          } else {
+            speechDictationActive = false;
+            emit(json("type", "voice-input-state", "active", false));
+            if (!best.trim().isEmpty()) {
+              emit(json("type", "voice-input-result", "text", best.trim()));
+            }
           }
           maybeRestartWakeWord();
         }
@@ -1161,6 +1323,8 @@ public class MainActivity extends Activity {
           if (matches == null || matches.isEmpty()) return;
           if (wakeMode) {
             checkWakeWordMatch(matches);
+          } else if (codingMode) {
+            emit(json("type", "coding-voice-input-partial", "text", matches.get(0)));
           } else {
             emit(json("type", "voice-input-partial", "text", matches.get(0)));
           }
@@ -1173,12 +1337,22 @@ public class MainActivity extends Activity {
       intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag);
       intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
       intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+      if (codingMode) {
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L);
+      }
       speechRecognizer.startListening(intent);
     } catch (Exception e) {
       if (!wakeMode) {
-        speechDictationActive = false;
-        emit(json("type", "voice-input-state", "active", false));
-        emit(json("type", "voice-input-error", "message", "Voice input could not start on this device."));
+        if (codingMode) {
+          codingSpeechDictationActive = false;
+          emit(json("type", "coding-voice-input-state", "active", false));
+          emit(json("type", "coding-voice-input-error", "message", "Coding Studio voice input could not start on this device."));
+        } else {
+          speechDictationActive = false;
+          emit(json("type", "voice-input-state", "active", false));
+          emit(json("type", "voice-input-error", "message", "Voice input could not start on this device."));
+        }
       }
     }
   }
@@ -1391,6 +1565,123 @@ public class MainActivity extends Activity {
     });
   }
 
+  private void startCodingChat(final String id, final String payloadJson) {
+    if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) {
+      emit(json("type", "coding-error", "id", id == null ? "" : id, "message", "Invalid Coding Studio request ID."));
+      return;
+    }
+    final JSONObject payload;
+    final String prompt;
+    try {
+      payload = (payloadJson == null || payloadJson.trim().isEmpty()) ? new JSONObject() : new JSONObject(payloadJson);
+      prompt = payload.optString("prompt", "").trim();
+    } catch (Exception ex) {
+      emit(json("type", "coding-error", "id", id, "message", "Malformed Coding Studio payload."));
+      return;
+    }
+    if (prompt.isEmpty() || prompt.length() > 12000) {
+      emit(json("type", "coding-error", "id", id, "message", "Enter a coding instruction between 1 and 12000 characters."));
+      return;
+    }
+    synchronized (codingLock) {
+      if (codingBusy) {
+        emit(json("type", "coding-error", "id", id, "message", "A Coding Studio request is already running. Stop it or wait."));
+        return;
+      }
+      codingBusy = true;
+    }
+    final int token = codingGeneration.incrementAndGet();
+    codingNetwork.execute(() -> {
+      try {
+        if (codingGeneration.get() != token) return;
+        if (GeminiAccess.isCreatorOrOwnerQuery(prompt)) {
+          String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
+          emit(json("type", "coding-reply", "id", id, "text", reply));
+          if (payload.optBoolean("speakReply", false) && !prefs.getBoolean("dndManual", false)) {
+            runOnUiThread(() -> { if (codingGeneration.get() == token) speakTextInternal(reply, "coding-speech"); });
+          }
+          return;
+        }
+        String key = KeyVault.readKey(prefs);
+        if (key.isEmpty()) throw new Exception("Add your Gemini API key in DARK MASK AI Settings first.");
+
+        JSONArray contents = new JSONArray();
+        JSONArray history = payload.optJSONArray("history");
+        if (history != null) {
+          for (int i = Math.max(0, history.length() - 12); i < history.length(); i++) {
+            JSONObject turn = history.optJSONObject(i);
+            if (turn == null) continue;
+            String role = "model".equals(turn.optString("role")) ? "model" : "user";
+            String turnText = turn.optString("text", "").trim();
+            if (!turnText.isEmpty()) {
+              contents.put(json("role", role, "parts", new JSONArray().put(json("text", turnText))));
+            }
+          }
+        }
+        String contextBlock = payload.optString("context", "").trim();
+        String userMessage = contextBlock.isEmpty()
+          ? prompt
+          : "[ACTIVE CODING WORKSPACE CONTEXT]\n" + contextBlock + "\n\n[USER CODING INSTRUCTION]\n" + prompt;
+        contents.put(json("role", "user", "parts", new JSONArray().put(json("text", userMessage))));
+
+        String preferredLang = payload.optString("language", prefs.getString("language", "en-US"));
+        String systemInstruction = "You are DARK MASK AI — AI CODING STUDIO, an expert senior software engineer and coding assistant inside DARK MASK AI.\n"
+          + "Developer & Creator identity: " + GeminiAccess.CREATOR_OWNER_RESPONSE + "\n"
+          + "Capabilities & honesty: You write, debug, refactor, explain, optimize, and generate complete production code in HTML, CSS, JavaScript, Python, Java, C, C++, Android, databases, and REST APIs. Never claim code ran unless the user runs it in the terminal/preview.\n"
+          + "Language matching: Automatically respond in the user's language (English, Hindi, Hinglish, or Bengali) clearly and concisely without robotic boilerplate.\n"
+          + "File application format: Whenever generating or modifying project files so the user can apply them in one click, output each file cleanly with its exact relative path header right before a fenced code block like:\n"
+          + "FILE: path/to/file.ext\n```lang\n...full code...\n```\n"
+          + "Only emit files that are complete and ready to run. Also summarize changes cleanly in plain text before or after code blocks so voice readout sounds natural.";
+
+        String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
+        boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
+        if (!"auto".equals(configuredModel) && !configuredModel.matches("[A-Za-z0-9._-]{1,100}")) {
+          throw new Exception("Invalid Coding Studio model identifier.");
+        }
+        List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, false);
+        final String reply = provider.streamReply(
+          key,
+          candidates,
+          systemInstruction,
+          contents,
+          4096,
+          false,
+          false,
+          partial -> {
+            if (codingGeneration.get() == token && partial != null && !partial.isEmpty()) {
+              emit(json("type", "coding-reply-chunk", "id", id, "text", partial));
+            }
+          },
+          conn -> {
+            activeCodingConnection = conn;
+            if (conn != null && codingGeneration.get() != token) conn.disconnect();
+          }
+        );
+
+        if (codingGeneration.get() != token) return;
+        emit(json("type", "coding-reply", "id", id, "text", reply));
+        if (payload.optBoolean("speakReply", false) && !prefs.getBoolean("dndManual", false)) {
+          String spoken = payload.optString("spokenSummary", "").trim();
+          final String toSpeak = spoken.isEmpty() ? reply : spoken;
+          runOnUiThread(() -> { if (codingGeneration.get() == token) speakTextInternal(toSpeak, "coding-speech"); });
+        }
+      } catch (Exception e) {
+        if (codingGeneration.get() == token) {
+          String msg = e.getMessage();
+          if (e instanceof java.net.SocketTimeoutException) {
+            msg = "Coding Studio request timed out. Try again.";
+          } else if (msg == null || msg.trim().isEmpty()) {
+            msg = "Coding Studio network request failed. Check your API key and internet connection.";
+          }
+          emit(json("type", "coding-error", "id", id, "message", msg));
+        }
+      } finally {
+        activeCodingConnection = null;
+        synchronized (codingLock) { if (codingGeneration.get() == token) codingBusy = false; }
+      }
+    });
+  }
+
   private static String detectSpeechLocale(String text, String preferredLanguage) {
     String lang = GeminiAccess.detectIncomingLanguage(text, preferredLanguage);
     if ("bn".equals(lang) || "bn_script".equals(lang)) return "bn-IN";
@@ -1468,7 +1759,7 @@ public class MainActivity extends Activity {
     return token;
   }
 
-  private void playGeminiPcmAudio(byte[] pcmBytes, int sampleRate, float voiceSpeed, int pitchStep, int token) throws Exception {
+  private void playGeminiPcmAudio(byte[] pcmBytes, int sampleRate, float voiceSpeed, int pitchStep, int token, String eventType) throws Exception {
     if (pcmBytes == null || pcmBytes.length < 2) throw new IOException("Empty PCM buffer");
     if (ttsGeneration.get() != token || !foreground || prefs.getBoolean("dndManual", false)) return;
 
@@ -1508,7 +1799,7 @@ public class MainActivity extends Activity {
     }
 
     requestTtsFocus();
-    emit(json("type", "speech", "active", true));
+    emit(json("type", eventType, "active", true));
     try {
       track.play();
       int offset = 0;
@@ -1536,16 +1827,16 @@ public class MainActivity extends Activity {
       try { track.stop(); } catch (Exception ignored) {}
       try { track.release(); } catch (Exception ignored) {}
       abandonTtsFocus();
-      emit(json("type", "speech", "active", false));
+      emit(json("type", eventType, "active", false));
     }
   }
 
-  private void speakWithAndroidTtsFallback(final String cleanText, final int expectedToken) {
+  private void speakWithAndroidTtsFallback(final String cleanText, final int expectedToken, final String eventType) {
     runOnUiThread(() -> {
       if (ttsGeneration.get() != expectedToken || !foreground) return;
       if (prefs.getBoolean("dndManual", false)) return;
       if (!ttsReady || tts == null) {
-        error("tts", "No ready speech engine is available. Text chat still works.", null);
+        error("coding-speech".equals(eventType) ? "coding-tts" : "tts", "No ready speech engine is available. Text chat still works.", null);
         return;
       }
       String preferred = prefs.getString("language", "hi-IN");
@@ -1561,7 +1852,7 @@ public class MainActivity extends Activity {
         status = tts.setLanguage(targetLocale);
       }
       if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
-        error("tts", "This speech engine does not have the selected language installed.", null);
+        error("coding-speech".equals(eventType) ? "coding-tts" : "tts", "This speech engine does not have the selected language installed.", null);
         return;
       }
       selectClearVoiceForLocale(targetLocale);
@@ -1571,10 +1862,11 @@ public class MainActivity extends Activity {
       requestTtsFocus();
       Bundle params = new Bundle();
       params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+      String utteranceId = "coding-speech".equals(eventType) ? "coding-reply" : "myraa-reply";
       String limited = cleanText.substring(0, Math.min(cleanText.length(), TextToSpeech.getMaxSpeechInputLength()));
-      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, params, "myraa-reply") == TextToSpeech.ERROR) {
+      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, params, utteranceId) == TextToSpeech.ERROR) {
         abandonTtsFocus();
-        error("tts", "The installed speech engine could not start.", null);
+        error("coding-speech".equals(eventType) ? "coding-tts" : "tts", "The installed speech engine could not start.", null);
       }
     });
   }
@@ -1589,10 +1881,15 @@ public class MainActivity extends Activity {
   }
 
   private void speakText(final String text) {
+    speakTextInternal(text, "speech");
+  }
+
+  private void speakTextInternal(final String text, final String eventType) {
     if (text == null || text.trim().isEmpty()) return;
     final String trimmed = text.trim();
     final String limited = trimmed.substring(0, Math.min(trimmed.length(), 2400));
     final int token = stopActiveSpeechInternal();
+    activeSpeechEventType = eventType;
     if (!foreground || prefs.getBoolean("dndManual", false)) return;
 
     final String key = readKeySafely();
@@ -1608,17 +1905,17 @@ public class MainActivity extends Activity {
             if (conn != null && ttsGeneration.get() != token) conn.disconnect();
           });
           if (ttsGeneration.get() != token || !foreground || prefs.getBoolean("dndManual", false)) return;
-          playGeminiPcmAudio(audio.pcmBytes, audio.sampleRate, voiceSpeed, pitchStep, token);
+          playGeminiPcmAudio(audio.pcmBytes, audio.sampleRate, voiceSpeed, pitchStep, token, eventType);
         } catch (Exception ignored) {
           if (ttsGeneration.get() == token && foreground && !prefs.getBoolean("dndManual", false)) {
-            speakWithAndroidTtsFallback(limited, token);
+            speakWithAndroidTtsFallback(limited, token, eventType);
           }
         }
       });
       return;
     }
 
-    speakWithAndroidTtsFallback(limited, token);
+    speakWithAndroidTtsFallback(limited, token, eventType);
   }
 
   private static byte[] readLimited(InputStream input, int limit) throws IOException {
@@ -1723,6 +2020,19 @@ public class MainActivity extends Activity {
       }
       return;
     }
+    if (request == CODING_VOICE_INPUT_REQUEST) {
+      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (foreground) {
+          String lang = pendingCodingVoiceLang;
+          pendingCodingVoiceLang = null;
+          beginCodingDictation(lang);
+        }
+      } else {
+        pendingCodingVoiceLang = null;
+        emit(json("type", "coding-voice-input-error", "code", "PERMISSION_DENIED", "message", "Microphone permission was denied. Enable it in Android app settings for Coding Studio voice."));
+      }
+      return;
+    }
     if (request == FULL_PERMISSIONS_REQUEST) {
       syncAutoReplyForegroundService();
       emit(json("type", "permission-status", "data", permissionStatusJson(), "state", state()));
@@ -1749,12 +2059,39 @@ public class MainActivity extends Activity {
     }
   }
 
+  @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    super.onActivityResult(requestCode, resultCode, data);
+    if (requestCode == CODING_EXPORT_REQUEST) {
+      pendingPermissionCode = 0;
+      byte[] bytes = pendingCodingExportBytes;
+      String name = pendingCodingExportName == null ? "project-export.zip" : pendingCodingExportName;
+      pendingCodingExportBytes = null;
+      pendingCodingExportName = null;
+      if (resultCode == RESULT_OK && data != null && data.getData() != null && bytes != null) {
+        Uri uri = data.getData();
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+          if (os != null) {
+            os.write(bytes);
+            os.flush();
+            emit(json("type", "coding-export-result", "ok", true, "filename", name, "message", "Saved " + name + " successfully."));
+            return;
+          }
+        } catch (Exception ex) {
+          emit(json("type", "coding-export-result", "ok", false, "filename", name, "message", "Failed writing exported file: " + ex.getMessage()));
+          return;
+        }
+      }
+      emit(json("type", "coding-export-result", "ok", false, "filename", name, "message", "Export cancelled."));
+    }
+  }
+
   @Override protected void onPause() {
     foreground = false;
     super.onPause();
     speechDictationActive = false;
+    codingSpeechDictationActive = false;
     stopNativeSpeechRecognizer();
-    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingVoiceLang != null;
+    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
     boolean keep = allowBackgroundLive || permissionShowing;
     if (web != null) {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);
@@ -1782,6 +2119,12 @@ public class MainActivity extends Activity {
       pendingVoiceLang = null;
       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginDictation(lang);
       else emit(json("type", "voice-input-error", "message", "Microphone permission was denied. Enable it in Android app settings."));
+    }
+    if (pendingCodingVoiceLang != null) {
+      String lang = pendingCodingVoiceLang;
+      pendingCodingVoiceLang = null;
+      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) beginCodingDictation(lang);
+      else emit(json("type", "coding-voice-input-error", "code", "PERMISSION_DENIED", "message", "Microphone permission was denied. Enable it in Android app settings."));
     }
     if (web != null) {
       web.onResume();
@@ -1812,6 +2155,9 @@ public class MainActivity extends Activity {
     visionNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();
+    codingGeneration.incrementAndGet();
+    if (activeCodingConnection != null) activeCodingConnection.disconnect();
+    codingNetwork.shutdownNow();
     generation.incrementAndGet();
     if (activeConnection != null) activeConnection.disconnect();
     network.shutdownNow();

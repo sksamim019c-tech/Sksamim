@@ -34,6 +34,7 @@ import {
   Lock,
   Unlock,
   Eye,
+  Code2,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -82,6 +83,7 @@ import { parseCharacterCommand } from '../../shared/character/commands';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction, type MobileAction } from './actions';
 import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSettingsPanel';
+import { CodingStudio } from './coding/CodingStudio';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -323,6 +325,7 @@ export default function MobileApp() {
   const [showModelPopover, setShowModelPopover] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
+  const [showCodingStudio, setShowCodingStudio] = useState(false);
   const [showDeviceDeck, setShowDeviceDeck] = useState(false);
   const [deviceSnapshot, setDeviceSnapshot] = useState<DeviceSnapshot | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -1167,7 +1170,8 @@ export default function MobileApp() {
         ext.wakeWordEnabled &&
         liveState === 'disconnected' &&
         !voiceInputActive &&
-        !ext.uiHidden;
+        !ext.uiHidden &&
+        !showCodingStudio;
       bridge.setWakeWordConfig(shouldListen, ext.wakePhrase, ext.sensitivity, nativeState.language);
       return () => {
         bridge.setWakeWordConfig?.(false, ext.wakePhrase, ext.sensitivity, nativeState.language);
@@ -1178,7 +1182,7 @@ export default function MobileApp() {
       wakeDetectorRef.current = new MyraaWakeWordDetector();
     }
     const det = wakeDetectorRef.current;
-    if (recognitionAllowed && ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive) {
+    if (recognitionAllowed && ext.wakeWordEnabled && liveState === 'disconnected' && !voiceInputActive && !showCodingStudio) {
       det.start({
         phrase: ext.wakePhrase,
         sensitivity: ext.sensitivity,
@@ -1200,6 +1204,7 @@ export default function MobileApp() {
     liveState,
     nativeState.incomingVoiceRecognition,
     nativeState.language,
+    showCodingStudio,
     voiceInputActive,
   ]);
 
@@ -2336,6 +2341,27 @@ export default function MobileApp() {
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
+              id="nav-coding-studio"
+              type="button"
+              onClick={() => {
+                if (liveState !== 'disconnected') stopVoice();
+                if (voiceInputActive) {
+                  bridge?.stopVoiceInput?.();
+                  setVoiceInputActive(false);
+                }
+                bridge?.stopSpeech?.();
+                setShowCodingStudio(true);
+              }}
+              aria-label="Open AI Coding Studio"
+              title="Open AI Coding Studio"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/12 px-2 py-1 text-[10px] font-mono font-bold tracking-wider text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 whitespace-nowrap transition cursor-pointer shrink-0"
+            >
+              <Code2 size={13} className="shrink-0" />
+              <span className="hidden md:inline">AI CODING STUDIO</span>
+              <span className="md:hidden">CODE</span>
+            </button>
+
+            <button
               type="button"
               onClick={() => {
                 if (autoReplyNeedsSetup) {
@@ -3103,6 +3129,18 @@ export default function MobileApp() {
                     type="button"
                     onClick={() => {
                       setShowDeviceDeck(false);
+                      if (liveState !== 'disconnected') stopVoice();
+                      bridge?.stopSpeech?.();
+                      setShowCodingStudio(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                  >
+                    <Code2 size={13} /> AI Coding Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
                       setShowHistoryModal(true);
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
@@ -3437,6 +3475,11 @@ export default function MobileApp() {
             setIsVaultLocked(true);
           }}
         />
+
+        {/* Dedicated Full-Screen AI Coding Studio */}
+        {showCodingStudio && (
+          <CodingStudio onClose={() => setShowCodingStudio(false)} />
+        )}
 
         {/* First-run Obsidian Security Keystore Gate (allows offline bypass too) */}
         {showGate && (
