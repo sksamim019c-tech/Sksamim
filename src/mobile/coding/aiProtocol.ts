@@ -529,7 +529,7 @@ export function buildSpokenCodingSummary(replyText: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (!withoutBlocks) {
-    return 'Updates are ready inside DARK MASK AI Developer Office.';
+    return 'Updates are ready inside DARK MASK AI Coding Studio.';
   }
   return withoutBlocks.slice(0, 1400);
 }

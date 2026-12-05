@@ -28,6 +28,7 @@ import {
   foldKeymap,
   indentUnit,
   HighlightStyle,
+  StreamLanguage,
 } from '@codemirror/language';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { searchKeymap, openSearchPanel, highlightSelectionMatches } from '@codemirror/search';
@@ -68,6 +69,33 @@ import {
   type StudioSettings,
 } from './types';
 
+const sqlKeywords = new Set([
+  'SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE',
+  'CREATE', 'TABLE', 'IF', 'NOT', 'EXISTS', 'PRIMARY', 'KEY', 'AUTOINCREMENT',
+  'INTEGER', 'TEXT', 'VARCHAR', 'BOOLEAN', 'DATETIME', 'TIMESTAMP', 'DEFAULT',
+  'NULL', 'UNIQUE', 'CHECK', 'IN', 'AND', 'OR', 'ORDER', 'BY', 'GROUP', 'LIMIT',
+  'JOIN', 'LEFT', 'RIGHT', 'INNER', 'ON', 'AS', 'ALTER', 'DROP', 'INDEX',
+  'CURRENT_TIMESTAMP', 'REFERENCES', 'FOREIGN',
+]);
+
+const sqlLanguage = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.match('--')) {
+      stream.skipToEnd();
+      return 'comment';
+    }
+    if (stream.match(/'(?:\\.|[^'])*'/)) return 'string';
+    if (stream.match(/"(?:\\.|[^"])*"/)) return 'string';
+    if (stream.match(/^\d+(?:\.\d+)?/)) return 'number';
+    if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_]*/)) {
+      return sqlKeywords.has(stream.current().toUpperCase()) ? 'keyword' : 'variableName';
+    }
+    stream.next();
+    return null;
+  },
+});
+
 function languageExtension(lang: LanguageId): Extension {
   switch (lang) {
     case 'html':
@@ -83,6 +111,8 @@ function languageExtension(lang: LanguageId): Extension {
     case 'c':
     case 'cpp':
       return cpp();
+    case 'sql':
+      return sqlLanguage;
     default:
       return [];
   }
@@ -544,7 +574,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           <div className="flex h-full flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
             <FileCode2 size={32} className="mb-2 opacity-50" />
             <p className="text-sm font-medium">Open a file from Explorer or create a new file</p>
-            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JavaScript, Python, Java, C, and C++</p>
+            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JavaScript, Python, Java, C, C++, and SQL</p>
           </div>
         ) : (
           <div ref={hostRef} className="h-full w-full" />

@@ -286,5 +286,27 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
     return diags;
   }
 
+  if (language === 'sql') {
+    const diags = checkBalancedDelimiters(text, 'SQL');
+    const trimmed = text.replace(/--.*$/gm, '').trim();
+    if (
+      trimmed &&
+      /^(CREATE|INSERT|UPDATE|DELETE|SELECT|ALTER|DROP)\b/i.test(trimmed) &&
+      !trimmed.endsWith(';')
+    ) {
+      const lines = text.split('\n');
+      const lastLine = Math.max(1, lines.length);
+      const range = lineColToOffset(text, lastLine, 1);
+      diags.push({
+        ...range,
+        line: lastLine,
+        col: (lines[lastLine - 1] || '').length,
+        severity: 'warning',
+        message: 'SQL statement may be missing a trailing ";".',
+      });
+    }
+    return diags;
+  }
+
   return [];
 }

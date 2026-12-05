@@ -67,6 +67,10 @@ test('code diagnostics and formatter work across supported languages', () => {
   const cppDiags = analyzeCodeDiagnostics(cppBad, 'cpp');
   assert.ok(cppDiags.some((d) => d.message.includes('Unclosed "{"')));
 
+  const sqlBad = 'CREATE TABLE users (id INTEGER PRIMARY KEY';
+  const sqlDiags = analyzeCodeDiagnostics(sqlBad, 'sql');
+  assert.ok(sqlDiags.some((d) => d.severity === 'error'));
+
   const formattedJs = formatCodeForLanguage('function a(){if(true){return 1;}}', 'javascript', 2);
   assert.ok(formattedJs.includes('\n'));
   const formattedJson = formatCodeForLanguage('{"a":1,"b":[2,3]}', 'json', 2);
@@ -265,6 +269,7 @@ test('Android MainActivity exposes isolated coding studio & live voice bridge wi
   assert.ok(mainJava.includes('@JavascriptInterface public void codingSpeak('));
   assert.ok(mainJava.includes('@JavascriptInterface public void exportCodingFile('));
   assert.ok(mainJava.includes('@JavascriptInterface public void startCodingLive('));
+  assert.ok(mainJava.includes('3D CYBER AI CODING STUDIO'));
   assert.ok(mainJava.includes('frame-src \'self\' data: blob:'));
 
   // Enforce Java 8 source compatibility (-source 8 -target 8 in build-android.mjs)
@@ -297,17 +302,22 @@ test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonom
     assert.ok(previewSource.includes(`<span>${label}</span>`), `Preview toolbar missing ${label}`);
   }
 
-  // Three.js WebGL core includes software-GL fallback, ResizeObserver, and full GPU disposal
+  // Three.js WebGL core includes software-GL handling, context loss guard, ResizeObserver, and full GPU disposal
   assert.ok(cyber3dSource.includes('isSoftwareWebGL'));
+  assert.ok(cyber3dSource.includes('webglcontextlost'));
+  assert.ok(cyber3dSource.includes('frustumCulled = false'));
   assert.ok(cyber3dSource.includes('RoomEnvironment'));
   assert.ok(cyber3dSource.includes('renderer.dispose()'));
   assert.ok(cyber3dSource.includes('resizeObserver.disconnect()'));
+  assert.ok(studioSource.includes("mobilePane === 'split'"));
 
   // Cyber Admin Dashboard, Management System, and Login Portal templates generate multi-file workspaces
   for (const tpl of ['admin-dashboard', 'management-system', 'login-system'] as const) {
     const proj = createStarterProject(tpl, `Cyber ${tpl}`);
     assert.ok(proj.nodes.some((n) => n.path === 'index.html'), `${tpl} missing index.html`);
-    assert.ok(proj.nodes.some((n) => n.path === 'schema.sql'), `${tpl} missing schema.sql`);
+    const schema = proj.nodes.find((n) => n.path === 'schema.sql');
+    assert.ok(schema, `${tpl} missing schema.sql`);
+    assert.equal(schema?.language, 'sql', `${tpl} schema.sql should use sql language`);
     const bundled = buildPreviewHtmlFromProject(proj);
     assert.ok(bundled.html.includes('<!DOCTYPE html>') || bundled.html.includes('<html'));
   }

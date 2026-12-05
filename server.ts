@@ -1307,7 +1307,7 @@ async function startServer() {
         }));
 
       const combinedPrompt = contextBlock
-        ? `[ACTIVE AI DEVELOPER OFFICE WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
+        ? `[ACTIVE 3D CYBER CODING STUDIO WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
         : prompt;
       contents.push({ role: "user", parts: [{ text: combinedPrompt }] });
 

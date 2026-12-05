@@ -94,7 +94,7 @@ interface CodingStudioProps {
   onClose: () => void;
 }
 
-type MobilePane = 'files' | 'editor' | 'preview' | 'terminal' | 'assistant';
+type MobilePane = 'files' | 'editor' | 'split' | 'preview' | 'terminal' | 'assistant';
 type MaximizedPane = 'none' | 'editor' | 'preview' | 'terminal' | 'assistant';
 
 const OFFICE_SECTIONS: Array<{
@@ -316,6 +316,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           },
         ]);
         appendCallTranscriptChunk('system', `${opSummary.operation}: ${opSummary.detail}`);
+        if (opSummary.operation === 'write_file') {
+          setShowPreviewSplitDesktop(true);
+        }
       }
     },
     createAndSelectProject: (name, template) => {
@@ -496,12 +499,6 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
       updateProject(latestProject.id, () => focusedProject);
 
-      if (ops.patches.length > 0) {
-        setActiveSection('ide');
-        setMaximizedPane('none');
-        setMobilePane('editor');
-      }
-
       const errorDiags: Array<{ path: string; line: number; message: string }> = [];
       for (const node of focusedProject.nodes) {
         if (node.kind !== 'file' || node.path.startsWith('dist/')) continue;
@@ -511,6 +508,19 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             errorDiags.push({ path: node.path, line: d.line, message: d.message });
           }
         }
+      }
+
+      const hasWebOutput = focusedProject.nodes.some(
+        (n) => n.kind === 'file' && (n.path.endsWith('.html') || n.path.endsWith('.htm')),
+      );
+
+      if (ops.patches.length > 0) {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        if (hasWebOutput) {
+          setShowPreviewSplitDesktop(true);
+        }
+        setMobilePane(hasWebOutput && errorDiags.length === 0 ? 'split' : 'editor');
       }
 
       if (errorDiags.length > 0 && !isAutoFixPass && !autoFixAttemptedRef.current) {
@@ -531,7 +541,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }, 140);
       } else {
         showToast(
-          `Updated ${ops.patches.length || 1} file(s) live in Code Editor — ready to TEST, RUN, BUILD or DOWNLOAD.`,
+          hasWebOutput
+            ? `Updated ${ops.patches.length || 1} file(s) live in Editor + Working Preview.`
+            : `Updated ${ops.patches.length || 1} file(s) live in Code Editor — ready to TEST, RUN, BUILD or DOWNLOAD.`,
         );
       }
 
@@ -1986,6 +1998,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 <div className="flex-1 min-h-0 overflow-hidden">
                   {mobilePane === 'files' && explorerNode}
                   {mobilePane === 'editor' && editorNode}
+                  {mobilePane === 'split' && (
+                    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+                      <div className="h-[52%] min-h-[160px] border-b border-slate-200 dark:border-cyan-500/25 overflow-hidden">
+                        {editorNode}
+                      </div>
+                      <div className="flex-1 min-h-[160px] overflow-hidden">
+                        {previewNode}
+                      </div>
+                    </div>
+                  )}
                   {mobilePane === 'preview' && previewNode}
                   {mobilePane === 'terminal' && terminalNode}
                   {mobilePane === 'assistant' && assistantNode}
@@ -1993,15 +2015,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
                 <nav
                   aria-label="Coding Studio panes"
-                  className="grid grid-cols-5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] shrink-0"
+                  className="grid grid-cols-6 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] shrink-0"
                 >
                   {(
                     [
                       { id: 'files', label: 'Files', icon: FolderTree },
                       { id: 'editor', label: 'Code', icon: Code2 },
+                      { id: 'split', label: 'Split', icon: SplitSquareHorizontal },
                       { id: 'preview', label: 'Preview', icon: Globe },
-                      { id: 'terminal', label: 'Terminal', icon: TerminalIcon },
-                      { id: 'assistant', label: 'AI & Mic', icon: Bot },
+                      { id: 'terminal', label: 'Term', icon: TerminalIcon },
+                      { id: 'assistant', label: 'AI Mic', icon: Bot },
                     ] as const
                   ).map((tab) => {
                     const Icon = tab.icon;

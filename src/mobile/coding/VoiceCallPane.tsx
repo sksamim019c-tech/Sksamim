@@ -198,6 +198,12 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
           <div className="w-full max-w-lg text-center space-y-3 my-auto">
             <CyberScene3D mode={cyberMode} voiceLevel={voiceLevel} compact />
 
+            <div className="flex items-center justify-center gap-4 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>MIC: {micMuted ? 'MUTED' : isConnected || fallbackListening ? 'ACTIVE' : 'STANDBY'}</span>
+              <span>SPEAKER: {speakerMuted ? 'MUTED' : 'ON'}</span>
+              <span>LINK: {callState.toUpperCase()}</span>
+            </div>
+
             <div className="space-y-1">
               <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight">
                 AI Lead Developer — Live Voice Call

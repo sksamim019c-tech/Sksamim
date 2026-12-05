@@ -6,6 +6,7 @@ export type LanguageId =
   | 'java'
   | 'c'
   | 'cpp'
+  | 'sql'
   | 'json'
   | 'markdown'
   | 'text';
@@ -145,6 +146,7 @@ export const SUPPORTED_LANGUAGES: Array<{ id: LanguageId; label: string; ext: st
   { id: 'java', label: 'Java', ext: 'java' },
   { id: 'c', label: 'C', ext: 'c' },
   { id: 'cpp', label: 'C++', ext: 'cpp' },
+  { id: 'sql', label: 'SQL', ext: 'sql' },
   { id: 'json', label: 'JSON', ext: 'json' },
   { id: 'markdown', label: 'Markdown', ext: 'md' },
 ];
@@ -184,6 +186,7 @@ export function inferLanguageFromPath(path: string): LanguageId {
   if (lower.endsWith('.java')) return 'java';
   if (lower.endsWith('.cpp') || lower.endsWith('.cc') || lower.endsWith('.cxx') || lower.endsWith('.hpp')) return 'cpp';
   if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';
+  if (lower.endsWith('.sql')) return 'sql';
   if (lower.endsWith('.json')) return 'json';
   if (lower.endsWith('.md')) return 'markdown';
   return 'text';

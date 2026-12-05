@@ -385,7 +385,7 @@ export function createStarterProject(
           name: 'schema.sql',
           path: 'schema.sql',
           kind: 'file',
-          language: 'text',
+          language: 'sql',
           updatedAt: now,
           content: [
             '-- PostgreSQL / SQLite schema for Admin Console',
@@ -529,7 +529,7 @@ export function createStarterProject(
           name: 'schema.sql',
           path: 'schema.sql',
           kind: 'file',
-          language: 'text',
+          language: 'sql',
           updatedAt: now,
           content: [
             'CREATE TABLE IF NOT EXISTS inventory_items (',
@@ -691,7 +691,7 @@ export function createStarterProject(
           name: 'schema.sql',
           path: 'schema.sql',
           kind: 'file',
-          language: 'text',
+          language: 'sql',
           updatedAt: now,
           content: [
             'CREATE TABLE IF NOT EXISTS users (',

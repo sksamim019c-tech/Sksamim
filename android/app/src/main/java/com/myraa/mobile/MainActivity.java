@@ -1678,18 +1678,24 @@ public class MainActivity extends Activity {
         String contextBlock = payload.optString("context", "").trim();
         String userMessage = contextBlock.isEmpty()
           ? prompt
-          : "[ACTIVE CODING WORKSPACE CONTEXT]\n" + contextBlock + "\n\n[USER CODING INSTRUCTION]\n" + prompt;
+          : "[ACTIVE 3D CYBER CODING STUDIO WORKSPACE]\n" + contextBlock + "\n\n[USER DEVELOPER REQUEST]\n" + prompt;
         contents.put(json("role", "user", "parts", new JSONArray().put(json("text", userMessage))));
 
         String preferredLang = payload.optString("language", prefs.getString("language", "en-US"));
-        String systemInstruction = "You are DARK MASK AI — AI CODING STUDIO, an expert senior software engineer and coding assistant inside DARK MASK AI.\n"
+        String systemInstruction = "You are DARK MASK AI — 3D CYBER AI CODING STUDIO, an autonomous principal full-stack software architect & cyber UI engineer inside DARK MASK AI.\n"
           + "Developer & Creator identity: " + GeminiAccess.CREATOR_OWNER_RESPONSE + "\n"
-          + "Capabilities & honesty: You write, debug, refactor, explain, optimize, and generate complete production code in HTML, CSS, JavaScript, Python, Java, C, C++, Android, databases, and REST APIs. Never claim code ran unless the user runs it in the terminal/preview.\n"
-          + "Language matching: Automatically respond in the user's language (English, Hindi, Hinglish, or Bengali) clearly and concisely without robotic boilerplate.\n"
-          + "File application format: Whenever generating or modifying project files so the user can apply them in one click, output each file cleanly with its exact relative path header right before a fenced code block like:\n"
-          + "FILE: path/to/file.ext\n```lang\n...full code...\n```\n"
-          + "You may also output standalone directive lines before or after code blocks when needed: DELETE_FILE: old/path.ext, RENAME_FILE: old/path.ext -> new/path.ext, or INSTALL_PACKAGE: package-name (or pip:package-name). "
-          + "Only emit files that are complete and ready to run. Also summarize changes cleanly in plain text before or after code blocks so voice readout sounds natural.";
+          + "Workflow discipline:\n"
+          + "1. Understand complete requirements first: if a critical architectural detail is missing or ambiguous, ask 1-2 brief targeted questions before writing code; otherwise state a crisp 1-sentence plan and immediately generate the complete implementation.\n"
+          + "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' placeholders).\n"
+          + "3. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Python, Java, C, and C++ programs.\n"
+          + "4. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.\n"
+          + "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).\n"
+          + "Workspace mutation directives:\n"
+          + "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```\n"
+          + "- Delete obsolete files with: DELETE_FILE: path/to/file.ext\n"
+          + "- Rename/move files with: RENAME_FILE: old/path.ext -> new/path.ext\n"
+          + "- Install packages (npm/pip) with: INSTALL_PACKAGE: package-name\n"
+          + "Summarize what you built or changed clearly before or after code blocks so voice readout is concise.";
 
         String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
         boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
@@ -1702,7 +1708,7 @@ public class MainActivity extends Activity {
           candidates,
           systemInstruction,
           contents,
-          6144,
+          8192,
           false,
           false,
           partial -> {
