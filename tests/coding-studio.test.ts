@@ -273,19 +273,43 @@ test('Android MainActivity exposes isolated coding studio & live voice bridge wi
   assert.ok(!/\.isBlank\(/.test(mainJava), 'Must not use Java 11+ String.isBlank()');
 });
 
-test('AI Developer Office shell, Flipkart-style navigation button, and /coding-live WS endpoint exist cleanly', () => {
+test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonomous visible code flow, and cyber templates exist cleanly', () => {
   const mobileApp = fs.readFileSync(path.resolve('src/mobile/MobileApp.tsx'), 'utf8');
   const serverSource = fs.readFileSync(path.resolve('server.ts'), 'utf8');
   const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
+  const cyber3dSource = fs.readFileSync(path.resolve('src/mobile/coding/CyberScene3D.tsx'), 'utf8');
+  const previewSource = fs.readFileSync(path.resolve('src/mobile/coding/PreviewPane.tsx'), 'utf8');
 
   assert.ok(mobileApp.includes('id="nav-coding-studio"'));
-  assert.ok(mobileApp.includes('AI DEVELOPER OFFICE'));
+  assert.ok(mobileApp.includes('AI CODING STUDIO'));
   assert.ok(serverSource.includes('pathname === "/coding-live"'));
   assert.ok(serverSource.includes('office_workspace_action'));
   assert.ok(studioSource.includes('id="ai-coding-studio"'));
+  assert.ok(studioSource.includes('applyAiResponseAndVerify'));
+  assert.ok(studioSource.includes('handleQuickStudioAction'));
   assert.ok(studioSource.includes('VoiceCallPane'));
   assert.ok(studioSource.includes('OfficeDashboardPane'));
   assert.ok(studioSource.includes('DebuggerPane'));
   assert.ok(studioSource.includes('PackagesAndBuildPane'));
+
+  for (const label of ['TEST', 'RUN', 'EDIT', 'FIX', 'BUILD', 'DOWNLOAD']) {
+    assert.ok(studioSource.includes(`<span>${label}</span>`), `Studio header missing ${label}`);
+    assert.ok(previewSource.includes(`<span>${label}</span>`), `Preview toolbar missing ${label}`);
+  }
+
+  // Three.js WebGL core includes software-GL fallback, ResizeObserver, and full GPU disposal
+  assert.ok(cyber3dSource.includes('isSoftwareWebGL'));
+  assert.ok(cyber3dSource.includes('RoomEnvironment'));
+  assert.ok(cyber3dSource.includes('renderer.dispose()'));
+  assert.ok(cyber3dSource.includes('resizeObserver.disconnect()'));
+
+  // Cyber Admin Dashboard, Management System, and Login Portal templates generate multi-file workspaces
+  for (const tpl of ['admin-dashboard', 'management-system', 'login-system'] as const) {
+    const proj = createStarterProject(tpl, `Cyber ${tpl}`);
+    assert.ok(proj.nodes.some((n) => n.path === 'index.html'), `${tpl} missing index.html`);
+    assert.ok(proj.nodes.some((n) => n.path === 'schema.sql'), `${tpl} missing schema.sql`);
+    const bundled = buildPreviewHtmlFromProject(proj);
+    assert.ok(bundled.html.includes('<!DOCTYPE html>') || bundled.html.includes('<html'));
+  }
 });
 

@@ -10,6 +10,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +19,9 @@ import android.os.Parcelable;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -40,12 +45,23 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final boolean fromSelf;
     final List<String> contextRoles;
     final List<String> contextTexts;
-    IncomingPayload(String text, long timestamp, boolean fromSelf, List<String> contextRoles, List<String> contextTexts) {
+    final String imageBase64;
+    final String imageMimeType;
+    IncomingPayload(
+        String text,
+        long timestamp,
+        boolean fromSelf,
+        List<String> contextRoles,
+        List<String> contextTexts,
+        String imageBase64,
+        String imageMimeType) {
       this.text = text;
       this.timestamp = timestamp;
       this.fromSelf = fromSelf;
       this.contextRoles = contextRoles != null ? contextRoles : Collections.<String>emptyList();
       this.contextTexts = contextTexts != null ? contextTexts : Collections.<String>emptyList();
+      this.imageBase64 = imageBase64;
+      this.imageMimeType = imageMimeType;
     }
   }
 
@@ -131,7 +147,11 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
     final Notification.Action replyAction = findReplyAction(notification);
     final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
-    if (replyAction == null && extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null) return;
+    if (replyAction == null
+        && extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null
+        && !extras.containsKey(Notification.EXTRA_MESSAGES)) {
+      return;
+    }
 
     final String rawTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_TITLE));
     final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
@@ -139,7 +159,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (senderDisplay.isEmpty()) return;
     if (!AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) return;
 
-    final IncomingPayload payload = extractIncomingPayload(extras, notification.when, senderDisplay);
+    final IncomingPayload payload = extractIncomingPayload(this, extras, notification.when, senderDisplay);
     if (payload == null) return;
     if (payload.fromSelf) {
       if (!payload.contextRoles.isEmpty()) {
@@ -147,21 +167,28 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       }
       return;
     }
-    if (payload.text.isEmpty()) return;
-    if (AutoReplyBrain.isSystemStatusMessage(senderDisplay, payload.text)) return;
+    final boolean hasImage = payload.imageBase64 != null && !payload.imageBase64.isEmpty();
+    final String effectiveIncoming = !payload.text.isEmpty()
+      ? payload.text
+      : (hasImage ? "[Photo attached in chat]" : "");
+    if (effectiveIncoming.isEmpty()) return;
+    if (AutoReplyBrain.isSystemStatusMessage(senderDisplay, effectiveIncoming)) return;
 
     final String senderKey = pkg + "|" + senderDisplay.toLowerCase(Locale.ROOT);
     final String tagKey = (sbn.getTag() != null && !sbn.getTag().trim().isEmpty())
       ? pkg + "|" + sbn.getTag().trim().toLowerCase(Locale.ROOT)
       : senderKey;
 
-    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, tagKey, senderKey, payload.text, payload.timestamp, false);
+    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, tagKey, senderKey, effectiveIncoming, payload.timestamp, false);
     if (state == null) return;
 
     final String sbnKey = sbn.getKey();
 
     try {
-      executor.execute(() -> processIncomingMessage(prefs, state, pkg, sbnKey, senderDisplay, payload.text, payload.contextRoles, payload.contextTexts, isGroup, replyAction, autoSend));
+      executor.execute(() -> processIncomingMessage(
+        prefs, state, pkg, sbnKey, senderDisplay, effectiveIncoming,
+        payload.contextRoles, payload.contextTexts, payload.imageBase64, payload.imageMimeType,
+        isGroup, replyAction, autoSend));
     } catch (Throwable submitError) {
       AutoReplyBrain.rollbackAndReleaseInFlight(state);
     }
@@ -176,6 +203,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       String incomingText,
       List<String> contextRoles,
       List<String> contextTexts,
+      String imageBase64,
+      String imageMimeType,
       boolean isGroup,
       Notification.Action replyAction,
       boolean autoSend) {
@@ -189,7 +218,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       if (contextRoles != null && !contextRoles.isEmpty()) {
         AutoReplyBrain.syncExternalContextTurns(prefs, sender, isGroup, contextRoles, contextTexts);
       }
-      String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup);
+      String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
 
       if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
         try {
@@ -296,8 +325,11 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     return lower.contains("reply") || lower.contains("उत्तर") || lower.contains("জবাব") || lower.contains("উত্তর");
   }
 
-  private static IncomingPayload extractIncomingPayload(Bundle extras, long fallbackWhen, String senderDisplay) {
+  private static IncomingPayload extractIncomingPayload(Context context, Bundle extras, long fallbackWhen, String senderDisplay) {
     String selfName = readCharSeq(extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)).toLowerCase(Locale.ROOT);
+    String imageBase64 = null;
+    String imageMimeType = "image/jpeg";
+
     Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
     if (messages != null && messages.length > 0) {
       StringBuilder merged = new StringBuilder();
@@ -345,32 +377,109 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           if (!(item instanceof Bundle)) continue;
           Bundle msgBundle = (Bundle) item;
           if (isMessageFromSelf(msgBundle, selfName)) continue;
+
+          if (imageBase64 == null) {
+            String dataUriType = readCharSeq(msgBundle.getCharSequence("type")).toLowerCase(Locale.ROOT);
+            Object uriObj = msgBundle.get("uri");
+            Uri mediaUri = null;
+            if (uriObj instanceof Uri) mediaUri = (Uri) uriObj;
+            else if (uriObj instanceof String && !((String) uriObj).isEmpty()) mediaUri = Uri.parse((String) uriObj);
+            if (mediaUri != null && (dataUriType.isEmpty() || dataUriType.startsWith("image/"))) {
+              String b64 = decodeBitmapUriToBase64(context, mediaUri);
+              if (b64 != null) {
+                imageBase64 = b64;
+                if (dataUriType.startsWith("image/")) imageMimeType = "image/jpeg";
+              }
+            }
+          }
+
           String partText = readCharSeq(msgBundle.getCharSequence("text"));
-          if (partText.isEmpty() || AutoReplyBrain.isSystemStatusMessage(senderDisplay, partText)) continue;
-          if (merged.length() > 0) merged.append("\n");
-          merged.append(partText);
+          if (!partText.isEmpty() && !AutoReplyBrain.isSystemStatusMessage(senderDisplay, partText)) {
+            if (merged.length() > 0) merged.append("\n");
+            merged.append(partText);
+            collected++;
+          }
           long t = msgBundle.getLong("time", 0L);
           if (t > 0) latestTime = t;
-          collected++;
         }
-        if (merged.length() > 0) {
-          return new IncomingPayload(merged.toString(), latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts);
+        if (imageBase64 == null) {
+          imageBase64 = extractBitmapExtraBase64(extras);
+        }
+        if (merged.length() > 0 || imageBase64 != null) {
+          String finalText = merged.length() > 0 ? merged.toString() : "[Photo attached in chat]";
+          return new IncomingPayload(finalText, latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts, imageBase64, imageMimeType);
         }
       } else {
         Parcelable last = messages[messages.length - 1];
         if (last instanceof Bundle) {
           String text = readCharSeq(((Bundle) last).getCharSequence("text"));
           if (!text.isEmpty()) {
-            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true, contextRoles, contextTexts);
+            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true, contextRoles, contextTexts, null, null);
           }
         }
       }
     }
+    imageBase64 = extractBitmapExtraBase64(extras);
     String bigText = readCharSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
-    if (!bigText.isEmpty()) return new IncomingPayload(bigText, fallbackWhen, false, null, null);
+    if (!bigText.isEmpty() || imageBase64 != null) {
+      String textVal = !bigText.isEmpty() ? bigText : "[Photo attached in chat]";
+      return new IncomingPayload(textVal, fallbackWhen, false, null, null, imageBase64, imageMimeType);
+    }
     String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
-    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null);
+    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null, null, null);
     return null;
+  }
+
+  private static String extractBitmapExtraBase64(Bundle extras) {
+    if (extras == null) return null;
+    try {
+      Parcelable pic = extras.getParcelable(Notification.EXTRA_PICTURE);
+      if (pic instanceof Bitmap) {
+        return encodeScaledBitmapToBase64((Bitmap) pic);
+      }
+    } catch (Exception ignored) {}
+    return null;
+  }
+
+  private static String decodeBitmapUriToBase64(Context context, Uri uri) {
+    if (context == null || uri == null) return null;
+    try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+      if (is == null) return null;
+      Bitmap bmp = BitmapFactory.decodeStream(is);
+      return encodeScaledBitmapToBase64(bmp);
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  private static String encodeScaledBitmapToBase64(Bitmap bmp) {
+    if (bmp == null || bmp.isRecycled()) return null;
+    int w = bmp.getWidth();
+    int h = bmp.getHeight();
+    if (w <= 0 || h <= 0) return null;
+    final int maxDim = 768;
+    Bitmap target = bmp;
+    boolean createdScaled = false;
+    try {
+      if (w > maxDim || h > maxDim) {
+        float scale = Math.min((float) maxDim / (float) w, (float) maxDim / (float) h);
+        int nw = Math.max(1, Math.round(w * scale));
+        int nh = Math.max(1, Math.round(h * scale));
+        target = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+        createdScaled = target != bmp;
+      }
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      target.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+      byte[] bytes = baos.toByteArray();
+      if (bytes.length == 0 || bytes.length > 420 * 1024) return null;
+      return Base64.encodeToString(bytes, Base64.NO_WRAP);
+    } catch (Exception ignored) {
+      return null;
+    } finally {
+      if (createdScaled && target != null && !target.isRecycled()) {
+        target.recycle();
+      }
+    }
   }
 
   private static boolean isMessageFromSelf(Bundle msgBundle, String selfName) {

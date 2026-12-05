@@ -434,6 +434,48 @@ public final class GeminiAccess {
     throw lastFailure != null ? lastFailure : new Exception("No response from Gemini.");
   }
 
+  /** Generate a multimodal reply attaching an inline image (e.g. incoming WhatsApp photo) to the latest user turn. */
+  public String generateReplyWithImage(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      String imageBase64,
+      String imageMimeType,
+      int maxOutputTokens,
+      boolean enableGoogleSearch,
+      ConnectionObserver observer) throws Exception {
+    if (imageBase64 == null || imageBase64.trim().isEmpty()) {
+      return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, enableGoogleSearch, observer);
+    }
+    String cleanMime = (imageMimeType != null && imageMimeType.startsWith("image/")) ? imageMimeType : "image/jpeg";
+    JSONArray patched = new JSONArray();
+    int len = contents != null ? contents.length() : 0;
+    for (int i = 0; i < len; i++) {
+      JSONObject orig = contents.optJSONObject(i);
+      if (orig == null) continue;
+      JSONObject copy = new JSONObject(orig.toString());
+      if (i == len - 1 && "user".equals(copy.optString("role", ""))) {
+        JSONArray parts = copy.optJSONArray("parts");
+        if (parts == null) parts = new JSONArray();
+        parts.put(new JSONObject().put("inlineData", new JSONObject()
+          .put("mimeType", cleanMime)
+          .put("data", imageBase64.trim())));
+        copy.put("parts", parts);
+      }
+      patched.put(copy);
+    }
+    if (patched.length() == 0) {
+      JSONArray parts = new JSONArray()
+        .put(new JSONObject().put("text", "Describe and reply naturally to this image."))
+        .put(new JSONObject().put("inlineData", new JSONObject()
+          .put("mimeType", cleanMime)
+          .put("data", imageBase64.trim())));
+      patched.put(new JSONObject().put("role", "user").put("parts", parts));
+    }
+    return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, observer);
+  }
+
   /** Analyze one or more base64 images with a prompt using multimodal Gemini generateContent. */
   public String analyzeVision(
       String key,
@@ -760,13 +802,24 @@ public final class GeminiAccess {
     String lower = text.toLowerCase(Locale.ROOT);
     boolean hasPlayfulMarker = text.contains("\uD83D\uDE02") || text.contains("\uD83E\uDD23")
       || text.contains("\uD83D\uDE1C") || text.contains("\uD83D\uDE0E") || text.contains("\uD83D\uDE0F")
+      || text.contains("\uD83D\uDE06") || text.contains("\uD83E\uDD2A")
       || lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|tease|shayari|meme|noob)\\b.*");
+    boolean hasSadEmoji = text.contains("\uD83D\uDE22") || text.contains("\uD83D\uDE2D")
+      || text.contains("\uD83D\uDE14") || text.contains("\uD83D\uDE1E") || text.contains("\uD83D\uDC94")
+      || text.contains("\uD83E\uDD7A");
+    boolean hasAngryEmoji = text.contains("\uD83D\uDE21") || text.contains("\uD83D\uDE20")
+      || text.contains("\uD83E\uDD2C") || text.contains("\uD83D\uDCA2");
     boolean hasHostileInsult = lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|dimag\\s+kharab|dimag\\s+mat\\s+kha|aukat|get\\s+lost|go\\s+to\\s+hell)\\b.*")
       || text.matches(".*(?:बकवास|बेवकूफ|चुप\\s*कर|निकल\\s*यहाँ|गधा|পাগল\\s+নাকি|বাজে\\s+বকছো|চুপ\\s+কর).*");
     if (hasHostileInsult && !hasPlayfulMarker) return "rude";
-    if (lower.matches(".*\\b(sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\\s+away|failed|lost\\s+my\\s+job|serious|mon\\s+kharap|kosto|dukho|khub\\s+kharap)\\b.*")
-        || text.matches(".*(?:परेशान|दुखी|उदास|तबीयत\\s*खराब|मन\\s*खराब|হাসপাতাল|মন\\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ).*")) {
+    if ((hasSadEmoji || lower.matches(".*\\b(sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\\s+away|failed|lost\\s+my\\s+job|serious|mon\\s+kharap|kosto|dukho|khub\\s+kharap)\\b.*")
+        || text.matches(".*(?:परेशान|दुखी|उदास|तबीयत\\s*खराब|मन\\s*खराब|হাসপাতাল|মন\\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ).*"))
+        && !hasPlayfulMarker) {
       return "serious";
+    }
+    if ((hasAngryEmoji || lower.matches(".*\\b(angry|furious|annoyed|irritated|gussa|naraz|naraaz|rage|raag|raagi)\\b.*"))
+        && !hasPlayfulMarker) {
+      return "angry";
     }
     if (lower.matches(".*\\b(family|parents|mom|mum|mother|dad|father|mummy|papa|maa|baba|brother|sister|bhai|behen|didi|dada|bhabhi|chacha|mama|wife|husband|home|ghar|parivar|bari|barite)\\b.*")
         || text.matches(".*(?:घर\\s*(?:पर|में)|मम्मी|पापा|परिवार|माँ|বাড়ি|পরিবার|মা|বাবা).*")) {
@@ -794,7 +847,7 @@ public final class GeminiAccess {
     if ("professional".equals(mode)) {
       return "PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful executive clarity suited for work or business—avoid slang while staying warm and natural.";
     }
-    return "PERSONALITY MODE (FRIENDLY): Talk like a warm, caring, relaxed close friend—genuinely interested, supportive, lighthearted when fitting, respectful, and never sounding like a support bot or corporate assistant.";
+    return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm when they are upset, and concise (1–2 natural lines).";
   }
 
   public static String detectIncomingLanguage(String text, String preferredLanguage) {

@@ -154,8 +154,8 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           <Sparkles size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-xs font-semibold truncate">AI Coding Assistant</div>
-            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              Independent Chat &amp; Voice Studio
+            <div className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 truncate">
+              3D Cyber Code &amp; Voice Engineer
             </div>
           </div>
         </div>
@@ -443,7 +443,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           {voiceListening && (
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                <Mic size={13} className="text-rose-500 shrink-0" />
                 <span className="font-mono text-[11px] text-cyan-700 dark:text-cyan-300 truncate">
                   {voicePartial ? `"${voicePartial}"` : 'Listening (Noise & Echo filter ON)...'}
                 </span>

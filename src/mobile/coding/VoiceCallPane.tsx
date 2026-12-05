@@ -7,13 +7,13 @@ import {
   MicOff,
   PhoneCall,
   PhoneOff,
-  Radio,
   Send,
   Volume2,
   VolumeX,
   Wrench,
 } from 'lucide-react';
 import type { LiveState } from '../../lib/audio';
+import { CyberScene3D, type CyberSceneMode } from './CyberScene3D';
 import type { CodingMessage, OfficeOperationLog, OfficeSectionId } from './types';
 
 interface VoiceCallPaneProps {
@@ -137,21 +137,38 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
             ? 'VOICE COMMAND ACTIVE'
             : 'READY FOR DIRECT PHONE CALL';
 
+  const voiceLevel = isConnected
+    ? Math.min(1, Math.max(0, Math.max(...bars) / 100))
+    : fallbackListening
+      ? 0.45
+      : 0;
+
+  const cyberMode: CyberSceneMode =
+    callState === 'speaking'
+      ? 'voice-speaking'
+      : callState === 'listening' || fallbackListening
+        ? 'voice-listening'
+        : callError
+          ? 'error'
+          : callState === 'connecting'
+            ? 'generating'
+            : 'idle';
+
   return (
-    <div className="flex h-full min-h-0 flex-col lg:grid lg:grid-cols-12 bg-slate-50 dark:bg-[#050811] text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col lg:grid lg:grid-cols-12 bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Primary Call Stage */}
-      <div className="lg:col-span-7 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/10 bg-white dark:bg-[#070b14] min-h-0">
+      <div className="lg:col-span-7 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-cyan-500/20 bg-white dark:bg-[#060b16] min-h-0">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-4 py-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span
                 className={`h-2 w-2 rounded-full ${
                   callState === 'speaking'
-                    ? 'bg-emerald-400 animate-pulse'
+                    ? 'bg-emerald-400'
                     : callState === 'listening'
-                      ? 'bg-cyan-400 animate-pulse'
+                      ? 'bg-cyan-400'
                       : callState === 'connecting'
-                        ? 'bg-amber-400 animate-pulse'
+                        ? 'bg-amber-400'
                         : 'bg-slate-400'
                 }`}
               />
@@ -176,12 +193,10 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
           </div>
         </div>
 
-        {/* Center Voice Stage + Waveform */}
+        {/* Center Voice Stage + 3D Cyber Core */}
         <div className="flex flex-1 min-h-0 flex-col items-center justify-between p-4 sm:p-6 overflow-y-auto">
           <div className="w-full max-w-lg text-center space-y-3 my-auto">
-            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-2xl border border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300">
-              {isConnected ? <Radio size={34} className={callState === 'speaking' ? 'animate-pulse' : ''} /> : <PhoneCall size={32} />}
-            </div>
+            <CyberScene3D mode={cyberMode} voiceLevel={voiceLevel} compact />
 
             <div className="space-y-1">
               <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight">

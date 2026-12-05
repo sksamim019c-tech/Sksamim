@@ -200,10 +200,29 @@ test('prevents unsolicited media/search links on casual remarks and syncs Androi
 
   assert.match(geminiJava, /isMediaNotificationPlaceholder/);
   assert.match(geminiJava, /isStopAiRequest/);
+  assert.match(geminiJava, /generateReplyWithImage/);
   assert.match(brainJava, /syncExternalContextTurns/);
   assert.match(brainJava, /NEVER SEND UNSOLICITED LINKS OR VIDEOS/);
+  assert.match(brainJava, /FRIENDLY \+ MATCH REPLY/);
+  assert.match(brainJava, /NaturalFollowUpHint/);
+  assert.match(brainJava, /normalizeDedupStorageKey/);
+  assert.match(brainJava, /\[PHOTO ATTACHED IN CHAT\]/);
   assert.match(listenerJava, /syncExternalContextTurns/);
+  assert.match(listenerJava, /decodeBitmapUriToBase64/);
+  assert.match(listenerJava, /encodeScaledBitmapToBase64/);
   assert.match(directJava, /syncExternalContextTurns/);
+  assert.match(directJava, /ACTION_FOCUS/);
+  assert.match(directJava, /hasSendContentDescription/);
+  assert.match(directJava, /conversation_entry_action_button/);
   assert.match(mainJava, /appendChatTurnNormalized/);
+});
+
+test('supports Friendly + Match Reply mode and angry/sad emoji classification', () => {
+  const friendlyMeta = PERSONALITY_MODE_META.find((m) => m.id === 'friendly');
+  assert.equal(friendlyMeta?.label, 'Friendly + Match');
+  assert.equal(detectSenderBehavior('gussa aa raha hai 😡😡'), 'angry');
+  assert.equal(detectSenderBehavior('bahut bura laga 😭😔'), 'serious');
+  const angryDirective = buildConversationDirective('😡 bakwas mat kar yaar', 'hi-IN', 'friendly');
+  assert.match(angryDirective, /CALM DE-ESCALATION|RESPECT|FRIENDLY/i);
 });
 

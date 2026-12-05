@@ -1,15 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Download,
   Globe,
+  Hammer,
   Maximize2,
   Minimize2,
   Monitor,
+  Pencil,
+  Play,
   RefreshCw,
   Smartphone,
   TerminalSquare,
+  TestTube2,
+  Wrench,
 } from 'lucide-react';
 import { buildPreviewHtmlFromProject } from './zipService';
 import type { PreviewConsoleLine, StudioProject } from './types';
+
+export type QuickStudioAction = 'test' | 'run' | 'edit' | 'fix' | 'build' | 'download';
 
 interface PreviewPaneProps {
   project: StudioProject;
@@ -17,6 +25,7 @@ interface PreviewPaneProps {
   onToggleMaximize?: () => void;
   onConsoleEvent?: (entry: PreviewConsoleLine) => void;
   onClearConsole?: () => void;
+  onQuickAction?: (action: QuickStudioAction) => void;
 }
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
@@ -25,6 +34,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onToggleMaximize,
   onConsoleEvent,
   onClearConsole,
+  onQuickAction,
 }) => {
   const [viewportMode, setViewportMode] = useState<'desktop' | 'mobile'>('desktop');
   const [refreshTick, setRefreshTick] = useState(0);
@@ -127,6 +137,59 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
         </div>
       </div>
+
+      {onQuickAction && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-cyan-500/20 bg-slate-50 dark:bg-[#060b16] px-2.5 py-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onQuickAction('test')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+          >
+            <TestTube2 size={11} />
+            <span>TEST</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAction('run')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
+          >
+            <Play size={11} />
+            <span>RUN</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAction('edit')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+          >
+            <Pencil size={11} />
+            <span>EDIT</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAction('fix')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 px-2 text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer whitespace-nowrap"
+          >
+            <Wrench size={11} />
+            <span>FIX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAction('build')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+          >
+            <Hammer size={11} />
+            <span>BUILD</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickAction('download')}
+            className="inline-flex h-7 items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+          >
+            <Download size={11} />
+            <span>DOWNLOAD</span>
+          </button>
+        </div>
+      )}
 
       {/* Sandboxed Viewport */}
       <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto p-2 bg-slate-200/70 dark:bg-[#04070e]">

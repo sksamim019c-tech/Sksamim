@@ -493,6 +493,9 @@ export async function executeOfficeWorkspaceAction(
       const allowedTemplates: ProjectTemplateId[] = [
         'web-app',
         'portfolio-site',
+        'admin-dashboard',
+        'management-system',
+        'login-system',
         'python-cli',
         'java-cli',
         'c-app',

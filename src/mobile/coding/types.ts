@@ -19,6 +19,9 @@ export type EditorThemeId =
 export type ProjectTemplateId =
   | 'web-app'
   | 'portfolio-site'
+  | 'admin-dashboard'
+  | 'management-system'
+  | 'login-system'
   | 'python-cli'
   | 'java-cli'
   | 'c-app'

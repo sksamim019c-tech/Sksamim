@@ -2559,13 +2559,12 @@ export default function MobileApp() {
                 bridge?.stopSpeech?.();
                 setShowCodingStudio(true);
               }}
-              aria-label="Open AI Developer Office"
-              title="Open AI Developer Office"
-              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-cyan-500/45 bg-cyan-500/14 px-2.5 text-xs font-mono font-bold tracking-wide text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/24 transition cursor-pointer"
+              aria-label="Open AI Coding Studio"
+              title="Open AI Coding Studio"
+              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-cyan-500/45 bg-cyan-500/14 px-2.5 text-[11px] sm:text-xs font-mono font-bold tracking-wide text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/24 transition cursor-pointer"
             >
               <Code2 size={14} className="shrink-0 text-cyan-600 dark:text-cyan-300" />
-              <span className="truncate hidden sm:inline">AI DEVELOPER OFFICE</span>
-              <span className="truncate sm:hidden">DEV OFFICE</span>
+              <span className="truncate">AI CODING STUDIO</span>
               <ArrowRight size={13} className="shrink-0 opacity-80" />
             </button>
           </nav>

@@ -254,6 +254,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       }
 
       baselineByChat.put(expectedChatKey, AutoReplyBrain.normalizeForDedup(reply));
+      entry.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
       Bundle args = new Bundle();
       args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, reply);
       boolean setOk = entry.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
@@ -281,7 +282,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String incomingText,
       String reply,
       int attempt) {
-    final long[] delaysMs = new long[] { 65L, 140L, 280L };
+    final long[] delaysMs = new long[] { 80L, 180L, 320L, 520L };
     if (attempt >= delaysMs.length) {
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", "Typed into WhatsApp chat; Send button unavailable.");
       return;
@@ -366,8 +367,11 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   }
 
   private AccessibilityNodeInfo findEntryField(AccessibilityNodeInfo root, String pkg) {
-    AccessibilityNodeInfo byId = findFirstByIds(root, pkg, "entry");
-    if (byId != null) return byId;
+    String[] candidateIds = new String[] { "entry", "input_box", "entry_box" };
+    for (int i = 0; i < candidateIds.length; i++) {
+      AccessibilityNodeInfo byId = findFirstByIds(root, pkg, candidateIds[i]);
+      if (byId != null) return byId;
+    }
     List<AccessibilityNodeInfo> edits = new ArrayList<>();
     collectNodesByClass(root, "android.widget.EditText", edits);
     int screenHeight = getResources().getDisplayMetrics().heightPixels;
@@ -376,7 +380,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       if (!ed.isVisibleToUser() || !ed.isEditable()) continue;
       Rect r = new Rect();
       ed.getBoundsInScreen(r);
-      if (r.top > screenHeight * 0.45f) return ed;
+      if (r.top > screenHeight * 0.40f) return ed;
     }
     return null;
   }
@@ -444,21 +448,39 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   }
 
   private static AccessibilityNodeInfo findSendButton(AccessibilityNodeInfo root, String pkg) {
-    AccessibilityNodeInfo send = findFirstByIds(root, pkg, "send");
-    if (send != null) return send;
+    String[] directIds = new String[] { "send", "send_btn", "send_container" };
+    for (int i = 0; i < directIds.length; i++) {
+      AccessibilityNodeInfo node = findFirstByIds(root, pkg, directIds[i]);
+      if (node != null) return node;
+    }
+    AccessibilityNodeInfo actionBtn = findFirstByIds(root, pkg, "conversation_entry_action_button");
+    if (actionBtn != null && hasSendContentDescription(actionBtn)) {
+      return actionBtn;
+    }
     List<AccessibilityNodeInfo> candidates = new ArrayList<>();
     collectClickableNodes(root, candidates);
     for (int i = 0; i < candidates.size(); i++) {
       AccessibilityNodeInfo node = candidates.get(i);
-      CharSequence desc = node.getContentDescription();
-      if (desc != null) {
-        String lower = desc.toString().trim().toLowerCase(Locale.ROOT);
-        if (lower.equals("send") || lower.equals("भेजें") || lower.equals("পাঠান")) {
-          return node;
-        }
+      if (hasSendContentDescription(node)) {
+        return node;
       }
     }
     return null;
+  }
+
+  private static boolean hasSendContentDescription(AccessibilityNodeInfo node) {
+    if (node == null) return false;
+    CharSequence desc = node.getContentDescription();
+    if (desc != null) {
+      String lower = desc.toString().trim().toLowerCase(Locale.ROOT);
+      if (lower.equals("send") || lower.equals("send message") || lower.equals("भेजें") || lower.equals("পাঠান")) {
+        return true;
+      }
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      if (hasSendContentDescription(node.getChild(i))) return true;
+    }
+    return false;
   }
 
   private int findBottomIncomingMessageIndex(AccessibilityNodeInfo listNode, String pkg, int entryTop, int screenWidth) {
@@ -519,7 +541,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     if (screenWidth > 0) {
       Rect textRect = findMessageBubbleBounds(row, pkg);
       if (textRect != null) {
-        if (textRect.right > screenWidth * 0.87 && textRect.left > screenWidth * 0.22) {
+        float centerX = (textRect.left + textRect.right) * 0.5f;
+        if ((textRect.right > screenWidth * 0.80f && textRect.left > screenWidth * 0.20f)
+            || (centerX > screenWidth * 0.58f && textRect.left > screenWidth * 0.24f)) {
           return true;
         }
       }
@@ -533,7 +557,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     if (desc != null) {
       String lower = desc.toString().toLowerCase(Locale.ROOT);
       if (lower.contains("delivered") || lower.contains("read") || lower.equals("sent")
-          || lower.contains("pending") || lower.contains("sending")) {
+          || lower.contains("pending") || lower.contains("sending") || lower.contains("waiting")) {
         return true;
       }
     }
@@ -544,11 +568,14 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   }
 
   private static Rect findMessageBubbleBounds(AccessibilityNodeInfo row, String pkg) {
-    AccessibilityNodeInfo textNode = findFirstByIds(row, pkg, "message_text");
-    if (textNode != null) {
-      Rect r = new Rect();
-      textNode.getBoundsInScreen(r);
-      return r;
+    String[] bubbleIds = new String[] { "message_text", "caption", "image_holder", "media_container" };
+    for (int i = 0; i < bubbleIds.length; i++) {
+      AccessibilityNodeInfo bubbleNode = findFirstByIds(row, pkg, bubbleIds[i]);
+      if (bubbleNode != null) {
+        Rect r = new Rect();
+        bubbleNode.getBoundsInScreen(r);
+        return r;
+      }
     }
     for (int i = 0; i < row.getChildCount(); i++) {
       AccessibilityNodeInfo child = row.getChild(i);
@@ -563,7 +590,13 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   private static String extractRowMessageText(AccessibilityNodeInfo row, String pkg) {
     AccessibilityNodeInfo direct = findFirstByIds(row, pkg, "message_text");
     if (direct != null && direct.getText() != null) {
-      return direct.getText().toString().trim();
+      String directStr = direct.getText().toString().trim();
+      if (!directStr.isEmpty()) return directStr;
+    }
+    AccessibilityNodeInfo caption = findFirstByIds(row, pkg, "caption");
+    if (caption != null && caption.getText() != null) {
+      String capStr = caption.getText().toString().trim();
+      if (!capStr.isEmpty()) return capStr;
     }
     List<AccessibilityNodeInfo> tvs = new ArrayList<>();
     collectNodesByClass(row, "android.widget.TextView", tvs);
@@ -579,7 +612,16 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       if (txt.isEmpty() || looksLikeTimeOrStatus(txt)) continue;
       if (txt.length() > best.length()) best = txt;
     }
-    return best;
+    if (!best.isEmpty()) return best;
+
+    // Recognize visible photo/media bubble inside chat rows cleanly without crashing or skipping captions
+    if (findFirstByIds(row, pkg, "image") != null || findFirstByIds(row, pkg, "image_holder") != null) {
+      return "📷 Photo";
+    }
+    if (findFirstByIds(row, pkg, "video_holder") != null || findFirstByIds(row, pkg, "video") != null) {
+      return "🎥 Video";
+    }
+    return "";
   }
 
   private static boolean looksLikeTimeOrStatus(String text) {

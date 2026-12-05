@@ -14,6 +14,7 @@ import {
   Package,
   PanelLeft,
   PanelRight,
+  Pencil,
   PhoneCall,
   PhoneOff,
   Play,
@@ -23,6 +24,7 @@ import {
   Sun,
   Terminal as TerminalIcon,
   TestTube2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { MyraaAudioSession, type LiveState } from '../../lib/audio';
@@ -33,7 +35,6 @@ import {
   buildSpokenCodingSummary,
   buildWorkspaceContext,
   executeOfficeWorkspaceAction,
-  extractProposedFilePatches,
   extractWorkspaceOperations,
   requestCodingAssistant,
   type OfficeToolExecutionHooks,
@@ -47,7 +48,7 @@ import { analyzeCodeDiagnostics } from './diagnostics';
 import { FileExplorerPane } from './FileExplorerPane';
 import { OfficeDashboardPane } from './OfficeDashboardPane';
 import { PackagesAndBuildPane } from './PackagesAndBuildPane';
-import { PreviewPane } from './PreviewPane';
+import { PreviewPane, type QuickStudioAction } from './PreviewPane';
 import {
   createStarterProject,
   deleteVirtualNode,
@@ -174,6 +175,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [streamingReply, setStreamingReply] = useState('');
   const activeReqIdRef = useRef<string | null>(null);
   const speakOnReplyRef = useRef(false);
+  const autoFixAttemptedRef = useRef(false);
+  const isAutoFixTurnRef = useRef(false);
 
   const [voiceListening, setVoiceListening] = useState(false);
   const [voicePartial, setVoicePartial] = useState('');
@@ -464,11 +467,89 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     };
   }, []);
 
+  const applyAiResponseAndVerify = useCallback(
+    (projectId: string, replyText: string, isAutoFixPass: boolean): WorkspaceOperations => {
+      const latestProject =
+        stateRef.current.projects.find((p) => p.id === projectId) || stateRef.current.projects[0];
+      const ops = extractWorkspaceOperations(replyText, latestProject.activePath);
+      const hasWorkspaceChanges =
+        ops.patches.length > 0 ||
+        ops.deletes.length > 0 ||
+        ops.renames.length > 0 ||
+        ops.installs.length > 0;
+
+      if (!hasWorkspaceChanges) {
+        return ops;
+      }
+
+      const appliedProject = applyWorkspaceOperations(latestProject, ops);
+      const primaryPatch = ops.patches.find((p) => p.path === 'index.html') || ops.patches[0];
+      const focusedProject: StudioProject = primaryPatch
+        ? {
+            ...appliedProject,
+            openPaths: appliedProject.openPaths.includes(primaryPatch.path)
+              ? appliedProject.openPaths
+              : [...appliedProject.openPaths, primaryPatch.path],
+            activePath: primaryPatch.path,
+          }
+        : appliedProject;
+
+      updateProject(latestProject.id, () => focusedProject);
+
+      if (ops.patches.length > 0) {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        setMobilePane('editor');
+      }
+
+      const errorDiags: Array<{ path: string; line: number; message: string }> = [];
+      for (const node of focusedProject.nodes) {
+        if (node.kind !== 'file' || node.path.startsWith('dist/')) continue;
+        const diags = analyzeCodeDiagnostics(node.content || '', node.language || 'text');
+        for (const d of diags) {
+          if (d.severity === 'error') {
+            errorDiags.push({ path: node.path, line: d.line, message: d.message });
+          }
+        }
+      }
+
+      if (errorDiags.length > 0 && !isAutoFixPass && !autoFixAttemptedRef.current) {
+        autoFixAttemptedRef.current = true;
+        showToast(
+          `Code written to editor (${errorDiags.length} syntax issue(s) found) — running auto-fix...`,
+        );
+        const fixSummary = errorDiags
+          .slice(0, 6)
+          .map((d) => `${d.path}:${d.line} - ${d.message}`)
+          .join('\n');
+        setTimeout(() => {
+          void sendPromptRef.current(
+            `Fix these syntax errors immediately across the project and output complete corrected FILE: blocks:\n${fixSummary}`,
+            'text',
+            true,
+          );
+        }, 140);
+      } else {
+        showToast(
+          `Updated ${ops.patches.length || 1} file(s) live in Code Editor — ready to TEST, RUN, BUILD or DOWNLOAD.`,
+        );
+      }
+
+      return ops;
+    },
+    [showToast, updateProject],
+  );
+
   // Send AI Coding prompt (native bridge OR Express /api/coding-studio/chat)
   const handleSendCodingPrompt = useCallback(
-    async (rawText: string, source: 'text' | 'voice' = 'text') => {
+    async (rawText: string, source: 'text' | 'voice' = 'text', isAutoFixPass = false) => {
       const prompt = rawText.trim();
       if (!prompt || aiBusy) return;
+
+      if (!isAutoFixPass) {
+        autoFixAttemptedRef.current = false;
+      }
+      isAutoFixTurnRef.current = isAutoFixPass;
 
       const project =
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
@@ -490,7 +571,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       const reqId = `code_${makeNodeId()}`;
       activeReqIdRef.current = reqId;
       speakOnReplyRef.current =
-        source === 'voice' || stateRef.current.settings.voice.speakReplies;
+        !isAutoFixPass && (source === 'voice' || stateRef.current.settings.voice.speakReplies);
       setAiBusy(true);
       setStreamingReply('');
 
@@ -532,7 +613,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         if (activeReqIdRef.current !== reqId) return;
         activeReqIdRef.current = null;
         setAiBusy(false);
-        const ops = extractWorkspaceOperations(res.text, project.activePath);
+        const ops = applyAiResponseAndVerify(project.id, res.text, isAutoFixPass);
         appendChatMessages(project.id, {
           id: makeNodeId(),
           role: 'model',
@@ -563,6 +644,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       aiBusy,
       appendCallTranscriptChunk,
       appendChatMessages,
+      applyAiResponseAndVerify,
       bridge,
       selectedCode,
       speakCodingAnswer,
@@ -709,13 +791,13 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         const project =
           stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
           stateRef.current.projects[0];
-        const patches = extractProposedFilePatches(text, project.activePath);
+        const ops = applyAiResponseAndVerify(project.id, text, isAutoFixTurnRef.current);
         appendChatMessages(project.id, {
           id: makeNodeId(),
           role: 'model',
           text,
           at: Date.now(),
-          proposedFiles: patches.length ? patches : undefined,
+          proposedFiles: ops.patches.length ? ops.patches : undefined,
         });
         if (speakOnReplyRef.current) {
           speakCodingAnswer(text);
@@ -813,7 +895,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         (window as unknown as { MyraaEvents?: (e: any) => void }).MyraaEvents = prevHandler;
       }
     };
-  }, [appendChatMessages, bridge, showToast, speakCodingAnswer, stopBrowserMic, stopCodingSpeech]);
+  }, [
+    appendChatMessages,
+    applyAiResponseAndVerify,
+    bridge,
+    showToast,
+    speakCodingAnswer,
+    stopBrowserMic,
+    stopCodingSpeech,
+  ]);
 
   const openTabs = useMemo(() => {
     const map = new Map(activeProject.nodes.filter((n) => n.kind === 'file').map((n) => [n.path, n]));
@@ -1006,6 +1096,82 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     }
   };
 
+  const handleQuickStudioAction = (action: QuickStudioAction) => {
+    if (action === 'test') {
+      setActiveSection('ide');
+      setMaximizedPane('none');
+      setShowTerminalDesktop(true);
+      setMobilePane('terminal');
+      void handleRunTerminalCommand('test');
+      return;
+    }
+    if (action === 'run') {
+      const hasWebEntry =
+        activeFile?.language === 'html' ||
+        activeProject.nodes.some((n) => n.kind === 'file' && n.path.endsWith('.html'));
+      if (hasWebEntry) {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        setShowPreviewSplitDesktop(true);
+        setShowTerminalDesktop(true);
+        setMobilePane('preview');
+        void handleRunTerminalCommand(
+          activeFile?.language === 'html' ? `check ${activeFile.path}` : 'check',
+        );
+      } else {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        setShowTerminalDesktop(true);
+        setMobilePane('terminal');
+        void handleRunTerminalCommand('run');
+      }
+      return;
+    }
+    if (action === 'edit') {
+      setActiveSection('ide');
+      setMaximizedPane('none');
+      setMobilePane('editor');
+      return;
+    }
+    if (action === 'fix') {
+      const projectIssues: string[] = [];
+      for (const node of activeProject.nodes) {
+        if (node.kind !== 'file' || node.path.startsWith('dist/')) continue;
+        const diags = analyzeCodeDiagnostics(node.content || '', node.language || 'text');
+        for (const d of diags.slice(0, 4)) {
+          projectIssues.push(`${node.path}:${d.line} [${d.severity}] ${d.message}`);
+        }
+      }
+      const runtimeErrors = runtimeLogs
+        .filter((l) => l.level === 'error')
+        .slice(-5)
+        .map((l) => `runtime: ${l.text}`);
+      const allIssues = [...projectIssues, ...runtimeErrors].slice(0, 8);
+      setActiveSection('ide');
+      setMaximizedPane('none');
+      setShowAssistantDesktop(true);
+      setMobilePane('assistant');
+      void handleSendCodingPrompt(
+        allIssues.length
+          ? `Automatically fix all errors and issues across this project and return complete corrected FILE: blocks:\n${allIssues.join('\n')}`
+          : `Audit ${activeFile?.path || 'the workspace'}, fix any subtle bugs, improve layout responsiveness, and return complete updated FILE: blocks.`,
+        'text',
+      );
+      return;
+    }
+    if (action === 'build') {
+      setActiveSection('ide');
+      setMaximizedPane('none');
+      setShowTerminalDesktop(true);
+      setMobilePane('terminal');
+      void handleRunTerminalCommand('build');
+      return;
+    }
+    if (action === 'download') {
+      void handleExportZip();
+    }
+  };
+
   const isDark = studioState.settings.themeMode === 'dark';
 
   const explorerNode = (
@@ -1170,6 +1336,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }
       onConsoleEvent={handleConsoleEvent}
       onClearConsole={handleClearConsole}
+      onQuickAction={handleQuickStudioAction}
     />
   );
 
@@ -1261,13 +1428,13 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       aria-label="DARK MASK AI Developer Office & Coding Studio"
       className={`${isDark ? 'dark' : ''} fixed inset-0 z-[75] flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-100 dark:bg-[#050811] text-slate-900 dark:text-slate-100`}
     >
-      {/* Top Developer Office Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] px-2.5 sm:px-4 py-2 shrink-0">
+      {/* Top 3D Cyber Coding Studio Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-cyan-500/20 bg-white dark:bg-[#050914] px-2.5 sm:px-4 py-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
-            aria-label="Toggle Office sections menu"
+            aria-label="Toggle Coding Studio sections menu"
             className="inline-flex lg:hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
           >
             {mobileNavOpen ? <X size={16} /> : <Menu size={16} />}
@@ -1290,7 +1457,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="font-display text-xs sm:text-sm font-bold tracking-wide truncate">
-                  AI DEVELOPER OFFICE
+                  AI CODING STUDIO
                 </h1>
                 <span className="hidden md:inline-block text-[10px] font-mono text-cyan-600 dark:text-cyan-400">
                   by SK Sefa Official
@@ -1303,14 +1470,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           </div>
         </div>
 
-        {/* Workspace Controls */}
+        {/* Cyber Engineering Action Controls: Call AI, TEST, RUN, EDIT, FIX, BUILD, DOWNLOAD */}
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setActiveSection('voice-call')}
-            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-mono font-bold cursor-pointer ${
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap ${
               callState !== 'disconnected'
-                ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 animate-pulse'
+                ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
                 : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/22'
             }`}
           >
@@ -1324,17 +1491,27 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             type="button"
             onClick={handleSaveProject}
             title="Save Project"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
           >
-            <Save size={13} />
+            <Save size={12} />
             <span className="hidden md:inline">Save</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleQuickStudioAction('test')}
+            title="Test Project & Diagnostics"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
+          >
+            <TestTube2 size={12} />
+            <span>TEST</span>
           </button>
 
           {terminalRunning ? (
             <button
               type="button"
               onClick={() => workerAbortRef.current?.()}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 text-[11px] font-mono font-semibold text-rose-700 dark:text-rose-200 cursor-pointer"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 text-[11px] font-mono font-semibold text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
             >
               <Square size={12} />
               <span>Stop</span>
@@ -1342,64 +1519,54 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           ) : (
             <button
               type="button"
-              onClick={() => {
-                setActiveSection('ide');
-                setShowTerminalDesktop(true);
-                if (activeFile?.language === 'html') {
-                  setMobilePane('preview');
-                  setShowPreviewSplitDesktop(true);
-                  void handleRunTerminalCommand(`check ${activeFile.path}`);
-                } else {
-                  setMobilePane('terminal');
-                  void handleRunTerminalCommand('run');
-                }
-              }}
-              title="Run Active File"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+              onClick={() => handleQuickStudioAction('run')}
+              title="Run Active File & Live Preview"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
             >
               <Play size={12} />
-              <span>Run</span>
+              <span>RUN</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => {
-              setActiveSection('ide');
-              setShowTerminalDesktop(true);
-              setMobilePane('terminal');
-              void handleRunTerminalCommand('build');
-            }}
-            title="Build Project"
-            className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+            onClick={() => handleQuickStudioAction('edit')}
+            title="Open Code Editor"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
+          >
+            <Pencil size={12} />
+            <span>EDIT</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleQuickStudioAction('fix')}
+            disabled={aiBusy}
+            title="Fix Errors & Optimize with AI"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2 text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            <Wrench size={12} />
+            <span>FIX</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleQuickStudioAction('build')}
+            title="Build Project Bundle"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
           >
             <Hammer size={12} />
-            <span>Build</span>
+            <span>BUILD</span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setActiveSection('ide');
-              setShowTerminalDesktop(true);
-              setMobilePane('terminal');
-              void handleRunTerminalCommand('test');
-            }}
-            title="Run Tests"
-            className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
-          >
-            <TestTube2 size={12} />
-            <span>Test</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportZip}
+            onClick={() => handleQuickStudioAction('download')}
             title="Download Complete Project ZIP"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-[11px] font-mono font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 cursor-pointer"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-[11px] font-mono font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
           >
             <Download size={12} />
-            <span className="hidden sm:inline">ZIP</span>
+            <span>DOWNLOAD</span>
           </button>
 
           {/* Desktop IDE Pane Toggles (only when in Code IDE section) */}
@@ -1524,7 +1691,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 </span>
               )}
               {sec.id === 'voice-call' && callState !== 'disconnected' && (
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
               )}
             </button>
           );
@@ -1563,7 +1730,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       {callState !== 'disconnected' && activeSection !== 'voice-call' && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/35 bg-emerald-500/12 px-4 py-1.5 text-xs font-mono shrink-0">
           <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <PhoneCall size={13} className="text-emerald-500 shrink-0" />
             <span className="font-bold">AI CALL ACTIVE</span>
             <span className="tabular-nums">{formatCallDuration(callSeconds)}</span>
             <span className="hidden sm:inline text-emerald-700/80 dark:text-emerald-300/80">
@@ -1637,7 +1804,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                     </span>
                   )}
                   {sec.id === 'voice-call' && callState !== 'disconnected' && (
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
                   )}
                 </button>
               );
@@ -1854,7 +2021,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                         <Icon size={15} />
                         <span>{tab.label}</span>
                         {tab.id === 'assistant' && voiceListening && (
-                          <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                          <span className="text-[9px] font-mono text-rose-500">MIC</span>
                         )}
                       </button>
                     );

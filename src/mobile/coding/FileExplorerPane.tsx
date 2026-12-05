@@ -200,6 +200,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             >
               <option value="web-app">HTML / CSS / JS Web App</option>
               <option value="portfolio-site">Personal Website (Portfolio)</option>
+              <option value="admin-dashboard">Cyber Admin Dashboard</option>
+              <option value="management-system">Inventory &amp; Ops Management</option>
+              <option value="login-system">Secure Auth &amp; Login System</option>
               <option value="python-cli">Python Script</option>
               <option value="java-cli">Java Console App</option>
               <option value="c-app">C Program</option>

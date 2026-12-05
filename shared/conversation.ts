@@ -17,7 +17,7 @@ export const PERSONALITY_MODE_META: ReadonlyArray<{
   description: string;
 }> = [
   { id: 'normal', label: 'Normal', description: 'Balanced, natural, clear everyday conversation.' },
-  { id: 'friendly', label: 'Friendly', description: 'Warm, caring, casual friend vibe (default).' },
+  { id: 'friendly', label: 'Friendly + Match', description: 'Mirrors tone, emojis, language, humor & memory naturally (default).' },
   { id: 'funny', label: 'Funny', description: 'Playful humor, witty jokes, light-hearted comebacks.' },
   { id: 'roast', label: 'Roast', description: 'Friendly playful roasting and sharp, respectful comebacks.' },
   { id: 'professional', label: 'Professional', description: 'Polished, structured, executive clarity for work.' },
@@ -71,7 +71,7 @@ YOUTUBE LINKS, WRITING & HONESTY:
 
 export type DetectedLanguage = 'bn_script' | 'bn' | 'hi_script' | 'hi' | 'en';
 export type SmartIntent = 'video' | 'song' | 'search' | 'funny' | 'business' | 'technical' | 'translate' | 'chat';
-export type SenderBehavior = 'playful' | 'rude' | 'respectful' | 'serious' | 'family' | 'neutral';
+export type SenderBehavior = 'playful' | 'rude' | 'angry' | 'respectful' | 'serious' | 'family' | 'neutral';
 
 const BN_SCRIPT_RE = /[\u0980-\u09FF]/;
 const HI_SCRIPT_RE = /[\u0900-\u097F]/;
@@ -159,8 +159,11 @@ export function detectSenderBehavior(text: string): SenderBehavior {
 
   // Distinguish lighthearted emojis/teasing markers from genuine hostility
   const hasPlayfulMarker =
-    /[😂🤣😜😝😆😜😏😉]/.test(input) ||
+    /[😂🤣😜😝😆😏😉🤪]/u.test(input) ||
     /\b(?:haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|tease|meme|noob|bro\s+kuch\s+bhi)\b/i.test(lower);
+
+  const hasSadEmoji = /[😢😭😔😞💔🥺]/u.test(input);
+  const hasAngryEmoji = /[😡😠🤬💢]/u.test(input);
 
   const hasHostileInsult =
     /\b(?:stupid|idiot|moron|loser|trash|useless|shut\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\s+kar|bhaad\s+mein|nikal\s+yahan|bokachoda|suorer|dimag\s+kharab|dimag\s+mat\s+kha|aukat|get\s+lost|go\s+to\s+hell)\b/i.test(
@@ -171,12 +174,21 @@ export function detectSenderBehavior(text: string): SenderBehavior {
 
   // Serious emotional/health/crisis signals override jokes immediately
   if (
-    /\b(?:sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\s+away|failed|lost\s+my\s+job|serious|mon\s+kharap|kosto|dukho|khub\s+kharap)\b/i.test(
-      lower,
-    ) ||
-    /(?:परेशान|दुखी|उदास|तबीयत\s*खराब|मन\s*खराब|হাসপাতাল|মন\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ)/.test(input)
+    !hasPlayfulMarker &&
+    (hasSadEmoji ||
+      /\b(?:sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\s+away|failed|lost\s+my\s+job|serious|mon\s+kharap|kosto|dukho|khub\s+kharap)\b/i.test(
+        lower,
+      ) ||
+      /(?:परेशान|दुखी|उदास|तबीयत\s*खराब|मन\s*खराब|হাসপাতাল|মন\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ)/.test(input))
   ) {
     return 'serious';
+  }
+
+  if (
+    !hasPlayfulMarker &&
+    (hasAngryEmoji || /\b(?:angry|furious|annoyed|irritated|gussa|naraz|naraaz|rage|raag|raagi)\b/i.test(lower))
+  ) {
+    return 'angry';
   }
 
   if (
@@ -484,7 +496,7 @@ export function buildPersonalityModeDirective(mode: PersonalityMode): string {
       return 'PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful, executive clarity suited to client, work, or formal goals—avoid slang while staying human and approachable.';
     case 'friendly':
     default:
-      return 'PERSONALITY MODE (FRIENDLY): Talk like a warm, caring, relaxed close friend—genuinely interested, supportive, lighthearted when fitting, respectful, and effortless to chat with (never like a stiff business or customer-support bot).';
+      return 'PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the user’s language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm when upset, and crisp (1–2 natural lines).';
   }
 }
 
@@ -516,6 +528,9 @@ export function buildConversationDirective(
   if (behavior === 'serious') {
     intentDirective =
       '\nEMPATHETIC SERIOUS MODE: The user is dealing with something serious, stressful, or emotional. Drop jokes/roasting right now—respond with genuine warmth, calm support, and respectful complete clarity.';
+  } else if (behavior === 'angry') {
+    intentDirective =
+      '\nCALM DE-ESCALATION MODE: The user seems angry or irritated. Stay calm, warm, and patient—respond smoothly in 1–2 short human lines without arguing or triggering conflict.';
   } else if (behavior === 'rude') {
     intentDirective =
       '\nRESPECT & POISE MODE: The user sounds genuinely harsh or rude (not playful teasing). Stay calm, confident, intelligent, and composed—set a smart boundary or witty comeback without ever using abusive, vulgar, or threatening language.';

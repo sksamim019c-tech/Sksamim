@@ -2,8 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Box,
   Code2,
   Download,
+  EyeOff,
   FileCode2,
   FolderUp,
   Globe,
@@ -13,6 +15,7 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
+import { CyberScene3D, type CyberSceneMode } from './CyberScene3D';
 import { analyzeCodeDiagnostics } from './diagnostics';
 import type {
   OfficeSectionId,
@@ -43,6 +46,24 @@ const STARTER_CARDS: Array<{
   desc: string;
   defaultName: string;
 }> = [
+  {
+    template: 'admin-dashboard',
+    title: 'Cyber Admin Dashboard',
+    desc: 'Futuristic obsidian & cyan operations dashboard with live charts, audit logs, and role controls.',
+    defaultName: 'Cyber Admin Dashboard',
+  },
+  {
+    template: 'management-system',
+    title: 'Management System',
+    desc: 'Interactive task & inventory tracker with SQL schema, local persistence, and live filters.',
+    defaultName: 'Ops Management System',
+  },
+  {
+    template: 'login-system',
+    title: 'Secure Auth Portal',
+    desc: 'Cyber authentication portal with validation, session token preview, and auth SQL schema.',
+    defaultName: 'Cyber Auth Portal',
+  },
   {
     template: 'portfolio-site',
     title: 'Personal Website',
@@ -82,8 +103,9 @@ const STARTER_CARDS: Array<{
 ];
 
 const QUICK_AI_BUILDS = [
+  'Build a complete 3D-inspired Cyber Admin Dashboard with sidebar navigation, revenue & user charts, user management table, and schema.sql.',
+  'Create a complete secure Login + Registration + Role Dashboard portal in HTML, CSS, JS, and SQL.',
   'Create a sleek personal portfolio website with dark & cyan studio theme, projects showcase, skills section, and working contact form.',
-  'Build a modern SaaS product landing page with pricing toggle, FAQ accordion, and responsive mobile menu.',
   'Inspect my current files, clean up the UI layout, fix any bugs, and optimize mobile responsiveness.',
 ];
 
@@ -104,6 +126,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
   const [aiPrompt, setAiPrompt] = useState('');
   const [inspectAfterUpload, setInspectAfterUpload] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
+  const [showCyberStage, setShowCyberStage] = useState(true);
 
   const filesRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
@@ -145,66 +168,88 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
     onBuildWithAi(trimmed);
   };
 
+  const cyberMode: CyberSceneMode = aiBusy
+    ? 'generating'
+    : stats.errors > 0 || stats.runtimeErrors > 0
+      ? 'error'
+      : 'idle';
+
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#050811] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
+    <div className="h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-5">
-        {/* Workspace Hero Header */}
-        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 sm:p-5">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-400">
-                DARK MASK AI · PERSONAL ENGINEERING OFFICE
+        {/* Workspace Hero Header + 3D Cyber Neural Core */}
+        <section className="rounded-2xl border border-slate-200 dark:border-cyan-500/25 bg-white dark:bg-[#060b16] p-4 sm:p-5 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+            <div className={`${showCyberStage ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3 min-w-0`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-400">
+                  DARK MASK AI · 3D CYBER CODING STUDIO
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCyberStage((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-cyan-500/30 bg-slate-100 dark:bg-cyan-500/10 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-cyan-200 hover:border-cyan-400 cursor-pointer"
+                >
+                  {showCyberStage ? <EyeOff size={11} /> : <Box size={11} />}
+                  <span>{showCyberStage ? 'Hide 3D Stage' : 'Show 3D Stage'}</span>
+                </button>
               </div>
               <h2 className="font-display text-lg sm:text-xl font-bold truncate">
                 {activeProject.name}
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Direct AI Voice Call developer, multi-file IDE, instant preview sandbox, package manager, debugger, and ZIP/HTML release tools.
+                Full-stack 3D cyber development environment with visible multi-file code generation, live website preview, AI voice engineer, debugger, and instant ZIP/HTML release tools.
               </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('voice-call')}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-500/18 px-3.5 py-2 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/28 cursor-pointer whitespace-nowrap"
+                >
+                  <PhoneCall size={15} />
+                  <span>Start AI Voice Call</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('ide')}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                >
+                  <Code2 size={14} />
+                  <span>Open IDE</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('preview')}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer whitespace-nowrap"
+                >
+                  <Globe size={14} />
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onExportDistHtml}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                >
+                  <Download size={14} />
+                  <span>Dist HTML</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onExportZip}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                >
+                  <Archive size={14} />
+                  <span>Export ZIP</span>
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onNavigateSection('voice-call')}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-500/18 px-3.5 py-2 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/28 cursor-pointer"
-              >
-                <PhoneCall size={15} />
-                <span>Start AI Voice Call</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateSection('ide')}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500/45 cursor-pointer"
-              >
-                <Code2 size={14} />
-                <span>Open IDE</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateSection('preview')}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
-              >
-                <Globe size={14} />
-                <span>Preview</span>
-              </button>
-              <button
-                type="button"
-                onClick={onExportDistHtml}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer"
-              >
-                <Download size={14} />
-                <span>Dist HTML</span>
-              </button>
-              <button
-                type="button"
-                onClick={onExportZip}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer"
-              >
-                <Archive size={14} />
-                <span>Export ZIP</span>
-              </button>
-            </div>
+            {showCyberStage && (
+              <div className="lg:col-span-5">
+                <CyberScene3D mode={cyberMode} />
+              </div>
+            )}
           </div>
         </section>
 
