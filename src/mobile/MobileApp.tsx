@@ -2528,19 +2528,19 @@ export default function MobileApp() {
           </div>
           </header>
 
-          {/* FLIPKART-STYLE TOP SECTION BAR: AI Chat vs AI Developer Office */}
+          {/* TOP SECTION NAVIGATION: AI CHAT & AI CODING STUDIO */}
           <nav
             aria-label="Primary app sections"
-            className={`grid grid-cols-2 gap-1.5 rounded-xl border ${isDarkMode ? 'border-white/10 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'} p-1 shadow-md`}
+            className={`grid grid-cols-2 gap-2 rounded-2xl border ${isDarkMode ? 'border-cyan-500/25 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'} p-1.5 shadow-lg`}
           >
             <button
               type="button"
               aria-current={!showCodingStudio ? 'page' : undefined}
               onClick={() => setShowCodingStudio(false)}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-mono font-bold tracking-wide transition cursor-pointer ${
+              className={`cyber-3d-btn flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-mono font-bold tracking-wide cursor-pointer whitespace-nowrap ${
                 !showCodingStudio
-                  ? 'border-amber-400/45 bg-amber-400/15 text-amber-800 dark:text-amber-100'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
+                  ? 'border-amber-400/60 bg-amber-400/18 text-amber-800 dark:text-amber-100 cyber-3d-amber-glow'
+                  : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
               }`}
             >
               <Sparkles size={14} className="shrink-0 text-amber-500 dark:text-amber-300" />
@@ -2561,11 +2561,11 @@ export default function MobileApp() {
               }}
               aria-label="Open AI Coding Studio"
               title="Open AI Coding Studio"
-              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-cyan-500/45 bg-cyan-500/14 px-2.5 text-[11px] sm:text-xs font-mono font-bold tracking-wide text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/24 transition cursor-pointer"
+              className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-cyan-500/60 bg-cyan-500/18 px-3 text-[11px] sm:text-xs font-mono font-bold tracking-wide text-cyan-800 dark:text-cyan-100 hover:bg-cyan-500/28 cursor-pointer whitespace-nowrap"
             >
               <Code2 size={14} className="shrink-0 text-cyan-600 dark:text-cyan-300" />
               <span className="truncate">AI CODING STUDIO</span>
-              <ArrowRight size={13} className="shrink-0 opacity-80" />
+              <ArrowRight size={13} className="shrink-0 opacity-85" />
             </button>
           </nav>
         </div>

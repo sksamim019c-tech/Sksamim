@@ -254,8 +254,8 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
     return [...diags, ...checkBalancedDelimiters(text, 'Python')];
   }
 
-  if (language === 'css' || language === 'java' || language === 'c' || language === 'cpp') {
-    const label = language === 'cpp' ? 'C++' : language.toUpperCase();
+  if (language === 'css' || language === 'java' || language === 'kotlin' || language === 'c' || language === 'cpp') {
+    const label = language === 'cpp' ? 'C++' : language === 'kotlin' ? 'Kotlin' : language.toUpperCase();
     const diags = checkBalancedDelimiters(text, label);
     if (language === 'c' || language === 'cpp') {
       const lines = text.split('\n');

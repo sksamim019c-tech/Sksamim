@@ -67,6 +67,12 @@ test('code diagnostics and formatter work across supported languages', () => {
   const cppDiags = analyzeCodeDiagnostics(cppBad, 'cpp');
   assert.ok(cppDiags.some((d) => d.message.includes('Unclosed "{"')));
 
+  const ktBad = 'fun main() {\n  println("hi"\n';
+  const ktDiags = analyzeCodeDiagnostics(ktBad, 'kotlin');
+  assert.ok(ktDiags.some((d) => d.message.includes('Unclosed "("')));
+  const formattedKt = formatCodeForLanguage('fun main(){if(true){println("ok")}}', 'kotlin', 2);
+  assert.ok(formattedKt.includes('\n'));
+
   const sqlBad = 'CREATE TABLE users (id INTEGER PRIMARY KEY';
   const sqlDiags = analyzeCodeDiagnostics(sqlBad, 'sql');
   assert.ok(sqlDiags.some((d) => d.severity === 'error'));
@@ -270,7 +276,7 @@ test('Android MainActivity exposes isolated coding studio & live voice bridge wi
   assert.ok(mainJava.includes('@JavascriptInterface public void exportCodingFile('));
   assert.ok(mainJava.includes('@JavascriptInterface public void startCodingLive('));
   assert.ok(mainJava.includes('3D CYBER AI CODING STUDIO'));
-  assert.ok(mainJava.includes('frame-src \'self\' data: blob:'));
+  assert.ok(mainJava.includes("frame-src 'self' data: blob:"));
 
   // Enforce Java 8 source compatibility (-source 8 -target 8 in build-android.mjs)
   assert.ok(!/\bvar\s+[a-zA-Z_]/.test(mainJava), 'Must not use Java 10+ var keyword');
@@ -278,10 +284,12 @@ test('Android MainActivity exposes isolated coding studio & live voice bridge wi
   assert.ok(!/\.isBlank\(/.test(mainJava), 'Must not use Java 11+ String.isBlank()');
 });
 
-test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonomous visible code flow, and cyber templates exist cleanly', () => {
+test('3D Cyber AI Coding Studio shell, WhatsApp-style bottom dock, 3D metallic controls, Kotlin editor, and cyber templates exist cleanly', () => {
   const mobileApp = fs.readFileSync(path.resolve('src/mobile/MobileApp.tsx'), 'utf8');
   const serverSource = fs.readFileSync(path.resolve('server.ts'), 'utf8');
   const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
+  const editorSource = fs.readFileSync(path.resolve('src/mobile/coding/CodeEditorPane.tsx'), 'utf8');
+  const voicePaneSource = fs.readFileSync(path.resolve('src/mobile/coding/VoiceCallPane.tsx'), 'utf8');
   const cyber3dSource = fs.readFileSync(path.resolve('src/mobile/coding/CyberScene3D.tsx'), 'utf8');
   const previewSource = fs.readFileSync(path.resolve('src/mobile/coding/PreviewPane.tsx'), 'utf8');
 
@@ -290,6 +298,7 @@ test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonom
   assert.ok(serverSource.includes('pathname === "/coding-live"'));
   assert.ok(serverSource.includes('office_workspace_action'));
   assert.ok(studioSource.includes('id="ai-coding-studio"'));
+  assert.ok(studioSource.includes('cyber-bottom-dock'));
   assert.ok(studioSource.includes('applyAiResponseAndVerify'));
   assert.ok(studioSource.includes('handleQuickStudioAction'));
   assert.ok(studioSource.includes('VoiceCallPane'));
@@ -298,9 +307,18 @@ test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonom
   assert.ok(studioSource.includes('PackagesAndBuildPane'));
 
   for (const label of ['TEST', 'RUN', 'EDIT', 'FIX', 'BUILD', 'DOWNLOAD']) {
-    assert.ok(studioSource.includes(`<span>${label}</span>`), `Studio header missing ${label}`);
+    assert.ok(studioSource.includes(`<span>${label}</span>`), `Studio missing ${label}`);
     assert.ok(previewSource.includes(`<span>${label}</span>`), `Preview toolbar missing ${label}`);
   }
+  for (const dockLabel of ['RUN', 'TEST', 'FIX', 'VOICE', 'CONTROLS']) {
+    assert.ok(studioSource.includes(`<span>${dockLabel}</span>`), `Bottom dock missing ${dockLabel}`);
+  }
+  assert.ok(studioSource.includes("callState !== 'disconnected' ? formatCallDuration(callSeconds) : 'LIVE CALL'"));
+  assert.ok(editorSource.includes('kotlinLanguage'));
+  assert.ok(editorSource.includes('onSaveProject'));
+  assert.ok(editorSource.includes('onQuickAiPrompt'));
+  assert.ok(voicePaneSource.includes('aria-label="Live AI Developer Call Bottom Controls"'));
+  assert.ok(voicePaneSource.includes('cyber-3d-btn'));
 
   // Three.js WebGL core includes software-GL handling, context loss guard, ResizeObserver, and full GPU disposal
   assert.ok(cyber3dSource.includes('isSoftwareWebGL'));
@@ -310,6 +328,9 @@ test('3D Cyber AI Coding Studio shell, Flipkart-style navigation button, autonom
   assert.ok(cyber3dSource.includes('renderer.dispose()'));
   assert.ok(cyber3dSource.includes('resizeObserver.disconnect()'));
   assert.ok(studioSource.includes("mobilePane === 'split'"));
+
+  const kotlinProj = createStarterProject('kotlin-android', 'Kotlin Screen');
+  assert.ok(kotlinProj.nodes.some((n) => n.path === 'app/MainActivity.kt' && n.language === 'kotlin'));
 
   // Cyber Admin Dashboard, Management System, and Login Portal templates generate multi-file workspaces
   for (const tpl of ['admin-dashboard', 'management-system', 'login-system'] as const) {

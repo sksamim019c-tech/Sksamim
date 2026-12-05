@@ -77,6 +77,12 @@ const STARTER_CARDS: Array<{
     defaultName: 'Interactive Web App',
   },
   {
+    template: 'kotlin-android',
+    title: 'Kotlin Android App',
+    desc: 'Modern Kotlin data models & Compose/Android service module with live syntax checking.',
+    defaultName: 'Kotlin Cyber Module',
+  },
+  {
     template: 'python-cli',
     title: 'Python Tool',
     desc: 'Clean Python entry module with requirements.txt package tracking.',

@@ -725,6 +725,55 @@ export function createStarterProject(
       ],
     };
   }
+  if (template === 'kotlin-android') {
+    return {
+      id,
+      name: customName?.trim() || 'Kotlin Android App',
+      template,
+      createdAt: now,
+      updatedAt: now,
+      openPaths: ['app/MainActivity.kt', 'README.md'],
+      activePath: 'app/MainActivity.kt',
+      nodes: [
+        { id: makeNodeId(), name: 'app', path: 'app', kind: 'folder', updatedAt: now },
+        {
+          id: makeNodeId(),
+          name: 'MainActivity.kt',
+          path: 'app/MainActivity.kt',
+          kind: 'file',
+          language: 'kotlin',
+          updatedAt: now,
+          content: [
+            'package com.sksefa.cyberstudio',
+            '',
+            'data class NodeStatus(val name: String, val signalPct: Int, val secured: Boolean)',
+            '',
+            'fun inspectNodes(nodes: List<NodeStatus>): String {',
+            '    val healthy = nodes.count { it.secured }',
+            '    return "Nodes online: $healthy/${nodes.size}"',
+            '}',
+            '',
+            'fun main() {',
+            '    val list = listOf(',
+            '        NodeStatus("Gateway-01", 96, true),',
+            '        NodeStatus("CyberCore-02", 89, true)',
+            '    )',
+            '    println(inspectNodes(list))',
+            '}',
+          ].join('\n'),
+        },
+        {
+          id: makeNodeId(),
+          name: 'README.md',
+          path: 'README.md',
+          kind: 'file',
+          language: 'markdown',
+          updatedAt: now,
+          content: '# Kotlin Android Module\n\nEdit `app/MainActivity.kt` or ask AI to add Jetpack Compose / Android features.\n',
+        },
+      ],
+    };
+  }
   if (template === 'python-cli') {
     return {
       id,

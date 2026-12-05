@@ -496,6 +496,7 @@ export async function executeOfficeWorkspaceAction(
         'admin-dashboard',
         'management-system',
         'login-system',
+        'kotlin-android',
         'python-cli',
         'java-cli',
         'c-app',

@@ -2,6 +2,7 @@ export type LanguageId =
   | 'html'
   | 'css'
   | 'javascript'
+  | 'kotlin'
   | 'python'
   | 'java'
   | 'c'
@@ -23,6 +24,7 @@ export type ProjectTemplateId =
   | 'admin-dashboard'
   | 'management-system'
   | 'login-system'
+  | 'kotlin-android'
   | 'python-cli'
   | 'java-cli'
   | 'c-app'
@@ -142,6 +144,7 @@ export const SUPPORTED_LANGUAGES: Array<{ id: LanguageId; label: string; ext: st
   { id: 'html', label: 'HTML5', ext: 'html' },
   { id: 'css', label: 'CSS3', ext: 'css' },
   { id: 'javascript', label: 'JavaScript', ext: 'js' },
+  { id: 'kotlin', label: 'Kotlin', ext: 'kt' },
   { id: 'python', label: 'Python', ext: 'py' },
   { id: 'java', label: 'Java', ext: 'java' },
   { id: 'c', label: 'C', ext: 'c' },
@@ -183,6 +186,7 @@ export function inferLanguageFromPath(path: string): LanguageId {
   if (lower.endsWith('.css') || lower.endsWith('.scss')) return 'css';
   if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.jsx')) return 'javascript';
   if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.kt') || lower.endsWith('.kts')) return 'kotlin';
   if (lower.endsWith('.java')) return 'java';
   if (lower.endsWith('.cpp') || lower.endsWith('.cc') || lower.endsWith('.cxx') || lower.endsWith('.hpp')) return 'cpp';
   if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';

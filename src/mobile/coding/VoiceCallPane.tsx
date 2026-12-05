@@ -240,86 +240,8 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
               </div>
             )}
 
-            {/* Primary Phone Call Controls */}
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-              {!isConnected ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={onStartCall}
-                    className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-emerald-500/60 bg-emerald-500/20 px-6 py-2.5 text-sm font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/30 transition cursor-pointer"
-                  >
-                    <PhoneCall size={18} />
-                    <span>Start Voice Call</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onToggleTurnVoiceFallback}
-                    className={`inline-flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-mono font-semibold transition cursor-pointer ${
-                      fallbackListening
-                        ? 'border-rose-500 bg-rose-500/20 text-rose-700 dark:text-rose-200'
-                        : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/45'
-                    }`}
-                  >
-                    {fallbackListening ? <MicOff size={15} /> : <Mic size={15} />}
-                    <span>{fallbackListening ? 'Stop Quick Voice' : 'Push-to-Talk Fallback'}</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={onToggleMicMute}
-                    aria-pressed={micMuted}
-                    className={`inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-mono font-semibold cursor-pointer ${
-                      micMuted
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                        : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-800 dark:text-slate-100'
-                    }`}
-                  >
-                    {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
-                    <span>{micMuted ? 'Unmute Mic' : 'Mute Mic'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onToggleSpeakerMute}
-                    aria-pressed={speakerMuted}
-                    className={`inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-mono font-semibold cursor-pointer ${
-                      speakerMuted
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                        : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-800 dark:text-slate-100'
-                    }`}
-                  >
-                    {speakerMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                    <span>{speakerMuted ? 'Speaker Off' : 'Speaker On'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onInterrupt}
-                    disabled={callState !== 'speaking'}
-                    className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/15 px-4 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Hand size={16} />
-                    <span>Interrupt</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onEndCall}
-                    className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-rose-500/60 bg-rose-600 px-5 py-2 text-xs font-mono font-bold text-white hover:bg-rose-500 cursor-pointer"
-                  >
-                    <PhoneOff size={16} />
-                    <span>End Call</span>
-                  </button>
-                </>
-              )}
-            </div>
-
             {/* Quick Voice Tasks */}
-            <div className="pt-3 text-left">
+            <div className="pt-2 text-left">
               <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-1.5">
                 Quick Directives (Say aloud or tap to send)
               </div>
@@ -329,7 +251,7 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
                     key={prompt}
                     type="button"
                     onClick={() => onSendCallNote(prompt)}
-                    className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0b1220] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/45 transition cursor-pointer"
+                    className="cyber-3d-btn rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0b1220] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/50 cursor-pointer"
                   >
                     {prompt}
                   </button>
@@ -338,8 +260,8 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
             </div>
           </div>
 
-          {/* Send Typed Clarification While On Call */}
-          <form onSubmit={handleSubmitNote} className="mt-4 flex w-full max-w-lg items-center gap-2 shrink-0">
+          {/* Send Typed Clarification */}
+          <form onSubmit={handleSubmitNote} className="mt-3 flex w-full max-w-lg items-center gap-2 shrink-0">
             <input
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
@@ -354,12 +276,95 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
               type="submit"
               disabled={!noteInput.trim()}
               aria-label="Send call instruction"
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-3.5 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/55 bg-cyan-500/20 px-3.5 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer"
             >
               <Send size={14} />
               <span>Send</span>
             </button>
           </form>
+        </div>
+
+        {/* Bottom-Anchored Voice Call Hardware Controls Bar (Matches Screenshot Placement) */}
+        <div
+          aria-label="Live AI Developer Call Bottom Controls"
+          className="border-t border-slate-200 dark:border-cyan-500/25 bg-slate-100/90 dark:bg-[#050914] px-3 py-2.5 shrink-0"
+        >
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {!isConnected ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onStartCall}
+                  className="cyber-3d-btn cyber-3d-emerald-glow inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-emerald-500/65 bg-emerald-500/22 px-5 py-2 text-xs sm:text-sm font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/32 cursor-pointer whitespace-nowrap"
+                >
+                  <PhoneCall size={17} />
+                  <span>Start Voice Call</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleTurnVoiceFallback}
+                  className={`cyber-3d-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl border px-4 py-2 text-xs font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                    fallbackListening
+                      ? 'border-rose-500/65 bg-rose-500/20 text-rose-700 dark:text-rose-200 cyber-3d-rose-glow'
+                      : 'border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 hover:border-cyan-500/50'
+                  }`}
+                >
+                  {fallbackListening ? <MicOff size={15} /> : <Mic size={15} />}
+                  <span>{fallbackListening ? 'Stop Quick Voice' : 'Push-to-Talk'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleMicMute}
+                  aria-pressed={micMuted}
+                  className={`cyber-3d-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                    micMuted
+                      ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200 cyber-3d-amber-glow'
+                      : 'border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {micMuted ? <MicOff size={15} /> : <Mic size={15} />}
+                  <span>{micMuted ? 'Unmute Mic' : 'Mute Mic'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleSpeakerMute}
+                  aria-pressed={speakerMuted}
+                  className={`cyber-3d-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                    speakerMuted
+                      ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200 cyber-3d-amber-glow'
+                      : 'border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {speakerMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  <span>{speakerMuted ? 'Speaker Off' : 'Speaker On'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onInterrupt}
+                  disabled={callState !== 'speaking'}
+                  className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/55 bg-cyan-500/18 px-3.5 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  <Hand size={15} />
+                  <span>Interrupt</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onEndCall}
+                  className="cyber-3d-btn cyber-3d-rose-glow inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-rose-500/70 bg-rose-600 px-4 py-2 text-xs font-mono font-bold text-white hover:bg-rose-500 cursor-pointer whitespace-nowrap"
+                >
+                  <PhoneOff size={15} />
+                  <span>End Call</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

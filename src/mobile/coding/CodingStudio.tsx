@@ -10,15 +10,16 @@ import {
   Hammer,
   LayoutDashboard,
   Menu,
+  Mic,
+  MicOff,
   Moon,
   Package,
-  PanelLeft,
-  PanelRight,
   Pencil,
   PhoneCall,
   PhoneOff,
   Play,
   Save,
+  SlidersHorizontal,
   SplitSquareHorizontal,
   Square,
   Sun,
@@ -141,15 +142,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     return studioState.terminalHistoryByProject[activeProject.id] || [];
   }, [studioState.terminalHistoryByProject, activeProject.id]);
 
-  // Unified AI Developer Office Navigation & Layout controls
-  const [activeSection, setActiveSection] = useState<OfficeSectionId>('dashboard');
+  // Unified AI Developer Coding Studio Navigation & Bottom Control Dock
+  const [activeSection, setActiveSection] = useState<OfficeSectionId>('ide');
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>('editor');
   const [maximizedPane, setMaximizedPane] = useState<MaximizedPane>('none');
   const [showExplorerDesktop, setShowExplorerDesktop] = useState(true);
   const [showAssistantDesktop, setShowAssistantDesktop] = useState(true);
   const [showPreviewSplitDesktop, setShowPreviewSplitDesktop] = useState(true);
-  const [showTerminalDesktop, setShowTerminalDesktop] = useState(true);
+  const [showTerminalDesktop, setShowTerminalDesktop] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
 
@@ -1292,6 +1294,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       activeFile={activeFile}
       settings={studioState.settings}
       jumpRequest={jumpRequest}
+      aiBusy={aiBusy}
       isMaximized={maximizedPane === 'editor'}
       onToggleMaximize={() =>
         setMaximizedPane((m) => (m === 'editor' ? 'none' : 'editor'))
@@ -1335,7 +1338,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         const res = await exportSingleProjectFile(node);
         showToast(res.message);
       }}
+      onSaveProject={handleSaveProject}
       onAskAiFix={handleAskAiFix}
+      onQuickAiPrompt={(promptText) => void handleSendCodingPrompt(promptText, 'text')}
     />
   );
 
@@ -1440,30 +1445,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       aria-label="DARK MASK AI Developer Office & Coding Studio"
       className={`${isDark ? 'dark' : ''} fixed inset-0 z-[75] flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-100 dark:bg-[#050811] text-slate-900 dark:text-slate-100`}
     >
-      {/* Top 3D Cyber Coding Studio Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-cyan-500/20 bg-white dark:bg-[#050914] px-2.5 sm:px-4 py-2 shrink-0">
+      {/* Clean Minimal Cyber Top Bar (Zero scattered action or voice buttons on top) */}
+      <header className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-cyan-500/20 bg-white dark:bg-[#050914] px-2.5 sm:px-4 py-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen((v) => !v)}
-            aria-label="Toggle Coding Studio sections menu"
-            className="inline-flex lg:hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-          >
-            {mobileNavOpen ? <X size={16} /> : <Menu size={16} />}
-          </button>
-
           <button
             type="button"
             onClick={handleCloseOffice}
             aria-label="Back to AI Chat"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-2.5 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer shrink-0"
+            className="cyber-3d-btn inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0d1526] px-2.5 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <ArrowLeft size={14} />
-            <span className="hidden sm:inline">AI Chat</span>
+            <span className="hidden sm:inline">AI CHAT</span>
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 shrink-0">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 shrink-0">
               <Code2 size={16} />
             </div>
             <div className="min-w-0">
@@ -1482,174 +1478,46 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           </div>
         </div>
 
-        {/* Cyber Engineering Action Controls: Call AI, TEST, RUN, EDIT, FIX, BUILD, DOWNLOAD */}
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveSection('voice-call')}
-            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap ${
-              callState !== 'disconnected'
-                ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/22'
-            }`}
-          >
-            <PhoneCall size={12} />
-            <span className="tabular-nums">
-              {callState !== 'disconnected' ? `Call ${formatCallDuration(callSeconds)}` : 'Call AI'}
-            </span>
-          </button>
+        {/* Clean Top-Right Workspace Mode Switcher + Theme */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex lg:hidden items-center gap-1 rounded-xl border border-slate-200 dark:border-cyan-500/25 bg-slate-100 dark:bg-[#080d1a] p-0.5">
+            {(
+              [
+                { id: 'editor', label: 'Code' },
+                { id: 'split', label: 'Split' },
+                { id: 'preview', label: 'Preview' },
+                { id: 'files', label: 'Files' },
+              ] as const
+            ).map((pane) => {
+              const isSelected = activeSection === 'ide' && mobilePane === pane.id;
+              return (
+                <button
+                  key={pane.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('ide');
+                    setMobilePane(pane.id);
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 border border-cyan-500/50'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {pane.label}
+                </button>
+              );
+            })}
+          </div>
 
           <button
             type="button"
-            onClick={handleSaveProject}
-            title="Save Project"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            aria-label="Toggle workspace menu"
+            className="cyber-3d-btn inline-flex lg:hidden h-8 w-8 items-center justify-center rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 cursor-pointer"
           >
-            <Save size={12} />
-            <span className="hidden md:inline">Save</span>
+            {mobileNavOpen ? <X size={15} /> : <Menu size={15} />}
           </button>
-
-          <button
-            type="button"
-            onClick={() => handleQuickStudioAction('test')}
-            title="Test Project & Diagnostics"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
-          >
-            <TestTube2 size={12} />
-            <span>TEST</span>
-          </button>
-
-          {terminalRunning ? (
-            <button
-              type="button"
-              onClick={() => workerAbortRef.current?.()}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 text-[11px] font-mono font-semibold text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
-            >
-              <Square size={12} />
-              <span>Stop</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => handleQuickStudioAction('run')}
-              title="Run Active File & Live Preview"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
-            >
-              <Play size={12} />
-              <span>RUN</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => handleQuickStudioAction('edit')}
-            title="Open Code Editor"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
-          >
-            <Pencil size={12} />
-            <span>EDIT</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleQuickStudioAction('fix')}
-            disabled={aiBusy}
-            title="Fix Errors & Optimize with AI"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2 text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-          >
-            <Wrench size={12} />
-            <span>FIX</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleQuickStudioAction('build')}
-            title="Build Project Bundle"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap"
-          >
-            <Hammer size={12} />
-            <span>BUILD</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleQuickStudioAction('download')}
-            title="Download Complete Project ZIP"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-[11px] font-mono font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
-          >
-            <Download size={12} />
-            <span>DOWNLOAD</span>
-          </button>
-
-          {/* Desktop IDE Pane Toggles (only when in Code IDE section) */}
-          {activeSection === 'ide' && (
-            <div className="hidden lg:flex items-center gap-1 border-l border-slate-200 dark:border-white/10 pl-1.5 ml-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMaximizedPane('none');
-                  setShowExplorerDesktop((v) => !v);
-                }}
-                title="Toggle File Explorer"
-                aria-pressed={showExplorerDesktop}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                  showExplorerDesktop
-                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                    : 'border-slate-200 dark:border-white/10 text-slate-500'
-                }`}
-              >
-                <PanelLeft size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMaximizedPane('none');
-                  setShowPreviewSplitDesktop((v) => !v);
-                }}
-                title="Toggle Website Preview Split"
-                aria-pressed={showPreviewSplitDesktop}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                  showPreviewSplitDesktop
-                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                    : 'border-slate-200 dark:border-white/10 text-slate-500'
-                }`}
-              >
-                <SplitSquareHorizontal size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMaximizedPane('none');
-                  setShowTerminalDesktop((v) => !v);
-                }}
-                title="Toggle Terminal"
-                aria-pressed={showTerminalDesktop}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                  showTerminalDesktop
-                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                    : 'border-slate-200 dark:border-white/10 text-slate-500'
-                }`}
-              >
-                <TerminalIcon size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMaximizedPane('none');
-                  setShowAssistantDesktop((v) => !v);
-                }}
-                title="Toggle AI Coding Assistant"
-                aria-pressed={showAssistantDesktop}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
-                  showAssistantDesktop
-                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                    : 'border-slate-200 dark:border-white/10 text-slate-500'
-                }`}
-              >
-                <PanelRight size={14} />
-              </button>
-            </div>
-          )}
 
           <button
             type="button"
@@ -1665,52 +1533,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               }))
             }
             aria-label="Toggle Coding Studio Dark/Light theme"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-slate-700 dark:text-amber-300 cursor-pointer"
+            className="cyber-3d-btn flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0d1526] text-slate-700 dark:text-amber-300 cursor-pointer"
           >
             {isDark ? <Sun size={14} /> : <Moon size={14} />}
           </button>
         </div>
       </header>
 
-      {/* Mobile Office Section Strip (scrolls cleanly on 375px phones) */}
-      <nav
-        aria-label="AI Developer Office sections mobile"
-        className="flex lg:hidden items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#070b14] px-2 py-1.5 shrink-0"
-      >
-        {OFFICE_SECTIONS.map((sec) => {
-          const Icon = sec.icon;
-          const active = activeSection === sec.id;
-          return (
-            <button
-              key={sec.id}
-              type="button"
-              onClick={() => {
-                setActiveSection(sec.id);
-                setMobileNavOpen(false);
-              }}
-              aria-current={active ? 'page' : undefined}
-              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-mono font-semibold cursor-pointer ${
-                active
-                  ? 'border-cyan-500/50 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200'
-                  : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Icon size={13} />
-              <span>{sec.shortLabel}</span>
-              {sec.id === 'debugger' && totalProjectIssues > 0 && (
-                <span className="font-mono text-[10px] text-rose-500 tabular-nums">
-                  {totalProjectIssues}
-                </span>
-              )}
-              {sec.id === 'voice-call' && callState !== 'disconnected' && (
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Optional Slide-Down Full Section Menu on Mobile */}
+      {/* Slide-Down Workspace Sections Menu on Mobile */}
       {mobileNavOpen && (
         <div className="lg:hidden border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080d18] p-2 grid grid-cols-2 gap-1.5 shrink-0">
           {OFFICE_SECTIONS.map((sec) => {
@@ -1724,10 +1554,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                   setActiveSection(sec.id);
                   setMobileNavOpen(false);
                 }}
-                className={`flex min-h-[42px] items-center gap-2 rounded-lg border px-3 text-xs font-mono font-semibold cursor-pointer ${
+                className={`cyber-3d-btn flex min-h-[40px] items-center gap-2 rounded-xl border px-3 text-xs font-mono font-semibold cursor-pointer ${
                   active
-                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
-                    : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    ? 'border-cyan-500/55 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                    : 'border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 <Icon size={14} />
@@ -1993,14 +1823,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 )}
               </div>
 
-              {/* Android Mobile & Compact Tablet IDE Pane Switcher */}
+              {/* Android Mobile & Compact Tablet IDE View — switches cleanly without duplicate bars */}
               <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden">
                 <div className="flex-1 min-h-0 overflow-hidden">
                   {mobilePane === 'files' && explorerNode}
                   {mobilePane === 'editor' && editorNode}
                   {mobilePane === 'split' && (
                     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-                      <div className="h-[52%] min-h-[160px] border-b border-slate-200 dark:border-cyan-500/25 overflow-hidden">
+                      <div className="h-[54%] min-h-[160px] border-b border-slate-200 dark:border-cyan-500/25 overflow-hidden">
                         {editorNode}
                       </div>
                       <div className="flex-1 min-h-[160px] overflow-hidden">
@@ -2012,49 +1842,301 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                   {mobilePane === 'terminal' && terminalNode}
                   {mobilePane === 'assistant' && assistantNode}
                 </div>
-
-                <nav
-                  aria-label="Coding Studio panes"
-                  className="grid grid-cols-6 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#060913] shrink-0"
-                >
-                  {(
-                    [
-                      { id: 'files', label: 'Files', icon: FolderTree },
-                      { id: 'editor', label: 'Code', icon: Code2 },
-                      { id: 'split', label: 'Split', icon: SplitSquareHorizontal },
-                      { id: 'preview', label: 'Preview', icon: Globe },
-                      { id: 'terminal', label: 'Term', icon: TerminalIcon },
-                      { id: 'assistant', label: 'AI Mic', icon: Bot },
-                    ] as const
-                  ).map((tab) => {
-                    const Icon = tab.icon;
-                    const active = mobilePane === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setMobilePane(tab.id)}
-                        aria-current={active ? 'page' : undefined}
-                        className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-mono font-semibold transition cursor-pointer ${
-                          active
-                            ? 'text-cyan-600 dark:text-cyan-300 bg-cyan-500/10'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        <Icon size={15} />
-                        <span>{tab.label}</span>
-                        {tab.id === 'assistant' && voiceListening && (
-                          <span className="text-[9px] font-mono text-rose-500">MIC</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </nav>
               </div>
             </>
           )}
         </div>
       </div>
+
+      {/* Live Voice Listening Feedback Bar anchored right above bottom controls */}
+      {(voiceListening || voicePartial || clarificationPrompt) && (
+        <div className="flex items-center justify-between gap-2 border-t border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-mono shrink-0">
+          <div className="min-w-0 truncate text-cyan-800 dark:text-cyan-200">
+            {clarificationPrompt
+              ? `Clarify: ${clarificationPrompt}`
+              : voicePartial
+                ? `Heard: "${voicePartial}"`
+                : 'Listening for your coding command...'}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (voiceListening) void toggleCodingMic(false);
+              setClarificationPrompt(null);
+            }}
+            className="cyber-3d-btn rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-1 text-[10px] font-bold text-rose-700 dark:text-rose-200 cursor-pointer shrink-0"
+          >
+            {voiceListening ? 'STOP MIC' : 'DISMISS'}
+          </button>
+        </div>
+      )}
+
+      {/* Slide-Up Cyber CONTROLS Panel (Save, Build, Download ZIP, Overview, Terminal, Assistant, Debugger) */}
+      {controlsOpen && (
+        <div
+          aria-label="Coding Studio Cyber Controls Drawer"
+          className="border-t border-cyan-500/30 bg-white/95 dark:bg-[#070c18]/98 px-3 py-3 space-y-2.5 shrink-0 backdrop-blur-xl"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-300">
+              Cyber Studio Controls &amp; Workspace Modules
+            </span>
+            <button
+              type="button"
+              onClick={() => setControlsOpen(false)}
+              className="rounded-lg p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              aria-label="Close Controls"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                handleQuickStudioAction('edit');
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Pencil size={13} className="text-cyan-500" />
+              <span>EDIT</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                handleSaveProject();
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Save size={13} className="text-emerald-500" />
+              <span>SAVE</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                handleQuickStudioAction('build');
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Hammer size={13} className="text-amber-500" />
+              <span>BUILD</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                handleQuickStudioAction('download');
+              }}
+              className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-cyan-500/55 bg-cyan-500/18 px-2 text-[11px] font-mono font-bold text-cyan-800 dark:text-cyan-200 cursor-pointer whitespace-nowrap"
+            >
+              <Download size={13} />
+              <span>DOWNLOAD</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                void handleExportDistHtml();
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Globe size={13} className="text-cyan-500" />
+              <span>DIST HTML</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('dashboard');
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <LayoutDashboard size={13} className="text-cyan-500" />
+              <span>3D CORE</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('ide');
+                setMobilePane('files');
+                setShowExplorerDesktop((v) => !v);
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <FolderTree size={13} className="text-cyan-500" />
+              <span>FILES</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('ide');
+                setMobilePane('terminal');
+                setShowTerminalDesktop((v) => !v);
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <TerminalIcon size={13} className="text-emerald-500" />
+              <span>TERMINAL</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('ide');
+                setMobilePane('assistant');
+                setShowAssistantDesktop((v) => !v);
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Bot size={13} className="text-cyan-500" />
+              <span>AI CHAT</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('ide');
+                setMobilePane('split');
+                setShowPreviewSplitDesktop((v) => !v);
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <SplitSquareHorizontal size={13} className="text-cyan-500" />
+              <span>SPLIT VIEW</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('debugger');
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Bug size={13} className={totalProjectIssues > 0 ? 'text-rose-500' : 'text-emerald-500'} />
+              <span>DEBUG ({totalProjectIssues})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                setActiveSection('packages');
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Package size={13} className="text-cyan-500" />
+              <span>PACKAGES</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* WhatsApp-Inspired Futuristic Bottom Control Panel: RUN · TEST · FIX · VOICE · LIVE CALL · CONTROLS */}
+      <footer
+        aria-label="AI Coding Studio Bottom Control Panel"
+        className="cyber-bottom-dock border-t border-slate-200 dark:border-cyan-500/30 bg-white/95 dark:bg-[#040812] px-1.5 sm:px-3 py-1.5 shrink-0"
+      >
+        <div className="mx-auto grid max-w-4xl grid-cols-6 gap-1 sm:gap-2">
+          {/* 1. RUN */}
+          {terminalRunning ? (
+            <button
+              type="button"
+              onClick={() => workerAbortRef.current?.()}
+              className="cyber-3d-btn cyber-3d-rose-glow flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border border-rose-500/65 bg-rose-500/20 px-1 text-[10px] font-mono font-bold text-rose-700 dark:text-rose-200 cursor-pointer"
+            >
+              <Square size={16} />
+              <span>STOP</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleQuickStudioAction('run')}
+              className="cyber-3d-btn cyber-3d-emerald-glow flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border border-emerald-500/55 bg-emerald-500/18 px-1 text-[10px] font-mono font-bold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+            >
+              <Play size={16} />
+              <span>RUN</span>
+            </button>
+          )}
+
+          {/* 2. TEST */}
+          <button
+            type="button"
+            onClick={() => handleQuickStudioAction('test')}
+            className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border border-cyan-500/50 bg-cyan-500/15 px-1 text-[10px] font-mono font-bold text-cyan-800 dark:text-cyan-200 cursor-pointer"
+          >
+            <TestTube2 size={16} />
+            <span>TEST</span>
+          </button>
+
+          {/* 3. FIX */}
+          <button
+            type="button"
+            onClick={() => handleQuickStudioAction('fix')}
+            disabled={aiBusy}
+            className="cyber-3d-btn cyber-3d-amber-glow flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border border-amber-500/55 bg-amber-500/16 px-1 text-[10px] font-mono font-bold text-amber-800 dark:text-amber-200 disabled:opacity-45 cursor-pointer"
+          >
+            <Wrench size={16} />
+            <span>FIX</span>
+          </button>
+
+          {/* 4. VOICE */}
+          <button
+            type="button"
+            onClick={() => void toggleCodingMic(false)}
+            aria-pressed={voiceListening}
+            className={`cyber-3d-btn flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border px-1 text-[10px] font-mono font-bold cursor-pointer ${
+              voiceListening
+                ? 'border-rose-500/75 bg-rose-500/24 text-rose-700 dark:text-rose-200 cyber-3d-rose-glow'
+                : 'border-sky-500/50 bg-sky-500/15 text-sky-800 dark:text-sky-200'
+            }`}
+          >
+            {voiceListening ? <MicOff size={16} /> : <Mic size={16} />}
+            <span>VOICE</span>
+          </button>
+
+          {/* 5. LIVE CALL */}
+          <button
+            type="button"
+            onClick={() => {
+              setControlsOpen(false);
+              setActiveSection((prev) => (prev === 'voice-call' ? 'ide' : 'voice-call'));
+            }}
+            aria-pressed={activeSection === 'voice-call' || callState !== 'disconnected'}
+            className={`cyber-3d-btn flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border px-1 text-[10px] font-mono font-bold cursor-pointer ${
+              callState !== 'disconnected'
+                ? 'border-emerald-500/75 bg-emerald-500/24 text-emerald-800 dark:text-emerald-200 cyber-3d-emerald-glow'
+                : activeSection === 'voice-call'
+                  ? 'border-cyan-500/65 bg-cyan-500/22 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                  : 'border-indigo-500/45 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200'
+            }`}
+          >
+            <PhoneCall size={16} />
+            <span className="tabular-nums truncate max-w-full">
+              {callState !== 'disconnected' ? formatCallDuration(callSeconds) : 'LIVE CALL'}
+            </span>
+          </button>
+
+          {/* 6. CONTROLS */}
+          <button
+            type="button"
+            onClick={() => setControlsOpen((v) => !v)}
+            aria-expanded={controlsOpen}
+            className={`cyber-3d-btn flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border px-1 text-[10px] font-mono font-bold cursor-pointer ${
+              controlsOpen
+                ? 'border-cyan-500/70 bg-cyan-500/24 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                : 'border-slate-300 dark:border-white/20 bg-slate-100 dark:bg-[#0d1526] text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <SlidersHorizontal size={16} />
+            <span>CONTROLS</span>
+          </button>
+        </div>
+      </footer>
     </section>
   );
 };

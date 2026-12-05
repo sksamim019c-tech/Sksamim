@@ -147,6 +147,7 @@ export function formatCodeForLanguage(
   if (
     language === 'css' ||
     language === 'javascript' ||
+    language === 'kotlin' ||
     language === 'java' ||
     language === 'c' ||
     language === 'cpp'

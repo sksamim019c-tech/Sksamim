@@ -50,7 +50,9 @@ import {
   Maximize2,
   Minimize2,
   Redo2,
+  Save,
   Search,
+  Send,
   Sparkles,
   Undo2,
   Wand2,
@@ -96,6 +98,35 @@ const sqlLanguage = StreamLanguage.define({
   },
 });
 
+const kotlinKeywords = new Set([
+  'package', 'import', 'fun', 'val', 'var', 'class', 'object', 'interface',
+  'data', 'sealed', 'enum', 'annotation', 'companion', 'suspend', 'inline',
+  'when', 'if', 'else', 'for', 'while', 'do', 'return', 'break', 'continue',
+  'try', 'catch', 'finally', 'throw', 'override', 'open', 'abstract', 'final',
+  'private', 'protected', 'public', 'internal', 'null', 'true', 'false',
+  'this', 'super', 'is', 'in', 'as', 'by', 'typealias', 'init', 'constructor',
+]);
+
+const kotlinLanguage = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.match('//')) {
+      stream.skipToEnd();
+      return 'comment';
+    }
+    if (stream.match(/^@[a-zA-Z_][a-zA-Z0-9_]*/)) return 'meta';
+    if (stream.match(/"(?:\\.|[^"])*"/)) return 'string';
+    if (stream.match(/'(?:\\.|[^'])*'/)) return 'string';
+    if (stream.match(/^\d+(?:\.\d+)?[fFLu]?/)) return 'number';
+    if (stream.match(/^[A-Z][a-zA-Z0-9_]*/)) return 'typeName';
+    if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_]*/)) {
+      return kotlinKeywords.has(stream.current()) ? 'keyword' : 'variableName';
+    }
+    stream.next();
+    return null;
+  },
+});
+
 function languageExtension(lang: LanguageId): Extension {
   switch (lang) {
     case 'html':
@@ -104,6 +135,8 @@ function languageExtension(lang: LanguageId): Extension {
       return css();
     case 'javascript':
       return javascript({ jsx: true, typescript: true });
+    case 'kotlin':
+      return kotlinLanguage;
     case 'python':
       return python();
     case 'java':
@@ -208,6 +241,7 @@ interface CodeEditorPaneProps {
   activeFile: StudioNode | null;
   settings: StudioSettings;
   isMaximized?: boolean;
+  aiBusy?: boolean;
   onToggleMaximize?: () => void;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
@@ -216,7 +250,9 @@ interface CodeEditorPaneProps {
   onUpdateSettings: (patch: Partial<StudioSettings>) => void;
   onSelectionChange: (selectedText: string) => void;
   onDownloadFile: (node: StudioNode) => void;
+  onSaveProject?: () => void;
   onAskAiFix: (diagnostics: CodeDiagnostic[]) => void;
+  onQuickAiPrompt?: (prompt: string) => void;
   jumpRequest?: { path: string; line: number; nonce: number } | null;
 }
 
@@ -225,6 +261,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   activeFile,
   settings,
   isMaximized,
+  aiBusy,
   onToggleMaximize,
   onSelectTab,
   onCloseTab,
@@ -233,7 +270,9 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   onUpdateSettings,
   onSelectionChange,
   onDownloadFile,
+  onSaveProject,
   onAskAiFix,
+  onQuickAiPrompt,
   jumpRequest,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -252,7 +291,9 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const lintCompartment = useRef(new Compartment());
 
   const [copied, setCopied] = useState(false);
+  const [savedPulse, setSavedPulse] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
+  const [quickPrompt, setQuickPrompt] = useState('');
 
   const diagnostics = useMemo(() => {
     if (!activeFile) return [];
@@ -447,7 +488,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       </div>
 
       {/* Editor Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-[#080c16] px-2.5 py-1.5 text-xs shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 dark:border-cyan-500/20 bg-slate-50/90 dark:bg-[#080c16] px-2.5 py-1.5 text-xs shrink-0">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
@@ -455,7 +496,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             disabled={!activeFile}
             title="Undo"
             aria-label="Undo edit"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 disabled:opacity-40 cursor-pointer"
           >
             <Undo2 size={14} />
           </button>
@@ -465,7 +506,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             disabled={!activeFile}
             title="Redo"
             aria-label="Redo edit"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 disabled:opacity-40 cursor-pointer"
           >
             <Redo2 size={14} />
           </button>
@@ -473,8 +514,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             type="button"
             onClick={handleFormat}
             disabled={!activeFile}
-            title="Format Code"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+            title="Auto Format Code"
+            className="cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] px-2.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 disabled:opacity-40 cursor-pointer"
           >
             <Wand2 size={13} />
             <span className="hidden sm:inline">Format</span>
@@ -483,8 +524,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             type="button"
             onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
             disabled={!activeFile}
-            title="Find & Replace"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+            title="Search & Replace"
+            className="cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] px-2.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 disabled:opacity-40 cursor-pointer"
           >
             <Search size={13} />
             <span className="hidden sm:inline">Find</span>
@@ -494,10 +535,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             onClick={() => onUpdateSettings({ wordWrap: !settings.wordWrap })}
             title="Toggle Word Wrap"
             aria-pressed={settings.wordWrap}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${
               settings.wordWrap
-                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
-                : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                ? 'border-cyan-500/55 bg-cyan-500/20 text-cyan-600 dark:text-cyan-300 cyber-3d-cyan-active'
+                : 'border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-600 dark:text-slate-300'
             }`}
           >
             <WrapText size={14} />
@@ -510,7 +551,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               aria-label="Syntax Language"
               value={activeFile.language || 'text'}
               onChange={(e) => onChangeLanguage(activeFile.path, e.target.value as LanguageId)}
-              className="h-8 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1424] px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 outline-none"
+              className="h-8 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1424] px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 outline-none"
             >
               {SUPPORTED_LANGUAGES.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -524,7 +565,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             aria-label="Editor Theme"
             value={settings.editorTheme}
             onChange={(e) => onUpdateSettings({ editorTheme: e.target.value as EditorThemeId })}
-            className="h-8 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1424] px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 outline-none"
+            className="h-8 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1424] px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 outline-none"
           >
             {EDITOR_THEMES.map((t) => (
               <option key={t.id} value={t.id}>
@@ -538,18 +579,34 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             onClick={handleCopy}
             disabled={!activeFile}
             title="Copy Code"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] px-2.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 disabled:opacity-40 cursor-pointer"
           >
             {copied ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
             <span className="hidden md:inline">{copied ? 'Copied' : 'Copy'}</span>
           </button>
+
+          {onSaveProject && (
+            <button
+              type="button"
+              onClick={() => {
+                onSaveProject();
+                setSavedPulse(true);
+                setTimeout(() => setSavedPulse(false), 1400);
+              }}
+              title="Save Files"
+              className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-2.5 text-[11px] font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+            >
+              <Save size={13} />
+              <span>{savedPulse ? 'Saved' : 'Save'}</span>
+            </button>
+          )}
 
           {activeFile && (
             <button
               type="button"
               onClick={() => onDownloadFile(activeFile)}
               title="Download File"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+              className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 cursor-pointer"
             >
               <Download size={13} />
             </button>
@@ -560,7 +617,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               type="button"
               onClick={onToggleMaximize}
               title={isMaximized ? 'Restore editor pane' : 'Maximize editor pane'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+              className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1526] text-slate-700 dark:text-slate-200 hover:border-cyan-500/50 cursor-pointer"
             >
               {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
@@ -568,13 +625,48 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
         </div>
       </div>
 
+      {/* Inline AI Code Command Strip — writes complete code straight into this editor */}
+      {onQuickAiPrompt && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = quickPrompt.trim();
+            if (!q || aiBusy) return;
+            setQuickPrompt('');
+            onQuickAiPrompt(q);
+          }}
+          className="flex items-center gap-1.5 border-b border-slate-200 dark:border-cyan-500/20 bg-white dark:bg-[#060b16] px-2.5 py-1.5 shrink-0"
+        >
+          <Sparkles size={13} className="text-cyan-500 shrink-0" />
+          <input
+            value={quickPrompt}
+            onChange={(e) => setQuickPrompt(e.target.value)}
+            placeholder={
+              aiBusy
+                ? 'Writing code directly into editor...'
+                : 'Tell AI what to build or edit (HTML, Kotlin, Java, Python, Website)...'
+            }
+            disabled={aiBusy}
+            className="min-w-0 flex-1 bg-transparent text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none"
+          />
+          <button
+            type="submit"
+            disabled={aiBusy || !quickPrompt.trim()}
+            className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-7 items-center gap-1 rounded-lg border border-cyan-500/55 bg-cyan-500/20 px-2.5 text-[10px] font-mono font-bold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            <Send size={11} />
+            <span>{aiBusy ? 'CODING' : 'GENERATE'}</span>
+          </button>
+        </form>
+      )}
+
       {/* Main CodeMirror Host */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
         {!activeFile ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
             <FileCode2 size={32} className="mb-2 opacity-50" />
             <p className="text-sm font-medium">Open a file from Explorer or create a new file</p>
-            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JavaScript, Python, Java, C, C++, and SQL</p>
+            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JavaScript, Kotlin, Java, Python, C, C++, and SQL</p>
           </div>
         ) : (
           <div ref={hostRef} className="h-full w-full" />

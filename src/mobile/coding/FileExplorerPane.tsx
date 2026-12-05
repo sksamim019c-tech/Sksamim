@@ -203,6 +203,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               <option value="admin-dashboard">Cyber Admin Dashboard</option>
               <option value="management-system">Inventory &amp; Ops Management</option>
               <option value="login-system">Secure Auth &amp; Login System</option>
+              <option value="kotlin-android">Kotlin Android Module</option>
               <option value="python-cli">Python Script</option>
               <option value="java-cli">Java Console App</option>
               <option value="c-app">C Program</option>
