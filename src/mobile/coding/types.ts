@@ -9,6 +9,7 @@ export type LanguageId =
   | 'cpp'
   | 'sql'
   | 'json'
+  | 'xml'
   | 'markdown'
   | 'text';
 
@@ -98,6 +99,73 @@ export interface TerminalEntry {
   text: string;
   at: number;
   cwd?: string;
+  failedCommand?: string;
+}
+
+export type VoiceConversationPhase =
+  | 'idle'
+  | 'listening'
+  | 'processing'
+  | 'understanding'
+  | 'generating'
+  | 'speaking'
+  | 'complete';
+
+export type TerminalPackageManager = 'npm' | 'pip' | 'pkg' | 'git' | 'shell' | 'github' | 'none';
+
+export interface TerminalDiscoveryItem {
+  name: string;
+  version: string;
+  description: string;
+  license: string;
+  homepage: string;
+  dependencies: string[];
+  installCommand: string;
+  runtimeCompatibility: string;
+}
+
+export interface TerminalDiscoveryResult {
+  ok: boolean;
+  manager: TerminalPackageManager;
+  trustedSource: string;
+  verified: boolean;
+  items: TerminalDiscoveryItem[];
+}
+
+export interface TerminalAiPlan {
+  id: string;
+  rawPrompt: string;
+  understoodIntent: string;
+  action: 'install' | 'search' | 'check' | 'setup' | 'update' | 'remove' | 'run' | 'explain' | 'command' | 'clarify';
+  packageManager: TerminalPackageManager;
+  packages: string[];
+  commands: string[];
+  explanation: string;
+  requiresConfirmation: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+  discovery?: TerminalDiscoveryResult | null;
+}
+
+export interface TerminalDownloadItem {
+  id: string;
+  label: string;
+  source: string;
+  progress: number;
+  status: 'queued' | 'verifying' | 'downloading' | 'installing' | 'completed' | 'failed' | 'cancelled';
+  detail?: string;
+  startedAt: number;
+}
+
+export interface TerminalInstallRecord {
+  id: string;
+  at: number;
+  manager: TerminalPackageManager;
+  packageName: string;
+  version?: string;
+  action: 'install' | 'update' | 'remove' | 'setup';
+  status: 'installed' | 'updated' | 'removed' | 'failed';
+  command: string;
+  note?: string;
 }
 
 export interface CodeDiagnostic {
@@ -151,7 +219,9 @@ export const SUPPORTED_LANGUAGES: Array<{ id: LanguageId; label: string; ext: st
   { id: 'cpp', label: 'C++', ext: 'cpp' },
   { id: 'sql', label: 'SQL', ext: 'sql' },
   { id: 'json', label: 'JSON', ext: 'json' },
+  { id: 'xml', label: 'XML', ext: 'xml' },
   { id: 'markdown', label: 'Markdown', ext: 'md' },
+  { id: 'text', label: 'Plain Text', ext: 'txt' },
 ];
 
 export const EDITOR_THEMES: Array<{ id: EditorThemeId; label: string; isDark: boolean }> = [
@@ -192,6 +262,7 @@ export function inferLanguageFromPath(path: string): LanguageId {
   if (lower.endsWith('.c') || lower.endsWith('.h')) return 'c';
   if (lower.endsWith('.sql')) return 'sql';
   if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.xml')) return 'xml';
   if (lower.endsWith('.md')) return 'markdown';
   return 'text';
 }

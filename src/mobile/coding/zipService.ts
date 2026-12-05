@@ -381,6 +381,18 @@ export function getSuggestedExtension(lang: string): string {
       return 'css';
     case 'html':
       return 'html';
+    case 'xml':
+      return 'xml';
+    case 'kotlin':
+      return 'kt';
+    case 'sql':
+      return 'sql';
+    case 'json':
+      return 'json';
+    case 'markdown':
+      return 'md';
+    case 'text':
+      return 'txt';
     default:
       return inferLanguageFromPath(`file.${lang}`) === 'text' ? 'txt' : lang;
   }

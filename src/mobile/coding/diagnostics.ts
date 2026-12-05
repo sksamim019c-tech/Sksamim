@@ -173,21 +173,22 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
     }
   }
 
-  if (language === 'html') {
+  if (language === 'html' || language === 'xml') {
     const voidTags = new Set([
       'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
       'link', 'meta', 'param', 'source', 'track', 'wbr',
     ]);
+    const isHtml = language === 'html';
     const diags: CodeDiagnostic[] = [];
     const stack: Array<{ tag: string; offset: number; line: number }> = [];
-    const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g;
+    const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9:_-]*)\b[^>]*>/g;
     let match: RegExpExecArray | null;
     while ((match = tagRegex.exec(text)) !== null) {
       const raw = match[0];
-      const tag = match[1].toLowerCase();
+      const tag = isHtml ? match[1].toLowerCase() : match[1];
       const offset = match.index;
       const line = text.slice(0, offset).split('\n').length;
-      if (raw.startsWith('<!') || voidTags.has(tag) || raw.endsWith('/>')) continue;
+      if (raw.startsWith('<!') || raw.startsWith('<?') || (isHtml && voidTags.has(tag)) || raw.endsWith('/>')) continue;
       if (raw.startsWith('</')) {
         const top = stack[stack.length - 1];
         if (!top || top.tag !== tag) {

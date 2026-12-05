@@ -60,7 +60,13 @@ import {
   saveCodingStudioState,
   upsertVirtualNode,
 } from './storage';
-import { createTerminalEntry, runTerminalCommand } from './terminalEngine';
+import {
+  createTerminalEntry,
+  looksLikeNaturalLanguageTerminalPrompt,
+  requestTerminalAiPlan,
+  requestTerminalErrorExplanation,
+  runTerminalCommand,
+} from './terminalEngine';
 import { TerminalPane } from './TerminalPane';
 import type {
   CodeDiagnostic,
@@ -75,7 +81,11 @@ import type {
   StudioProject,
   StudioSettings,
   StudioVoiceSettings,
+  TerminalAiPlan,
+  TerminalDownloadItem,
   TerminalEntry,
+  TerminalInstallRecord,
+  VoiceConversationPhase,
 } from './types';
 import {
   evaluateVoiceClarity,
@@ -89,6 +99,7 @@ import {
   exportStandaloneHtmlBundle,
   importLocalFilesIntoProject,
   importZipToProject,
+  parsePackageDependencies,
 } from './zipService';
 
 interface CodingStudioProps {
@@ -171,6 +182,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   ]);
   const [terminalRunning, setTerminalRunning] = useState(false);
   const workerAbortRef = useRef<(() => void) | null>(null);
+  const [terminalAiMode, setTerminalAiMode] = useState(true);
+  const [terminalPlanning, setTerminalPlanning] = useState(false);
+  const [pendingTerminalPlan, setPendingTerminalPlan] = useState<TerminalAiPlan | null>(null);
+  const [terminalDownloads, setTerminalDownloads] = useState<TerminalDownloadItem[]>([]);
+  const [terminalInstallHistory, setTerminalInstallHistory] = useState<TerminalInstallRecord[]>([]);
+  const [terminalMicActive, setTerminalMicActive] = useState(false);
 
   // Independent AI Chat & Speech Turn state
   const [aiBusy, setAiBusy] = useState(false);
@@ -184,11 +201,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [voicePartial, setVoicePartial] = useState('');
   const [voiceLevel, setVoiceLevel] = useState(0);
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoiceConversationPhase>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [clarificationPrompt, setClarificationPrompt] = useState<string | null>(null);
 
   const browserRecRef = useRef<any>(null);
   const browserVadRef = useRef<BrowserMicMonitor | null>(null);
+  const terminalVoiceTargetRef = useRef(false);
+  const ttsTailUntilRef = useRef(0);
+  const speechGuardLockRef = useRef(false);
+  const lastVoiceTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const continuousLoopRef = useRef(studioState.settings.voice.continuousLoop);
   continuousLoopRef.current = studioState.settings.voice.continuousLoop;
 
@@ -201,6 +223,25 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [callError, setCallError] = useState<string | null>(null);
   const [callTranscript, setCallTranscript] = useState<CodingMessage[]>([]);
   const [officeOpsLog, setOfficeOpsLog] = useState<OfficeOperationLog[]>([]);
+
+  const declaredTermuxPackages = useMemo(() => {
+    const manifestNode = activeProject.nodes.find(
+      (n) => n.kind === 'file' && n.path === '.termux-packages.json',
+    );
+    if (!manifestNode?.content) return [];
+    try {
+      const parsed = JSON.parse(manifestNode.content);
+      const deps = parsed?.packages;
+      if (!deps || typeof deps !== 'object') return [];
+      return Object.entries(deps).map(([name, val]: [string, any]) => ({
+        name,
+        version: typeof val === 'string' ? val : String(val?.version || 'latest'),
+        note: typeof val?.note === 'string' ? val.note : undefined,
+      }));
+    } catch {
+      return [];
+    }
+  }, [activeProject.nodes]);
 
   // Count project diagnostics for Sidebar badge
   const totalProjectIssues = useMemo(() => {
@@ -360,13 +401,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         /* ignore */
       }
     }
+    speechGuardLockRef.current = false;
+    ttsTailUntilRef.current = Date.now() + 260;
     setVoiceSpeaking(false);
+    setVoicePhase((cur) => (cur === 'speaking' ? 'idle' : cur));
   }, [bridge]);
 
   const speakCodingAnswer = useCallback(
     (replyText: string) => {
       const spoken = buildSpokenCodingSummary(replyText);
-      if (!spoken) return;
+      if (!spoken) {
+        setVoicePhase('idle');
+        return;
+      }
+      speechGuardLockRef.current = true;
+      setVoicePhase('speaking');
       if (bridge?.codingSpeak) {
         bridge.codingSpeak(spoken);
         return;
@@ -379,18 +428,37 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             stateRef.current.settings.voice.language === 'auto'
               ? 'en-US'
               : stateRef.current.settings.voice.language;
-          utter.onstart = () => setVoiceSpeaking(true);
+          utter.onstart = () => {
+            speechGuardLockRef.current = true;
+            setVoiceSpeaking(true);
+            setVoicePhase('speaking');
+          };
           utter.onend = () => {
+            speechGuardLockRef.current = false;
+            ttsTailUntilRef.current = Date.now() + 650;
             setVoiceSpeaking(false);
+            setVoicePhase('complete');
             if (continuousLoopRef.current) {
-              setTimeout(() => toggleCodingMicRef.current(true), 250);
+              setTimeout(() => toggleCodingMicRef.current(true, 'assistant'), 700);
+            } else {
+              setTimeout(() => setVoicePhase((cur) => (cur === 'complete' ? 'idle' : cur)), 900);
             }
           };
-          utter.onerror = () => setVoiceSpeaking(false);
+          utter.onerror = () => {
+            speechGuardLockRef.current = false;
+            ttsTailUntilRef.current = Date.now() + 300;
+            setVoiceSpeaking(false);
+            setVoicePhase('idle');
+          };
           window.speechSynthesis.speak(utter);
         } catch {
-          /* ignore */
+          speechGuardLockRef.current = false;
+          setVoiceSpeaking(false);
+          setVoicePhase('idle');
         }
+      } else {
+        speechGuardLockRef.current = false;
+        setVoicePhase('idle');
       }
     },
     [bridge],
@@ -588,6 +656,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         !isAutoFixPass && (source === 'voice' || stateRef.current.settings.voice.speakReplies);
       setAiBusy(true);
       setStreamingReply('');
+      if (source === 'voice') {
+        setVoicePhase('generating');
+      }
 
       const context = buildWorkspaceContext(
         project,
@@ -640,11 +711,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }
         if (speakOnReplyRef.current) {
           speakCodingAnswer(res.text);
+        } else if (source === 'voice') {
+          setVoicePhase('complete');
+          setTimeout(() => setVoicePhase((cur) => (cur === 'complete' ? 'idle' : cur)), 800);
         }
       } catch (err: any) {
         if (activeReqIdRef.current !== reqId) return;
         activeReqIdRef.current = null;
         setAiBusy(false);
+        setVoicePhase('idle');
         appendChatMessages(project.id, {
           id: makeNodeId(),
           role: 'model',
@@ -680,23 +755,78 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     browserVadRef.current?.stop();
     browserVadRef.current = null;
     setVoiceListening(false);
+    setTerminalMicActive(false);
     setVoicePartial('');
     setVoiceLevel(0);
+    setVoicePhase((cur) => (cur === 'listening' ? 'idle' : cur));
   }, []);
 
+  const handleVoiceTranscript = useCallback(
+    (rawTranscript: string, confidence: number) => {
+      const cleaned = rawTranscript.trim();
+      if (!cleaned) {
+        setVoicePhase('idle');
+        return;
+      }
+      const now = Date.now();
+      // Duplicate speech lock: drop identical transcript firing twice within 1.2s
+      if (
+        lastVoiceTranscriptRef.current.text.toLowerCase() === cleaned.toLowerCase() &&
+        now - lastVoiceTranscriptRef.current.at < 1200
+      ) {
+        setVoicePhase('idle');
+        return;
+      }
+      lastVoiceTranscriptRef.current = { text: cleaned, at: now };
+
+      setVoicePhase('processing');
+      const clarity = evaluateVoiceClarity(cleaned, confidence);
+      if (!clarity.clear) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
+        setClarificationPrompt(clarity.clarificationPrompt || 'Please repeat your coding request clearly.');
+        if (stateRef.current.settings.voice.speakReplies && clarity.clarificationPrompt) {
+          speakCodingAnswer(clarity.clarificationPrompt);
+        }
+        return;
+      }
+
+      setVoicePhase('understanding');
+      if (terminalVoiceTargetRef.current) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
+        void runTerminalRef.current(cleaned);
+        return;
+      }
+      void sendPromptRef.current(cleaned, 'voice');
+    },
+    [speakCodingAnswer],
+  );
+
   const toggleCodingMic = useCallback(
-    async (forceStart = false) => {
+    async (forceStart = false, target: 'assistant' | 'terminal' = 'assistant') => {
       if (voiceListening && !forceStart) {
         if (bridge?.stopCodingVoiceInput) {
           bridge.stopCodingVoiceInput();
         }
+        terminalVoiceTargetRef.current = false;
         stopBrowserMic();
         return;
       }
 
+      // Guard auto continuous re-arm while TTS or post-TTS speaker echo tail is still settling
+      if (forceStart && (speechGuardLockRef.current || Date.now() < ttsTailUntilRef.current)) {
+        return;
+      }
+
       stopCodingSpeech();
+      terminalVoiceTargetRef.current = target === 'terminal';
+      setTerminalMicActive(target === 'terminal');
       setVoiceError(null);
       setClarificationPrompt(null);
+      setVoicePhase('listening');
 
       if (bridge?.startCodingVoiceInput) {
         setVoiceListening(true);
@@ -707,11 +837,19 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       const monitor = await startBrowserVadMonitor(stateRef.current.settings.voice, {
         onLevel: (norm) => setVoiceLevel(norm),
         onPermissionError: (msg) => {
+          terminalVoiceTargetRef.current = false;
+          setTerminalMicActive(false);
           setVoiceError(msg);
           setVoiceListening(false);
+          setVoicePhase('idle');
         },
       });
-      if (!monitor) return;
+      if (!monitor) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
+        return;
+      }
       browserVadRef.current = monitor;
 
       const w = window as unknown as {
@@ -720,6 +858,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       };
       const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!Ctor) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
         setVoiceError(
           'Push-to-talk speech recognition uses native Android SpeechRecognizer in the APK or Chrome/Edge Web Speech API.',
         );
@@ -737,7 +878,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             ? 'en-US'
             : stateRef.current.settings.voice.language;
 
-        rec.onstart = () => setVoiceListening(true);
+        rec.onstart = () => {
+          setVoiceListening(true);
+          setVoicePhase('listening');
+        };
         rec.onresult = (e: any) => {
           let transcript = '';
           let confidence = -1;
@@ -752,19 +896,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           if (transcript) setVoicePartial(transcript);
           if (isFinal) {
             stopBrowserMic();
-            const clarity = evaluateVoiceClarity(transcript, confidence);
-            if (!clarity.clear) {
-              setClarificationPrompt(clarity.clarificationPrompt || 'Please clarify your coding request.');
-              if (stateRef.current.settings.voice.speakReplies && clarity.clarificationPrompt) {
-                speakCodingAnswer(clarity.clarificationPrompt);
-              }
-              return;
-            }
-            void sendPromptRef.current(transcript.trim(), 'voice');
+            handleVoiceTranscript(transcript, confidence);
           }
         };
         rec.onerror = (ev: any) => {
+          terminalVoiceTargetRef.current = false;
+          setTerminalMicActive(false);
           stopBrowserMic();
+          setVoicePhase('idle');
           const msg =
             ev?.error === 'not-allowed'
               ? 'Microphone permission denied. Enable microphone permission in browser settings.'
@@ -779,11 +918,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         browserRecRef.current = rec;
         rec.start();
       } catch {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
         stopBrowserMic();
+        setVoicePhase('idle');
         setVoiceError('Could not start speech recognizer.');
       }
     },
-    [bridge, speakCodingAnswer, stopBrowserMic, stopCodingSpeech, voiceListening],
+    [bridge, handleVoiceTranscript, stopBrowserMic, stopCodingSpeech, voiceListening],
   );
 
   const toggleCodingMicRef = useRef(toggleCodingMic);
@@ -815,6 +957,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         });
         if (speakOnReplyRef.current) {
           speakCodingAnswer(text);
+        } else {
+          setVoicePhase((cur) => (cur === 'generating' ? 'idle' : cur));
         }
         return;
       }
@@ -822,6 +966,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         activeReqIdRef.current = null;
         setAiBusy(false);
         setStreamingReply('');
+        setVoicePhase('idle');
         const project =
           stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
           stateRef.current.projects[0];
@@ -835,10 +980,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return;
       }
       if (event.type === 'coding-voice-input-state') {
-        setVoiceListening(Boolean(event.active));
-        if (!event.active) {
+        const active = Boolean(event.active);
+        setVoiceListening(active);
+        if (!active) {
+          setTerminalMicActive(false);
           setVoicePartial('');
           setVoiceLevel(0);
+          setVoicePhase((cur) => (cur === 'listening' ? 'idle' : cur));
+        } else {
+          setVoicePhase('listening');
         }
         return;
       }
@@ -858,21 +1008,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setVoiceLevel(0);
         const text = String(event.text || '').trim();
         const conf = typeof event.confidence === 'number' ? event.confidence : -1;
-        const clarity = evaluateVoiceClarity(text, conf);
-        if (!clarity.clear) {
-          setClarificationPrompt(clarity.clarificationPrompt || 'Please repeat your coding request clearly.');
-          if (stateRef.current.settings.voice.speakReplies && clarity.clarificationPrompt) {
-            speakCodingAnswer(clarity.clarificationPrompt);
-          }
-          return;
-        }
-        void sendPromptRef.current(text, 'voice');
+        handleVoiceTranscript(text, conf);
         return;
       }
       if (event.type === 'coding-voice-input-error') {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
         setVoiceListening(false);
         setVoicePartial('');
         setVoiceLevel(0);
+        setVoicePhase('idle');
         if (event.code === 'NO_MATCH' || event.code === 'EMPTY') {
           setClarificationPrompt(String(event.message || 'Please repeat your coding request clearly.'));
         } else {
@@ -882,9 +1027,18 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }
       if (event.type === 'coding-speech') {
         const active = Boolean(event.active);
+        speechGuardLockRef.current = active;
         setVoiceSpeaking(active);
-        if (!active && continuousLoopRef.current) {
-          setTimeout(() => toggleCodingMicRef.current(true), 280);
+        if (active) {
+          setVoicePhase('speaking');
+        } else {
+          ttsTailUntilRef.current = Date.now() + 650;
+          setVoicePhase('complete');
+          if (continuousLoopRef.current) {
+            setTimeout(() => toggleCodingMicRef.current(true, 'assistant'), 700);
+          } else {
+            setTimeout(() => setVoicePhase((cur) => (cur === 'complete' ? 'idle' : cur)), 900);
+          }
         }
         return;
       }
@@ -913,6 +1067,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     appendChatMessages,
     applyAiResponseAndVerify,
     bridge,
+    handleVoiceTranscript,
     showToast,
     speakCodingAnswer,
     stopBrowserMic,
@@ -937,8 +1092,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     return analyzeCodeDiagnostics(activeFile.content || '', activeFile.language || 'text');
   }, [activeFile]);
 
-  // Terminal Execution Helper
-  const handleRunTerminalCommand = useCallback(
+  // Terminal Execution Helper (AI Natural Language + Direct Shell + Package Verification)
+  const executeRawTerminalCommand = useCallback(
     async (cmd: string) => {
       const project =
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
@@ -970,14 +1125,22 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         } else if (res.entries.length) {
           setTerminalEntries((prev) => [
             ...prev,
-            ...res.entries.map((e) => createTerminalEntry(e.kind, e.text)),
+            ...res.entries.map((e) => createTerminalEntry(e.kind, e.text, cwd, e.failedCommand)),
           ]);
         }
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
         }
         const lastOut = res.entries[res.entries.length - 1];
-        if (lastOut?.text && (cmd.startsWith('npm ') || cmd.startsWith('pip ') || cmd === 'build' || cmd === 'clean')) {
+        if (
+          lastOut?.text &&
+          (cmd.startsWith('npm ') ||
+            cmd.startsWith('pip ') ||
+            cmd.startsWith('pkg ') ||
+            cmd.startsWith('apt ') ||
+            cmd === 'build' ||
+            cmd === 'clean')
+        ) {
           showToast(lastOut.text.split('\n')[0].slice(0, 90));
         }
       } finally {
@@ -986,6 +1149,199 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }
     },
     [cwd, showToast, updateProject],
+  );
+
+  const handleRunTerminalCommand = useCallback(
+    async (cmd: string) => {
+      const trimmed = cmd.trim();
+      if (!trimmed) return;
+
+      if (terminalAiMode && looksLikeNaturalLanguageTerminalPrompt(trimmed)) {
+        const project =
+          stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+          stateRef.current.projects[0];
+
+        setTerminalEntries((prev) => [...prev, createTerminalEntry('input', trimmed, cwd)]);
+        setStudioState((prev) => ({
+          ...prev,
+          terminalHistoryByProject: {
+            ...prev.terminalHistoryByProject,
+            [project.id]: [...(prev.terminalHistoryByProject[project.id] || []).slice(-49), trimmed],
+          },
+        }));
+
+        const npmInstalled = Object.keys(parsePackageDependencies(project));
+        const reqNode = project.nodes.find((n) => n.kind === 'file' && n.path === 'requirements.txt');
+        const pipInstalled = (reqNode?.content || '')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const termuxInstalled = declaredTermuxPackages.map((p) => p.name);
+        const allInstalled = [...npmInstalled, ...pipInstalled, ...termuxInstalled];
+
+        setTerminalPlanning(true);
+        try {
+          const plan = await requestTerminalAiPlan(
+            trimmed,
+            `${project.name} (${project.template}), active=${project.activePath || 'none'}`,
+            allInstalled,
+            stateRef.current.settings.aiModel,
+          );
+          setTerminalPlanning(false);
+
+          if (plan.requiresConfirmation || plan.action === 'search' || plan.action === 'clarify') {
+            setPendingTerminalPlan(plan);
+            setTerminalEntries((prev) => [
+              ...prev,
+              createTerminalEntry(
+                'info',
+                `AI Plan: ${plan.understoodIntent}${plan.commands.length ? ` → [awaiting confirmation: ${plan.commands.join(' && ')}]` : ''}`,
+              ),
+            ]);
+            return;
+          }
+
+          if (plan.commands.length > 0) {
+            setTerminalEntries((prev) => [
+              ...prev,
+              createTerminalEntry('info', `AI Assistant → ${plan.understoodIntent}`),
+            ]);
+            for (const subCmd of plan.commands) {
+              await executeRawTerminalCommand(subCmd);
+            }
+            return;
+          }
+        } catch (err: any) {
+          setTerminalPlanning(false);
+          setTerminalEntries((prev) => [
+            ...prev,
+            createTerminalEntry('stderr', err?.message || 'Could not plan AI terminal command.', cwd, trimmed),
+          ]);
+          return;
+        }
+      }
+
+      await executeRawTerminalCommand(trimmed);
+    },
+    [cwd, declaredTermuxPackages, executeRawTerminalCommand, terminalAiMode],
+  );
+
+  const runTerminalRef = useRef(handleRunTerminalCommand);
+  runTerminalRef.current = handleRunTerminalCommand;
+
+  const handleApproveTerminalPlan = useCallback(
+    async (plan: TerminalAiPlan) => {
+      setPendingTerminalPlan(null);
+      const pkgs = plan.packages.length ? plan.packages : [];
+      const downloadIds = pkgs.map(() => makeNodeId());
+
+      if (pkgs.length > 0) {
+        const sourceLabel =
+          plan.discovery?.trustedSource ||
+          (plan.packageManager === 'pip'
+            ? 'pypi.org'
+            : plan.packageManager === 'pkg'
+              ? 'Termux Catalog'
+              : 'registry.npmjs.org');
+        setTerminalDownloads((prev) => [
+          ...prev,
+          ...pkgs.map((pkg, idx) => ({
+            id: downloadIds[idx],
+            label: `${pkg} (${plan.packageManager})`,
+            source: sourceLabel,
+            progress: 22,
+            status: 'verifying' as const,
+            startedAt: Date.now(),
+          })),
+        ]);
+        await new Promise((r) => setTimeout(r, 140));
+        setTerminalDownloads((prev) =>
+          prev.map((d) =>
+            downloadIds.includes(d.id) ? { ...d, progress: 64, status: 'downloading' } : d,
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 140));
+        setTerminalDownloads((prev) =>
+          prev.map((d) =>
+            downloadIds.includes(d.id) ? { ...d, progress: 90, status: 'installing' } : d,
+          ),
+        );
+      }
+
+      let failed = false;
+      for (const cmdLine of plan.commands) {
+        try {
+          await executeRawTerminalCommand(cmdLine);
+        } catch {
+          failed = true;
+        }
+      }
+
+      if (downloadIds.length > 0) {
+        setTerminalDownloads((prev) =>
+          prev.map((d) =>
+            downloadIds.includes(d.id)
+              ? { ...d, progress: 100, status: failed ? 'failed' : 'installed' }
+              : d,
+          ),
+        );
+      }
+
+      if (pkgs.length > 0) {
+        setTerminalInstallHistory((prev) => [
+          ...pkgs.map((pkg) => ({
+            id: makeNodeId(),
+            packageName: pkg,
+            manager: plan.packageManager,
+            action: (plan.action === 'remove' ? 'remove' : 'install') as 'install' | 'remove',
+            status: (failed ? 'failed' : 'success') as 'success' | 'failed',
+            at: Date.now(),
+            detail: plan.commands.join(' && '),
+          })),
+          ...prev,
+        ].slice(0, 40));
+      }
+    },
+    [executeRawTerminalCommand],
+  );
+
+  const handleExplainTerminalError = useCallback(
+    async (entry: TerminalEntry) => {
+      const project =
+        stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+        stateRef.current.projects[0];
+      const diag = await requestTerminalErrorExplanation(
+        entry.failedCommand || '',
+        entry.text,
+        `${project.name} (${project.template})`,
+      );
+      const lines = [
+        `AI Diagnosis: ${diag.explanation}`,
+        ...(diag.steps.length ? diag.steps.map((s, idx) => `  ${idx + 1}. ${s}`) : []),
+        ...(diag.fixCommand ? [`Suggested command: ${diag.fixCommand}`] : []),
+      ];
+      setTerminalEntries((prev) => [...prev, createTerminalEntry('info', lines.join('\n'))]);
+    },
+    [],
+  );
+
+  const handleLaunchTermux = useCallback(
+    (command: string) => {
+      if (bridge?.launchTermuxCommand) {
+        bridge.launchTermuxCommand(command);
+        showToast('Launching native Termux session...');
+        return;
+      }
+      setTerminalEntries((prev) => [
+        ...prev,
+        createTerminalEntry(
+          'info',
+          `Native Termux launcher requires Android APK + com.termux installed. Prepared command:\n$ ${command}`,
+        ),
+      ]);
+      showToast('Native Termux launch runs inside Android APK.');
+    },
+    [bridge, showToast],
   );
 
   // Project Controls
@@ -1285,6 +1641,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       onImportZip={(f) => void handleImportZip(f, false)}
       onImportFiles={(fs) => void handleImportFiles(fs, false)}
       onExportZip={handleExportZip}
+      onDownloadNode={(node) => {
+        void exportSingleProjectFile(node).then((res) => showToast(res.message));
+      }}
     />
   );
 
@@ -1373,8 +1732,24 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setShowTerminalDesktop(false);
       }}
       onRunCommand={handleRunTerminalCommand}
-      onStopExecution={() => workerAbortRef.current?.()}
+      onStopExecution={() => {
+        workerAbortRef.current?.();
+        setTerminalPlanning(false);
+      }}
       onClearTerminal={() => setTerminalEntries([])}
+      aiMode={terminalAiMode}
+      onToggleAiMode={() => setTerminalAiMode((v) => !v)}
+      planning={terminalPlanning}
+      pendingPlan={pendingTerminalPlan}
+      onApprovePlan={(plan) => void handleApproveTerminalPlan(plan)}
+      onCancelPlan={() => setPendingTerminalPlan(null)}
+      downloads={terminalDownloads}
+      installHistory={terminalInstallHistory}
+      declaredTermuxPackages={declaredTermuxPackages}
+      terminalMicActive={terminalMicActive}
+      onToggleTerminalVoice={() => void toggleCodingMic(false, 'terminal')}
+      onExplainError={(entry) => void handleExplainTerminalError(entry)}
+      onLaunchTermux={handleLaunchTermux}
     />
   );
 
@@ -1387,6 +1762,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       voicePartial={voicePartial}
       voiceLevel={voiceLevel}
       voiceSpeaking={voiceSpeaking}
+      voicePhase={voicePhase}
       voiceError={voiceError}
       clarificationPrompt={clarificationPrompt}
       voiceSettings={studioState.settings.voice}
@@ -1404,7 +1780,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setAiBusy(false);
         setStreamingReply('');
       }}
-      onToggleMic={() => void toggleCodingMic(false)}
+      onToggleMic={() => void toggleCodingMic(false, 'assistant')}
       onStopSpeaking={stopCodingSpeech}
       onClearChat={() =>
         setStudioState((prev) => ({
@@ -1542,7 +1918,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
       {/* Slide-Down Workspace Sections Menu on Mobile */}
       {mobileNavOpen && (
-        <div className="lg:hidden border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080d18] p-2 grid grid-cols-2 gap-1.5 shrink-0">
+        <div className="cyber-panel-enter lg:hidden border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080d18] p-2 grid grid-cols-2 gap-1.5 shrink-0">
           {OFFICE_SECTIONS.map((sec) => {
             const Icon = sec.icon;
             const active = activeSection === sec.id;
@@ -1583,14 +1959,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <button
               type="button"
               onClick={() => setActiveSection('voice-call')}
-              className="rounded border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-100 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-emerald-active rounded border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-100 cursor-pointer"
             >
               Open Call
             </button>
             <button
               type="button"
               onClick={endOfficeVoiceCall}
-              className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+              className="cyber-3d-btn cyber-3d-rose-active inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
             >
               <PhoneOff size={11} />
               <span>End</span>
@@ -1602,7 +1978,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       {statusBanner && (
         <div
           role="status"
-          className="border-b border-cyan-500/30 bg-cyan-500/12 px-4 py-1 text-center text-[11px] font-mono text-cyan-800 dark:text-cyan-200 shrink-0"
+          className="cyber-panel-enter border-b border-cyan-500/30 bg-cyan-500/12 px-4 py-1 text-center text-[11px] font-mono text-cyan-800 dark:text-cyan-200 shrink-0"
         >
           {statusBanner}
         </div>
@@ -1630,9 +2006,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                     setActiveSection(sec.id);
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex w-full min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-mono font-semibold transition cursor-pointer ${
+                  className={`cyber-3d-btn flex w-full min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-mono font-semibold transition cursor-pointer ${
                     active
-                      ? 'border-cyan-500/50 bg-cyan-500/16 text-cyan-800 dark:text-cyan-200'
+                      ? 'cyber-3d-cyan-active border-cyan-500/50 bg-cyan-500/16 text-cyan-800 dark:text-cyan-200'
                       : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
                   }`}
                 >
@@ -1875,7 +2251,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       {controlsOpen && (
         <div
           aria-label="Coding Studio Cyber Controls Drawer"
-          className="border-t border-cyan-500/30 bg-white/95 dark:bg-[#070c18]/98 px-3 py-3 space-y-2.5 shrink-0 backdrop-blur-xl"
+          className="cyber-drawer-enter border-t border-cyan-500/30 bg-white/95 dark:bg-[#070c18]/98 px-3 py-3 space-y-2.5 shrink-0 backdrop-blur-xl"
         >
           <div className="flex items-center justify-between">
             <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-300">
@@ -1884,7 +2260,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <button
               type="button"
               onClick={() => setControlsOpen(false)}
-              className="rounded-lg p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/15 p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               aria-label="Close Controls"
             >
               <X size={15} />

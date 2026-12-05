@@ -181,7 +181,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
       : 'idle';
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
+    <div className="cyber-panel-enter h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Workspace Hero Header + 3D Cyber Neural Core */}
         <section className="rounded-2xl border border-slate-200 dark:border-cyan-500/25 bg-white dark:bg-[#060b16] p-4 sm:p-5 space-y-4">
@@ -194,7 +194,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCyberStage((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-cyan-500/30 bg-slate-100 dark:bg-cyan-500/10 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-cyan-200 hover:border-cyan-400 cursor-pointer"
+                  className="cyber-3d-btn inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-cyan-500/30 bg-slate-100 dark:bg-cyan-500/10 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-cyan-200 hover:border-cyan-400 cursor-pointer"
                 >
                   {showCyberStage ? <EyeOff size={11} /> : <Box size={11} />}
                   <span>{showCyberStage ? 'Hide 3D Stage' : 'Show 3D Stage'}</span>
@@ -211,7 +211,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateSection('voice-call')}
-                  className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-500/18 px-3.5 py-2 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/28 cursor-pointer whitespace-nowrap"
+                  className="cyber-3d-btn cyber-3d-emerald-active inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl border border-emerald-500/55 bg-emerald-500/18 px-3.5 py-2 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/28 cursor-pointer whitespace-nowrap"
                 >
                   <PhoneCall size={15} />
                   <span>Start AI Voice Call</span>
@@ -219,7 +219,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateSection('ide')}
-                  className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                  className="cyber-3d-btn inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
                 >
                   <Code2 size={14} />
                   <span>Open IDE</span>
@@ -227,7 +227,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateSection('preview')}
-                  className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer whitespace-nowrap"
+                  className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 py-2 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer whitespace-nowrap"
                 >
                   <Globe size={14} />
                   <span>Preview</span>
@@ -235,7 +235,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={onExportDistHtml}
-                  className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                  className="cyber-3d-btn inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
                 >
                   <Download size={14} />
                   <span>Dist HTML</span>
@@ -243,7 +243,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="button"
                   onClick={onExportZip}
-                  className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+                  className="cyber-3d-btn inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 py-2 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
                 >
                   <Archive size={14} />
                   <span>Export ZIP</span>
@@ -272,7 +272,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
           <button
             type="button"
             onClick={() => onNavigateSection('ide')}
-            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
               <span>SOURCE FILES</span>
@@ -287,7 +287,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
           <button
             type="button"
             onClick={() => onNavigateSection('debugger')}
-            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
               <span>DIAGNOSTICS</span>
@@ -307,7 +307,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
           <button
             type="button"
             onClick={() => onNavigateSection('packages')}
-            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
               <span>DEPENDENCIES</span>
@@ -322,7 +322,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
           <button
             type="button"
             onClick={() => onNavigateSection('preview')}
-            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 transition cursor-pointer"
+            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
               <span>RUNTIME LOGS</span>
@@ -359,7 +359,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 <button
                   type="submit"
                   disabled={aiBusy || !aiPrompt.trim()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-4 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
+                  className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-4 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
                 >
                   <Sparkles size={14} />
                   <span>{aiBusy ? 'Working...' : 'Build With AI'}</span>
@@ -374,7 +374,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                   type="button"
                   disabled={aiBusy}
                   onClick={() => onBuildWithAi(p)}
-                  className="block w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
+                  className="cyber-card-hover block w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
                 >
                   {p}
                 </button>
@@ -420,7 +420,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
               <button
                 type="button"
                 onClick={() => filesRef.current?.click()}
-                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+                className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
               >
                 <Upload size={14} />
                 <span>Upload Project Files</span>
@@ -428,7 +428,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
               <button
                 type="button"
                 onClick={() => folderRef.current?.click()}
-                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+                className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
               >
                 <FolderUp size={14} />
                 <span>Upload Folder</span>
@@ -436,7 +436,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
               <button
                 type="button"
                 onClick={() => zipRef.current?.click()}
-                className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
+                className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
               >
                 <Archive size={14} />
                 <span>Import Project ZIP</span>
@@ -499,7 +499,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
             {STARTER_CARDS.map((card) => (
               <div
                 key={card.template}
-                className="flex flex-col justify-between rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5"
+                className="cyber-card-hover flex flex-col justify-between rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5"
               >
                 <div>
                   <div className="font-display text-sm font-bold">{card.title}</div>
@@ -513,7 +513,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                     onCreateProject(card.defaultName, card.template);
                     onNavigateSection('ide');
                   }}
-                  className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+                  className="cyber-3d-btn mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
                 >
                   <Plus size={13} />
                   <span>Create {card.title}</span>
@@ -557,7 +557,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                         onSelectProject(p.id);
                         onNavigateSection('ide');
                       }}
-                      className="rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 py-1.5 font-mono text-[11px] font-semibold hover:border-cyan-500/45 cursor-pointer shrink-0"
+                      className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 py-1.5 font-mono text-[11px] font-semibold hover:border-cyan-500/45 cursor-pointer shrink-0"
                     >
                       {isActive ? 'Open IDE' : 'Switch & Open'}
                     </button>

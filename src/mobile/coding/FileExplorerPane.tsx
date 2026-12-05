@@ -9,11 +9,14 @@ import {
   FolderOpen,
   FolderPlus,
   FolderUp,
+  Info,
   Pencil,
   Plus,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
+import { analyzeCodeDiagnostics } from './diagnostics';
 import type { ProjectTemplateId, StudioNode, StudioProject } from './types';
 
 interface FileExplorerPaneProps {
@@ -31,6 +34,7 @@ interface FileExplorerPaneProps {
   onImportZip: (file: File) => void;
   onImportFiles: (files: FileList) => void;
   onExportZip: () => void;
+  onDownloadNode?: (node: StudioNode) => void;
 }
 
 export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
@@ -48,6 +52,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   onImportZip,
   onImportFiles,
   onExportZip,
+  onDownloadNode,
 }) => {
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const [creatingKind, setCreatingKind] = useState<'file' | 'folder' | null>(null);
@@ -55,6 +60,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const [infoNodePath, setInfoNodePath] = useState<string | null>(null);
 
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjName, setNewProjName] = useState('');
@@ -81,6 +87,37 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
     const map = new Map(projects.map((p) => [p.id, p]));
     return recentProjectIds.map((id) => map.get(id)).filter((p): p is StudioProject => Boolean(p));
   }, [projects, recentProjectIds]);
+
+  const infoNode = useMemo(
+    () => activeProject.nodes.find((n) => n.path === infoNodePath) || null,
+    [activeProject.nodes, infoNodePath],
+  );
+
+  const infoStats = useMemo(() => {
+    if (!infoNode) return null;
+    if (infoNode.kind === 'folder') {
+      const prefix = `${infoNode.path}/`;
+      const children = activeProject.nodes.filter((n) => n.path.startsWith(prefix));
+      return {
+        bytes: 0,
+        lines: 0,
+        errors: 0,
+        warnings: 0,
+        childCount: children.length,
+      };
+    }
+    const text = infoNode.content || '';
+    const bytes = new Blob([text]).size;
+    const lines = text ? text.split('\n').length : 0;
+    const diags = analyzeCodeDiagnostics(text, infoNode.language || 'text');
+    return {
+      bytes,
+      lines,
+      errors: diags.filter((d) => d.severity === 'error').length,
+      warnings: diags.filter((d) => d.severity === 'warning').length,
+      childCount: 0,
+    };
+  }, [infoNode, activeProject.nodes]);
 
   const toggleFolder = (path: string) => {
     setCollapsedFolders((prev) => {
@@ -130,7 +167,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               type="button"
               onClick={() => setShowNewProject((v) => !v)}
               title="New Project"
-              className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/12 px-2 py-1 text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-cyan-active inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/12 px-2 py-1 text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
             >
               <Plus size={12} />
               <span>New</span>
@@ -159,7 +196,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             }}
             title="Rename Project"
             aria-label="Rename Project"
-            className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 p-1.5 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
+            className="cyber-3d-btn rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 p-1.5 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
           >
             <Pencil size={13} />
           </button>
@@ -169,7 +206,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               onClick={() => setConfirmDeleteProj(true)}
               title="Delete Project"
               aria-label="Delete Project"
-              className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 p-1.5 text-rose-600 dark:text-rose-400 hover:border-rose-500/40 cursor-pointer"
+              className="cyber-3d-btn rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 p-1.5 text-rose-600 dark:text-rose-400 hover:border-rose-500/40 cursor-pointer"
             >
               <Trash2 size={13} />
             </button>
@@ -184,7 +221,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               setNewProjName('');
               setShowNewProject(false);
             }}
-            className="rounded-lg border border-cyan-500/35 bg-white dark:bg-[#0d1424] p-2.5 space-y-2"
+            className="cyber-panel-enter rounded-lg border border-cyan-500/35 bg-white dark:bg-[#0d1424] p-2.5 space-y-2"
           >
             <input
               value={newProjName}
@@ -213,13 +250,13 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               <button
                 type="button"
                 onClick={() => setShowNewProject(false)}
-                className="rounded px-2.5 py-1 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                className="cyber-3d-btn rounded px-2.5 py-1 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded bg-cyan-500/20 border border-cyan-500/50 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                className="cyber-3d-btn cyber-3d-cyan-active rounded bg-cyan-500/20 border border-cyan-500/50 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 dark:text-cyan-200 cursor-pointer"
               >
                 Create
               </button>
@@ -228,7 +265,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         )}
 
         {confirmDeleteProj && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs space-y-2">
+          <div className="cyber-panel-enter rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs space-y-2">
             <p className="text-rose-700 dark:text-rose-200">
               Delete project &ldquo;{activeProject.name}&rdquo;?
             </p>
@@ -236,7 +273,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmDeleteProj(false)}
-                className="rounded px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="cyber-3d-btn rounded px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
@@ -246,7 +283,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                   setConfirmDeleteProj(false);
                   onDeleteProject(activeProject.id);
                 }}
-                className="rounded bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                className="cyber-3d-btn cyber-3d-rose-active rounded bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
               >
                 Delete
               </button>
@@ -267,9 +304,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               setCreatingKind('file');
               setNewPathInput('');
             }}
-            title="New File"
+            title="New File (supports .xml, .txt, .kt, .html, .js, .py...)"
             aria-label="New File"
-            className="rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
+            className="cyber-3d-btn rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
           >
             <FilePlus2 size={14} />
           </button>
@@ -281,42 +318,42 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             }}
             title="New Folder"
             aria-label="New Folder"
-            className="rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
+            className="cyber-3d-btn rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
           >
             <FolderPlus size={14} />
           </button>
           <button
             type="button"
             onClick={() => filesInputRef.current?.click()}
-            title="Import Files"
+            title="Upload Files"
             aria-label="Import Files"
-            className="rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
+            className="cyber-3d-btn rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
           >
             <Upload size={14} />
           </button>
           <button
             type="button"
             onClick={() => folderInputRef.current?.click()}
-            title="Import Folder"
+            title="Upload Folder"
             aria-label="Import Folder"
-            className="rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
+            className="cyber-3d-btn rounded p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
           >
             <FolderUp size={14} />
           </button>
           <button
             type="button"
             onClick={() => zipInputRef.current?.click()}
-            title="Import ZIP Archive"
-            className="rounded px-1.5 py-1 text-[10px] font-mono border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
+            title="Import & Extract ZIP Archive"
+            className="cyber-3d-btn rounded px-1.5 py-1 text-[10px] font-mono border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
           >
             +ZIP
           </button>
           <button
             type="button"
             onClick={onExportZip}
-            title="Export Project ZIP"
+            title="Export Project ZIP (SAF)"
             aria-label="Export Project ZIP"
-            className="rounded p-1.5 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/15 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-cyan-active rounded p-1.5 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/15 cursor-pointer"
           >
             <Download size={14} />
           </button>
@@ -368,19 +405,19 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             autoFocus
             value={newPathInput}
             onChange={(e) => setNewPathInput(e.target.value)}
-            placeholder={creatingKind === 'folder' ? 'src/utils' : 'src/helper.js'}
+            placeholder={creatingKind === 'folder' ? 'src/utils' : 'src/helper.js or config.xml'}
             className="min-w-0 flex-1 rounded-md border border-cyan-500/50 bg-white dark:bg-[#0d1424] px-2 py-1 text-xs font-mono outline-none"
           />
           <button
             type="submit"
-            className="rounded bg-cyan-500/20 px-2 py-1 text-[11px] font-mono text-cyan-700 dark:text-cyan-200 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-cyan-active rounded bg-cyan-500/20 px-2 py-1 text-[11px] font-mono text-cyan-700 dark:text-cyan-200 cursor-pointer"
           >
             Add
           </button>
           <button
             type="button"
             onClick={() => setCreatingKind(null)}
-            className="rounded px-1.5 py-1 text-[11px] text-slate-500 cursor-pointer"
+            className="cyber-3d-btn rounded px-1.5 py-1 text-[11px] text-slate-500 cursor-pointer"
           >
             Esc
           </button>
@@ -409,7 +446,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                   onChange={(e) => setRenameValue(e.target.value)}
                   className="min-w-0 flex-1 rounded border border-cyan-500/50 bg-white dark:bg-[#0d1424] px-1.5 py-0.5 text-xs font-mono outline-none"
                 />
-                <button type="submit" className="text-[10px] font-mono text-cyan-500 cursor-pointer">
+                <button type="submit" className="cyber-3d-btn text-[10px] font-mono text-cyan-500 cursor-pointer px-1.5 py-0.5">
                   OK
                 </button>
               </form>
@@ -447,6 +484,15 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                 </button>
 
                 <div className="flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                  <button
+                    type="button"
+                    onClick={() => setInfoNodePath((curr) => (curr === node.path ? null : node.path))}
+                    title="File Info"
+                    aria-label={`Info for ${node.name}`}
+                    className="rounded p-1 text-slate-500 hover:text-cyan-500 cursor-pointer"
+                  >
+                    <Info size={11} />
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -500,6 +546,63 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         })}
       </div>
 
+      {/* File / Folder Info Inspector Drawer */}
+      {infoNode && infoStats && (
+        <div className="cyber-panel-enter border-t border-cyan-500/30 bg-white dark:bg-[#0a1222] p-2.5 text-[11px] font-mono space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-cyan-700 dark:text-cyan-300 truncate flex items-center gap-1">
+              <Info size={12} />
+              <span>File Info · {infoNode.name}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setInfoNodePath(null)}
+              aria-label="Close File Info"
+              className="rounded p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <div className="space-y-0.5 text-[10px] text-slate-600 dark:text-slate-400 tabular-nums">
+            <div className="truncate">Path: /{infoNode.path}</div>
+            {infoNode.kind === 'folder' ? (
+              <div>Contains: {infoStats.childCount} item(s)</div>
+            ) : (
+              <>
+                <div>
+                  Lang: {(infoNode.language || 'text').toUpperCase()} · {infoStats.lines} lines · {infoStats.bytes} B ({(infoStats.bytes / 1024).toFixed(2)} KB)
+                </div>
+                <div>
+                  Diagnostics: {infoStats.errors} error(s) · {infoStats.warnings} warning(s)
+                </div>
+              </>
+            )}
+            <div>Modified: {new Date(infoNode.updatedAt).toLocaleString()}</div>
+          </div>
+          {infoNode.kind === 'file' && (
+            <div className="flex items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => onOpenFile(infoNode.path)}
+                className="cyber-3d-btn cyber-3d-cyan-active rounded border border-cyan-500/45 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-800 dark:text-cyan-200 cursor-pointer"
+              >
+                Open
+              </button>
+              {onDownloadNode && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadNode(infoNode)}
+                  className="cyber-3d-btn inline-flex items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-2 py-0.5 text-[10px] cursor-pointer"
+                >
+                  <Download size={10} />
+                  <span>Download</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Recent Projects History */}
       {recentProjects.length > 1 && (
         <div className="border-t border-slate-200 dark:border-white/10 p-2 shrink-0">
@@ -512,9 +615,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                 key={rp.id}
                 type="button"
                 onClick={() => onSelectProject(rp.id)}
-                className={`rounded-md border px-2 py-0.5 text-[10px] font-mono truncate max-w-[140px] cursor-pointer ${
+                className={`cyber-3d-btn rounded-md border px-2 py-0.5 text-[10px] font-mono truncate max-w-[140px] cursor-pointer ${
                   rp.id === activeProject.id
-                    ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                     : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
                 }`}
               >

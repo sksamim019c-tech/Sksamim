@@ -8,7 +8,15 @@ import {
   uninstallPackageFromNodes,
   upsertVirtualNode,
 } from './storage';
-import type { StudioNode, StudioProject, TerminalEntry } from './types';
+import { getMobileBridge } from '../mobileTypes';
+import type {
+  StudioNode,
+  StudioProject,
+  TerminalAiPlan,
+  TerminalDiscoveryResult,
+  TerminalEntry,
+  TerminalPackageManager,
+} from './types';
 import { buildPreviewHtmlFromProject } from './zipService';
 
 export interface TerminalCommandResult {
@@ -222,29 +230,23 @@ export async function runTerminalCommand(
         {
           kind: 'info',
           text: [
-            'DARK MASK AI Developer Terminal (Isolated Project Workspace)',
-            '  ls [dir]              List files and folders',
-            '  cd <dir>              Change working directory',
-            '  pwd                   Print current directory',
-            '  cat <file>            Print file contents',
-            '  touch <file>          Create empty file',
-            '  mkdir <dir>           Create folder',
-            '  mv <src> <dst>        Rename or move file/folder',
-            '  rm <path>             Delete file or folder',
-            '  grep <term> [file]    Search text across project files',
-            '  find [pattern]        List matching project paths',
+            'DARK MASK AI Termux & Developer Terminal (Isolated Project Workspace)',
+            '  Ask in Natural Language (English, Hindi, Hinglish, Bengali) OR run shell commands:',
+            '  ls / cd / pwd / cat / touch / mkdir / mv / rm / grep / find',
             '  check [file]          Run syntax & structural checks on files',
             '  lint / debug          Scan entire workspace for errors & warnings',
-            '  npm install <pkg>     Add ESM dependency to package.json',
+            '  pkg install <tool>    Track Android Termux toolchain (python, nodejs, git, php, openjdk-17)',
+            '  pkg ls / pkg update   Inspect or refresh declared Termux packages',
+            '  npm install <pkg>     Add ESM dependency to package.json (live in Preview)',
             '  npm uninstall <pkg>   Remove dependency from package.json',
             '  npm ls / npm run <k>  Inspect dependencies or run build/check/test',
             '  pip install <pkg>     Add Python dependency to requirements.txt',
+            '  env / export K=V      Inspect or update workspace .env variables',
+            '  git status / --version Inspect project files & git metadata',
+            '  python / node / php / java --version   Honest runtime compatibility check',
             '  run / node <file.js>  Execute JS inside isolated sandbox worker',
-            '  build                 Validate & generate bundled dist/ artifacts',
-            '  clean                 Remove dist/ build artifacts',
-            '  test                  Execute *.test.js / assertion checks',
-            '  history               Show recent terminal commands',
-            '  clear                 Clear terminal output',
+            '  build / clean / test  Validate, generate dist/, clean, or run *.test.js',
+            '  history / clear       Show recent commands or clear terminal output',
           ].join('\n'),
         },
       ],
@@ -278,11 +280,11 @@ export async function runTerminalCommand(
       try {
         targetDir = resolveTerminalPath(cwd, rest[0]);
       } catch (err: any) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
       }
     }
     if (targetDir && !project.nodes.some((n) => n.path === targetDir && n.kind === 'folder')) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `ls: cannot access '${rest[0]}': No such directory` }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `ls: cannot access '${rest[0]}': No such directory`, failedCommand: trimmed }] };
     }
     const items = listDirectoryEntries(project.nodes, targetDir);
     if (!items.length) {
@@ -305,33 +307,33 @@ export async function runTerminalCommand(
     try {
       const next = resolveTerminalPath(cwd, dest);
       if (next && !project.nodes.some((n) => n.path === next && n.kind === 'folder')) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `cd: ${dest}: No such directory` }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `cd: ${dest}: No such directory`, failedCommand: trimmed }] };
       }
       return { nextCwd: next, entries: [] };
     } catch (err: any) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
   }
 
   if (cmd === 'cat') {
     if (!rest[0]) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: cat <file>' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: cat <file>', failedCommand: trimmed }] };
     }
     try {
       const target = resolveTerminalPath(cwd, rest[0]);
       const file = project.nodes.find((n) => n.path === target && n.kind === 'file');
       if (!file) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `cat: ${rest[0]}: No such file` }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `cat: ${rest[0]}: No such file`, failedCommand: trimmed }] };
       }
       return { nextCwd: cwd, entries: [{ kind: 'stdout', text: file.content || '(empty file)' }] };
     } catch (err: any) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
   }
 
   if (cmd === 'touch' || cmd === 'mkdir') {
     if (!rest[0]) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} <path>` }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} <path>`, failedCommand: trimmed }] };
     }
     try {
       const target = normalizeVirtualPath(resolveTerminalPath(cwd, rest[0]));
@@ -352,13 +354,13 @@ export async function runTerminalCommand(
         entries: [{ kind: 'success', text: `Created ${cmd === 'mkdir' ? 'folder' : 'file'} ${target}` }],
       };
     } catch (err: any) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
   }
 
   if (cmd === 'mv') {
     if (!rest[0] || !rest[1]) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: mv <source> <destination>' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: mv <source> <destination>', failedCommand: trimmed }] };
     }
     try {
       const src = resolveTerminalPath(cwd, rest[0]);
@@ -377,18 +379,18 @@ export async function runTerminalCommand(
         entries: [{ kind: 'success', text: `Moved ${src} -> ${dst}` }],
       };
     } catch (err: any) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
   }
 
   if (cmd === 'rm') {
     if (!rest[0]) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: rm <path>' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: rm <path>', failedCommand: trimmed }] };
     }
     try {
       const target = resolveTerminalPath(cwd, rest[0]);
       if (!project.nodes.some((n) => n.path === target)) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `rm: ${rest[0]}: No such file or directory` }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `rm: ${rest[0]}: No such file or directory`, failedCommand: trimmed }] };
       }
       const nextNodes = deleteVirtualNode(project.nodes, target);
       const prefix = `${target}/`;
@@ -406,7 +408,7 @@ export async function runTerminalCommand(
         entries: [{ kind: 'info', text: `Removed ${target}` }],
       };
     } catch (err: any) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
   }
 
@@ -424,7 +426,7 @@ export async function runTerminalCommand(
   if (cmd === 'grep') {
     const needle = rest[0];
     if (!needle) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: grep <search-text> [file]' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: grep <search-text> [file]', failedCommand: trimmed }] };
     }
     const targetFile = rest[1] ? resolveTerminalPath(cwd, rest[1]) : null;
     const files = project.nodes.filter(
@@ -445,13 +447,223 @@ export async function runTerminalCommand(
     };
   }
 
+  if (cmd === 'env') {
+    const envFile = project.nodes.find((n) => n.kind === 'file' && n.path === '.env');
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: envFile?.content?.trim() ? 'stdout' : 'info',
+          text: envFile?.content?.trim() || '(no .env variables defined yet — use: export KEY=VALUE)',
+        },
+      ],
+    };
+  }
+
+  if (cmd === 'export') {
+    const rawAssign = rest.join(' ').trim();
+    const eq = rawAssign.indexOf('=');
+    if (eq <= 0) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: export KEY=VALUE', failedCommand: trimmed }] };
+    }
+    const key = rawAssign.slice(0, eq).trim();
+    const val = rawAssign.slice(eq + 1).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Invalid environment variable name "${key}".`, failedCommand: trimmed }] };
+    }
+    const existing = project.nodes.find((n) => n.kind === 'file' && n.path === '.env')?.content || '';
+    const lines = existing.split('\n').filter((l) => l.trim() && !l.startsWith(`${key}=`));
+    lines.push(`${key}=${val}`);
+    const nextNodes = upsertVirtualNode(project.nodes, '.env', 'file', `${lines.join('\n')}\n`);
+    return {
+      nextCwd: cwd,
+      nextProject: { ...project, nodes: nextNodes, updatedAt: Date.now() },
+      entries: [{ kind: 'success', text: `Set ${key} in workspace .env` }],
+    };
+  }
+
+  if (cmd === 'pkg' || cmd === 'apt' || cmd === 'apt-get') {
+    const sub = (rest[0] || '').toLowerCase();
+    const pkgFile = project.nodes.find((n) => n.kind === 'file' && n.path === '.termux-packages.json');
+    let pkgData: { packages: Record<string, { version: string; installedAt: string; note: string }> } = {
+      packages: {},
+    };
+    if (pkgFile?.content) {
+      try {
+        const parsed = JSON.parse(pkgFile.content);
+        if (parsed && typeof parsed.packages === 'object') pkgData = parsed;
+      } catch {
+        /* reset malformed */
+      }
+    }
+
+    if (sub === 'install' || sub === 'add') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
+      if (!targets.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} install <package>`, failedCommand: trimmed }] };
+      }
+      const added: string[] = [];
+      for (const rawPkg of targets) {
+        const cleanPkg = rawPkg.trim().toLowerCase();
+        if (!/^[a-z0-9._+-]{1,64}$/.test(cleanPkg)) {
+          return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Invalid Termux package name "${rawPkg}".`, failedCommand: trimmed }] };
+        }
+        const canonical = cleanPkg === 'node' ? 'nodejs' : cleanPkg === 'java' ? 'openjdk-17' : cleanPkg;
+        pkgData.packages[canonical] = {
+          version: 'declared-termux',
+          installedAt: new Date().toISOString(),
+          note: `Run in Android Termux shell: pkg install ${canonical}`,
+        };
+        added.push(canonical);
+      }
+      const nextNodes = upsertVirtualNode(
+        project.nodes,
+        '.termux-packages.json',
+        'file',
+        JSON.stringify(pkgData, null, 2),
+      );
+      return {
+        nextCwd: cwd,
+        nextProject: { ...project, nodes: nextNodes, updatedAt: Date.now() },
+        entries: [
+          {
+            kind: 'success',
+            text: [
+              `Recorded Termux package(s) in .termux-packages.json: ${added.join(', ')}.`,
+              `Honest runtime note: native ELF binaries execute inside the Android Termux app shell (pkg install ${added.join(' ')}); browser/WebView runs JavaScript via the isolated worker + ESM importmap.`,
+            ].join('\n'),
+          },
+        ],
+      };
+    }
+
+    if (sub === 'remove' || sub === 'uninstall' || sub === 'purge') {
+      const targets = rest.slice(1).filter((a) => !a.startsWith('-')).map((s) => s.toLowerCase());
+      const removed: string[] = [];
+      for (const t of targets) {
+        const canonical = t === 'node' ? 'nodejs' : t === 'java' ? 'openjdk-17' : t;
+        if (pkgData.packages[canonical]) {
+          delete pkgData.packages[canonical];
+          removed.push(canonical);
+        }
+      }
+      if (!removed.length) {
+        return { nextCwd: cwd, entries: [{ kind: 'info', text: 'No matching Termux packages found in .termux-packages.json.' }] };
+      }
+      const nextNodes = upsertVirtualNode(
+        project.nodes,
+        '.termux-packages.json',
+        'file',
+        JSON.stringify(pkgData, null, 2),
+      );
+      return {
+        nextCwd: cwd,
+        nextProject: { ...project, nodes: nextNodes, updatedAt: Date.now() },
+        entries: [{ kind: 'info', text: `Removed ${removed.join(', ')} from .termux-packages.json.` }],
+      };
+    }
+
+    if (sub === 'ls' || sub === 'list' || sub === 'list-installed') {
+      const entriesList = Object.entries(pkgData.packages);
+      return {
+        nextCwd: cwd,
+        entries: [
+          {
+            kind: 'stdout',
+            text: entriesList.length
+              ? entriesList.map(([name, meta]) => `${name} (${meta.version})`).join('\n')
+              : '(no Termux packages declared yet — use pkg install <tool>)',
+          },
+        ],
+      };
+    }
+
+    if (sub === 'update' || sub === 'upgrade') {
+      return {
+        nextCwd: cwd,
+        entries: [
+          {
+            kind: 'info',
+            text: 'Workspace package registry uses live HTTPS lookup for npm (registry.npmjs.org), PyPI (pypi.org), and Termux catalog. On Android Termux, run: pkg update && pkg upgrade -y',
+          },
+        ],
+      };
+    }
+
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'stderr', text: `Supported ${cmd} commands: install <pkg>, uninstall <pkg>, ls, update`, failedCommand: trimmed }],
+    };
+  }
+
+  if (cmd === 'git') {
+    const sub = (rest[0] || '').toLowerCase();
+    if (sub === '--version' || sub === 'version' || sub === '-v') {
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'info', text: 'Workspace VCS tracker active (WebView has no native git binary; export ZIP or run git inside Android Termux).' }],
+      };
+    }
+    if (sub === 'status') {
+      const fileCount = project.nodes.filter((n) => n.kind === 'file').length;
+      const distCount = project.nodes.filter((n) => n.kind === 'file' && n.path.startsWith('dist/')).length;
+      return {
+        nextCwd: cwd,
+        entries: [
+          {
+            kind: 'stdout',
+            text: `Project "${project.name}"\nTracked workspace files: ${fileCount}\nGenerated dist/ artifacts: ${distCount}\nLast saved: ${new Date(project.updatedAt).toLocaleString()}`,
+          },
+        ],
+      };
+    }
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'info', text: `Git binary executes on host OS / Android Termux. Supported here: git status, git --version, or use File Manager ZIP Export.` }],
+    };
+  }
+
+  if (cmd === 'python' || cmd === 'python3' || cmd === 'php' || cmd === 'java' || cmd === 'javac' || cmd === 'gcc' || cmd === 'g++') {
+    if (rest.includes('--version') || rest.includes('-v') || rest.includes('-version') || !rest.length) {
+      return {
+        nextCwd: cwd,
+        entries: [
+          {
+            kind: 'info',
+            text: `${cmd}: Native compiler/interpreter binary is not bundled inside the WebView sandbox. Syntax checks run locally here; execute full ${cmd} runtime inside Android Termux (pkg install ${cmd === 'python' || cmd === 'python3' ? 'python' : cmd === 'java' || cmd === 'javac' ? 'openjdk-17' : cmd === 'gcc' || cmd === 'g++' ? 'clang' : cmd}).`,
+          },
+        ],
+      };
+    }
+    const targetPath = resolveTerminalPath(cwd, rest[0]);
+    const file = project.nodes.find((n) => n.path === targetPath && n.kind === 'file');
+    if (!file) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `${cmd}: file not found "${rest[0]}"`, failedCommand: trimmed }] };
+    }
+    const diags = analyzeCodeDiagnostics(file.content || '', file.language || 'text');
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: 'info',
+          text: `${cmd} ran structural syntax validation on ${file.path} (native execution requires Termux/host toolchain):`,
+        },
+        {
+          kind: diags.some((d) => d.severity === 'error') ? 'stderr' : 'success',
+          text: diags.length ? diags.map((d) => `${d.severity.toUpperCase()} ${file.path}:${d.line} — ${d.message}`).join('\n') : `${file.path}: 0 syntax issues.`,
+          failedCommand: diags.some((d) => d.severity === 'error') ? trimmed : undefined,
+        },
+      ],
+    };
+  }
+
   if (cmd === 'check') {
     const targetPath = rest[0] ? resolveTerminalPath(cwd, rest[0]) : project.activePath;
     const targets = targetPath
       ? project.nodes.filter((n) => n.path === targetPath && n.kind === 'file')
       : project.nodes.filter((n) => n.kind === 'file');
     if (!targets.length) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'No matching file to check.' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'No matching file to check.', failedCommand: trimmed }] };
     }
     const lines: string[] = [];
     let errorsCount = 0;
@@ -468,11 +680,17 @@ export async function runTerminalCommand(
     }
     return {
       nextCwd: cwd,
-      entries: [{ kind: errorsCount > 0 ? 'stderr' : 'success', text: lines.join('\n') }],
+      entries: [{ kind: errorsCount > 0 ? 'stderr' : 'success', text: lines.join('\n'), failedCommand: errorsCount > 0 ? trimmed : undefined }],
     };
   }
 
   if (cmd === 'run' || cmd === 'node') {
+    if (cmd === 'node' && (rest[0] === '-v' || rest[0] === '--version')) {
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'stdout', text: 'Sandbox JS Engine: Browser/WebView ES2022 Web Worker (ESM Preview via esm.sh)' }],
+      };
+    }
     const targetPath = rest[0]
       ? resolveTerminalPath(cwd, rest[0])
       : project.activePath || project.nodes.find((n) => n.kind === 'file' && n.path.endsWith('.js'))?.path || '';
@@ -480,7 +698,7 @@ export async function runTerminalCommand(
     if (!file) {
       return {
         nextCwd: cwd,
-        entries: [{ kind: 'stderr', text: `Cannot find runnable file "${targetPath || '(none)'}".` }],
+        entries: [{ kind: 'stderr', text: `Cannot find runnable file "${targetPath || '(none)'}".`, failedCommand: trimmed }],
       };
     }
 
@@ -493,18 +711,20 @@ export async function runTerminalCommand(
       const entries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>> = outcome.logs.map((l) => ({
         kind: l.kind,
         text: l.text,
+        failedCommand: l.kind === 'stderr' ? trimmed : undefined,
       }));
       entries.push({
         kind: outcome.ok ? 'success' : 'stderr',
         text: outcome.ok
           ? `Process exited with code 0 (${outcome.durationMs}ms)`
           : `Process exited with errors (${outcome.durationMs}ms)`,
+        failedCommand: outcome.ok ? undefined : trimmed,
       });
       return { nextCwd: cwd, entries };
     }
 
-    if (lang === 'html') {
-      const diags = analyzeCodeDiagnostics(file.content || '', 'html');
+    if (lang === 'html' || lang === 'xml') {
+      const diags = analyzeCodeDiagnostics(file.content || '', lang);
       const errors = diags.filter((d) => d.severity === 'error');
       return {
         nextCwd: cwd,
@@ -513,7 +733,8 @@ export async function runTerminalCommand(
             kind: errors.length ? 'stderr' : 'success',
             text: errors.length
               ? errors.map((e) => `${file.path}:${e.line} ${e.message}`).join('\n')
-              : `${file.path} validated cleanly. Open Live Preview tab to interact with the rendered app.`,
+              : `${file.path} validated cleanly.${lang === 'html' ? ' Open Live Preview tab to interact with the rendered app.' : ''}`,
+            failedCommand: errors.length ? trimmed : undefined,
           },
         ],
       };
@@ -524,6 +745,7 @@ export async function runTerminalCommand(
       lang === 'python'
         ? 'Python interpreter binary is not bundled in Android WebView; ran structural & syntax validation:'
         : `${lang.toUpperCase()} native compiler toolchain (javac/gcc/g++) is not bundled inside Android WebView; ran structural & syntax validation:`;
+    const hasErr = diags.some((d) => d.severity === 'error');
     const report = diags.length
       ? diags.map((d) => `${d.severity.toUpperCase()} ${file.path}:${d.line} — ${d.message}`).join('\n')
       : `${file.path}: Syntax & delimiter checks passed with 0 issues. Export ZIP to compile/run on host toolchain.`;
@@ -531,7 +753,7 @@ export async function runTerminalCommand(
       nextCwd: cwd,
       entries: [
         { kind: 'info', text: header },
-        { kind: diags.some((d) => d.severity === 'error') ? 'stderr' : 'success', text: report },
+        { kind: hasErr ? 'stderr' : 'success', text: report, failedCommand: hasErr ? trimmed : undefined },
       ],
     };
   }
@@ -539,7 +761,7 @@ export async function runTerminalCommand(
   if (cmd === 'build') {
     const files = project.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'));
     if (!files.length) {
-      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Build failed: project has no source files.' }] };
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Build failed: project has no source files.', failedCommand: trimmed }] };
     }
     const issues: string[] = [];
     for (const f of files) {
@@ -557,6 +779,7 @@ export async function runTerminalCommand(
           {
             kind: 'stderr',
             text: `Build aborted with ${issues.length} syntax error(s):\n${issues.join('\n')}`,
+            failedCommand: trimmed,
           },
         ],
       };
@@ -645,6 +868,7 @@ export async function runTerminalCommand(
         {
           kind: errCount > 0 ? 'stderr' : 'info',
           text: `${errCount} error(s), ${warnCount} warning(s) across ${files.length} file(s):\n${reportLines.join('\n')}`,
+          failedCommand: errCount > 0 ? trimmed : undefined,
         },
       ],
     };
@@ -655,7 +879,7 @@ export async function runTerminalCommand(
     if (sub === 'install' || sub === 'i' || sub === 'add') {
       const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
       if (!targets.length) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm install <package> [package2 ...]' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm install <package> [package2 ...]', failedCommand: trimmed }] };
       }
       try {
         let nextNodes = project.nodes;
@@ -679,13 +903,13 @@ export async function runTerminalCommand(
           ],
         };
       } catch (err: any) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'npm install failed.' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'npm install failed.', failedCommand: trimmed }] };
       }
     }
     if (sub === 'uninstall' || sub === 'rm' || sub === 'remove') {
       const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
       if (!targets.length) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm uninstall <package>' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: npm uninstall <package>', failedCommand: trimmed }] };
       }
       let nextNodes = project.nodes;
       const removed: string[] = [];
@@ -703,6 +927,7 @@ export async function runTerminalCommand(
             text: removed.length
               ? `Removed ${removed.join(', ')}.`
               : `Package(s) not listed in package.json dependencies.`,
+            failedCommand: removed.length ? undefined : trimmed,
           },
         ],
       };
@@ -727,8 +952,14 @@ export async function runTerminalCommand(
           ],
         };
       } catch {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'package.json contains invalid JSON.' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'package.json contains invalid JSON.', failedCommand: trimmed }] };
       }
+    }
+    if (sub === 'update' || sub === 'upgrade') {
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'info', text: 'ESM packages resolved dynamically via esm.sh; specify version tags (e.g. npm install chart.js@4.4.3) to pin.' }],
+      };
     }
     if (sub === 'run') {
       const script = (rest[1] || '').toLowerCase();
@@ -737,7 +968,7 @@ export async function runTerminalCommand(
       }
       return {
         nextCwd: cwd,
-        entries: [{ kind: 'stderr', text: 'Supported npm scripts: build, check, lint, test.' }],
+        entries: [{ kind: 'stderr', text: 'Supported npm scripts: build, check, lint, test.', failedCommand: trimmed }],
       };
     }
     if (sub === 'test') {
@@ -745,7 +976,7 @@ export async function runTerminalCommand(
     }
     return {
       nextCwd: cwd,
-      entries: [{ kind: 'stderr', text: 'Supported npm commands: install <pkg>, uninstall <pkg>, ls, run <script>, test' }],
+      entries: [{ kind: 'stderr', text: 'Supported npm commands: install <pkg>, uninstall <pkg>, ls, run <script>, test', failedCommand: trimmed }],
     };
   }
 
@@ -754,7 +985,7 @@ export async function runTerminalCommand(
     if (sub === 'install') {
       const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
       if (!targets.length) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip install <package>' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip install <package>', failedCommand: trimmed }] };
       }
       try {
         let nextNodes = project.nodes;
@@ -773,13 +1004,13 @@ export async function runTerminalCommand(
           entries: [{ kind: 'success', text: `Added ${labels.join(', ')}.` }],
         };
       } catch (err: any) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'pip install failed.' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err?.message || 'pip install failed.', failedCommand: trimmed }] };
       }
     }
-    if (sub === 'uninstall') {
+    if (sub === 'uninstall' || sub === 'remove') {
       const targets = rest.slice(1).filter((a) => !a.startsWith('-'));
       if (!targets.length) {
-        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip uninstall <package>' }] };
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: pip uninstall <package>', failedCommand: trimmed }] };
       }
       let nextNodes = project.nodes;
       const removed: string[] = [];
@@ -791,7 +1022,7 @@ export async function runTerminalCommand(
       return {
         nextCwd: cwd,
         nextProject: removed.length ? { ...project, nodes: nextNodes, updatedAt: Date.now() } : undefined,
-        entries: [{ kind: removed.length ? 'info' : 'stderr', text: removed.length ? `Removed ${removed.join(', ')}.` : 'Package not found in requirements.txt.' }],
+        entries: [{ kind: removed.length ? 'info' : 'stderr', text: removed.length ? `Removed ${removed.join(', ')}.` : 'Package not found in requirements.txt.', failedCommand: removed.length ? undefined : trimmed }],
       };
     }
     if (sub === 'list') {
@@ -803,7 +1034,7 @@ export async function runTerminalCommand(
     }
     return {
       nextCwd: cwd,
-      entries: [{ kind: 'stderr', text: 'Supported pip commands: install <pkg>, uninstall <pkg>, list' }],
+      entries: [{ kind: 'stderr', text: 'Supported pip commands: install <pkg>, uninstall <pkg>, list', failedCommand: trimmed }],
     };
   }
 
@@ -815,7 +1046,6 @@ export async function runTerminalCommand(
         (/\.(test|spec)\.js$/i.test(n.path) || (n.content || '').includes('console.assert')),
     );
     if (!testFiles.length) {
-      // Fallback: run syntax checks across all files truthfully
       const files = project.nodes.filter((n) => n.kind === 'file');
       let errs = 0;
       const lines: string[] = [];
@@ -836,6 +1066,7 @@ export async function runTerminalCommand(
           {
             kind: errs > 0 ? 'stderr' : 'success',
             text: lines.join('\n') || 'No test files found. Create a *.test.js file to run JS unit tests.',
+            failedCommand: errs > 0 ? trimmed : undefined,
           },
         ],
       };
@@ -862,10 +1093,11 @@ export async function runTerminalCommand(
       outEntries.push({
         kind: outcome.ok ? 'success' : 'stderr',
         text: `${outcome.ok ? 'PASS' : 'FAIL'}  ${tf.path} (${outcome.durationMs}ms)`,
+        failedCommand: outcome.ok ? undefined : trimmed,
       });
     }
     if (failed > 0) {
-      outEntries.push({ kind: 'stderr', text: `${failed} test file(s) failed.` });
+      outEntries.push({ kind: 'stderr', text: `${failed} test file(s) failed.`, failedCommand: trimmed });
     }
     return { nextCwd: cwd, entries: outEntries };
   }
@@ -875,7 +1107,8 @@ export async function runTerminalCommand(
     entries: [
       {
         kind: 'stderr',
-        text: `Unknown command "${cmd}". Type "help" to see supported terminal commands.`,
+        text: `Unknown command "${cmd}". Type "help" for shell commands or enable AI + Shell mode to speak naturally.`,
+        failedCommand: trimmed,
       },
     ],
   };
@@ -885,6 +1118,7 @@ export function createTerminalEntry(
   kind: TerminalEntry['kind'],
   text: string,
   cwd?: string,
+  failedCommand?: string,
 ): TerminalEntry {
   return {
     id: makeNodeId(),
@@ -892,5 +1126,399 @@ export function createTerminalEntry(
     text,
     at: Date.now(),
     cwd,
+    failedCommand,
+  };
+}
+
+const KNOWN_SHELL_COMMANDS = new Set([
+  'ls', 'dir', 'cd', 'pwd', 'cat', 'touch', 'mkdir', 'mv', 'rm', 'find', 'grep',
+  'check', 'lint', 'debug', 'run', 'node', 'build', 'clean', 'test', 'history',
+  'clear', 'cls', 'help', 'npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get', 'git',
+  'env', 'export', 'python', 'python3', 'php', 'java', 'javac', 'gcc', 'g++',
+]);
+
+const PACKAGE_MANAGER_CLI = new Set(['npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get']);
+
+export function looksLikeNaturalLanguageTerminalPrompt(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  const tokens = trimmed.split(/\s+/);
+  const firstToken = tokens[0].toLowerCase();
+  if (!KNOWN_SHELL_COMMANDS.has(firstToken)) {
+    return true;
+  }
+  if (!PACKAGE_MANAGER_CLI.has(firstToken) && tokens.length >= 2) {
+    const restText = tokens.slice(1).join(' ');
+    if (
+      /\b(install|setup|uninstall|remove|update|upgrade|search|find|karo|koro|lagao|daalo|hatao|chahiye|boshate|kaise|please|explain|what|how|why)\b/i.test(
+        restText,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
+  const trimmed = rawPrompt.trim();
+  const lower = trimmed.toLowerCase();
+  const id = makeNodeId();
+
+  // Check system language installs in English / Hindi / Hinglish / Bengali
+  const runtimeTools: Array<{ re: RegExp; pkg: string; label: string }> = [
+    { re: /\b(python|python3|py)\b/i, pkg: 'python', label: 'Python' },
+    { re: /\b(node\.?js|node|nodejs)\b/i, pkg: 'nodejs', label: 'Node.js' },
+    { re: /\bgit\b/i, pkg: 'git', label: 'Git' },
+    { re: /\bphp\b/i, pkg: 'php', label: 'PHP' },
+    { re: /\b(java|openjdk|jdk)\b/i, pkg: 'openjdk-17', label: 'Java (OpenJDK 17)' },
+    { re: /\b(c\+\+|gcc|g\+\+|clang)\b/i, pkg: 'clang', label: 'Clang / C++' },
+    { re: /\bsqlite\b/i, pkg: 'sqlite', label: 'SQLite' },
+  ];
+
+  const isRemove = /\b(remove|uninstall|delete|hatao|hatado|shorao)\b/i.test(lower);
+  const isUpdate = /\b(update|upgrade)\b/i.test(lower);
+  const isSearch = /\b(search|find|khojo|dhundo|lookup|discover)\b/i.test(lower);
+  const isInstall = /\b(install|setup|set up|add|lagao|daalo|chahiye|boshate|koro|karo)\b/i.test(lower);
+
+  if (isSearch) {
+    const cleanedQuery = lower
+      .replace(/\b(please|can you|search|find|for|library|libraries|package|packages|tool|tools|in|npm|pip|pypi|github)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || trimmed;
+    const mgr: TerminalPackageManager = /\bpip|python\b/i.test(lower)
+      ? 'pip'
+      : /\bgithub|repo\b/i.test(lower)
+        ? 'github'
+        : 'npm';
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `Search trusted ${mgr} registry for "${cleanedQuery}"`,
+      action: 'search',
+      packageManager: mgr,
+      packages: [cleanedQuery],
+      commands: [],
+      explanation: `Will query the verified ${mgr} registry over HTTPS and show compatible results.`,
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
+  for (const rt of runtimeTools) {
+    if (rt.re.test(lower) && (isInstall || isRemove || isUpdate || lower.includes('environment') || lower.includes('setup'))) {
+      if (isRemove) {
+        return {
+          id,
+          rawPrompt: trimmed,
+          understoodIntent: `Remove ${rt.label} from workspace Termux package manifest`,
+          action: 'remove',
+          packageManager: 'pkg',
+          packages: [rt.pkg],
+          commands: [`pkg uninstall ${rt.pkg}`],
+          explanation: `Removes ${rt.pkg} from .termux-packages.json cleanly.`,
+          requiresConfirmation: true,
+          riskLevel: 'medium',
+        };
+      }
+      return {
+        id,
+        rawPrompt: trimmed,
+        understoodIntent: `Prepare and register ${rt.label} in Termux workspace`,
+        action: 'install',
+        packageManager: 'pkg',
+        packages: [rt.pkg],
+        commands: [`pkg install ${rt.pkg}`],
+        explanation: `Registers ${rt.pkg} in .termux-packages.json and verifies compatibility with Android Termux (launchable directly if Termux is installed).`,
+        requiresConfirmation: true,
+        riskLevel: 'medium',
+      };
+    }
+  }
+
+  // Extract explicit package name for install / uninstall
+  const pkgMatch = trimmed.match(/(?:install|add|setup|uninstall|remove|update)\s+([a-zA-Z0-9@._/-]{2,80})/i);
+  const pkgCandidate = pkgMatch ? pkgMatch[1] : '';
+  if (pkgCandidate && (isInstall || isRemove || isUpdate)) {
+    const isPython = /\b(pip|python|flask|fastapi|django|numpy|pandas|requests|pytest)\b/i.test(lower);
+    const mgr: TerminalPackageManager = isPython ? 'pip' : 'npm';
+    const actionWord = isRemove ? 'uninstall' : 'install';
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `${isRemove ? 'Remove' : 'Install'} ${pkgCandidate} via ${mgr}`,
+      action: isRemove ? 'remove' : isUpdate ? 'update' : 'install',
+      packageManager: mgr,
+      packages: [pkgCandidate],
+      commands: [`${mgr} ${actionWord} ${pkgCandidate}`],
+      explanation: isPython
+        ? `Updates requirements.txt and checks PyPI metadata for ${pkgCandidate}.`
+        : `Updates package.json and wires ${pkgCandidate} via esm.sh importmap for Live Preview.`,
+      requiresConfirmation: true,
+      riskLevel: isRemove ? 'medium' : 'low',
+    };
+  }
+
+  if (/\b(fix|error|bug|check|lint|debug)\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: 'Scan all workspace source files for syntax and diagnostic errors',
+      action: 'check',
+      packageManager: 'shell',
+      packages: [],
+      commands: ['lint'],
+      explanation: 'Runs workspace diagnostics on every source file and reports exact file/line issues.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
+  if (/\b(build|bundle|dist)\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: 'Validate project files and build dist/ bundle',
+      action: 'run',
+      packageManager: 'shell',
+      packages: [],
+      commands: ['build'],
+      explanation: 'Validates all files and creates dist/build-manifest.json and dist/index.html.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
+  if (/\btest\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: 'Run workspace unit tests and syntax checks',
+      action: 'run',
+      packageManager: 'shell',
+      packages: [],
+      commands: ['test'],
+      explanation: 'Executes *.test.js in isolated Web Worker or verifies syntax across files.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
+  return {
+    id,
+    rawPrompt: trimmed,
+    understoodIntent: 'Inspect workspace structure and available terminal tools',
+    action: 'clarify',
+    packageManager: 'shell',
+    packages: [],
+    commands: ['ls'],
+    explanation: `Could not map "${trimmed}" unambiguously without an active AI planner response. Run "ls" or specify the package/runtime name clearly (e.g., "install chart.js" or "install python").`,
+    requiresConfirmation: true,
+    riskLevel: 'low',
+  };
+}
+
+export async function discoverPackagesFromRegistry(
+  manager: TerminalPackageManager,
+  query: string,
+  packageName = '',
+): Promise<TerminalDiscoveryResult | null> {
+  const safeMgr = manager === 'pip' || manager === 'pkg' || manager === 'github' ? manager : 'npm';
+  const bridge = getMobileBridge();
+
+  if (bridge?.terminalDiscoverPackage && (safeMgr === 'npm' || safeMgr === 'pip')) {
+    const nativeRes = await new Promise<TerminalDiscoveryResult | null>((resolve) => {
+      const reqId = `disc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timer = setTimeout(() => {
+        window.removeEventListener('myraa:native', handler as EventListener);
+        resolve(null);
+      }, 9500);
+      const handler = (ev: Event) => {
+        const detail = (ev as CustomEvent).detail;
+        if (detail?.type === 'terminal-discover-result' && detail?.id === reqId) {
+          clearTimeout(timer);
+          window.removeEventListener('myraa:native', handler as EventListener);
+          resolve(detail.ok && detail.data ? (detail.data as TerminalDiscoveryResult) : null);
+        }
+      };
+      window.addEventListener('myraa:native', handler as EventListener);
+      try {
+        bridge.terminalDiscoverPackage?.(reqId, safeMgr, query, packageName);
+      } catch {
+        clearTimeout(timer);
+        window.removeEventListener('myraa:native', handler as EventListener);
+        resolve(null);
+      }
+    });
+    if (nativeRes) return nativeRes;
+  }
+
+  if (typeof fetch !== 'function') return null;
+  try {
+    const resp = await fetch('/api/terminal/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manager: safeMgr, query, packageName }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data?.ok ? (data as TerminalDiscoveryResult) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestTerminalAiPlan(
+  prompt: string,
+  projectSummary: string,
+  installedPackages: string[],
+  model = 'auto',
+): Promise<TerminalAiPlan> {
+  const bridge = getMobileBridge();
+  const payload = {
+    prompt,
+    projectSummary,
+    installedPackages,
+    model,
+  };
+
+  let plan: TerminalAiPlan | null = null;
+
+  if (bridge?.terminalAiPlan) {
+    plan = await new Promise<TerminalAiPlan | null>((resolve) => {
+      const reqId = `tplan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timer = setTimeout(() => {
+        window.removeEventListener('myraa:native', handler as EventListener);
+        resolve(null);
+      }, 16000);
+      const handler = (ev: Event) => {
+        const detail = (ev as CustomEvent).detail;
+        if (detail?.type === 'terminal-ai-plan' && detail?.id === reqId) {
+          clearTimeout(timer);
+          window.removeEventListener('myraa:native', handler as EventListener);
+          if (detail.ok && detail.plan) {
+            resolve({
+              id: makeNodeId(),
+              rawPrompt: prompt,
+              understoodIntent: String(detail.plan.understoodIntent || prompt),
+              action: detail.plan.action || 'command',
+              packageManager: detail.plan.packageManager || 'shell',
+              packages: Array.isArray(detail.plan.packages) ? detail.plan.packages.map(String) : [],
+              commands: Array.isArray(detail.plan.commands) ? detail.plan.commands.map(String) : [],
+              explanation: String(detail.plan.explanation || ''),
+              requiresConfirmation: Boolean(detail.plan.requiresConfirmation ?? true),
+              riskLevel: detail.plan.riskLevel || 'low',
+            });
+          } else {
+            resolve(null);
+          }
+        }
+      };
+      window.addEventListener('myraa:native', handler as EventListener);
+      try {
+        bridge.terminalAiPlan?.(reqId, JSON.stringify(payload));
+      } catch {
+        clearTimeout(timer);
+        window.removeEventListener('myraa:native', handler as EventListener);
+        resolve(null);
+      }
+    });
+  }
+
+  if (!plan && typeof fetch === 'function') {
+    try {
+      const resp = await fetch('/api/terminal/ai-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok && data.plan) {
+          plan = {
+            id: makeNodeId(),
+            rawPrompt: prompt,
+            understoodIntent: String(data.plan.understoodIntent || prompt),
+            action: data.plan.action || 'command',
+            packageManager: data.plan.packageManager || 'shell',
+            packages: Array.isArray(data.plan.packages) ? data.plan.packages.map(String) : [],
+            commands: Array.isArray(data.plan.commands) ? data.plan.commands.map(String) : [],
+            explanation: String(data.plan.explanation || ''),
+            requiresConfirmation: Boolean(data.plan.requiresConfirmation ?? true),
+            riskLevel: data.plan.riskLevel || 'low',
+          };
+        }
+      }
+    } catch {
+      /* fallback cleanly to local planner */
+    }
+  }
+
+  if (!plan) {
+    plan = buildLocalTerminalAiPlan(prompt);
+  }
+
+  // Enrich install/search plans with verified registry lookup when applicable
+  if ((plan.action === 'install' || plan.action === 'search') && (plan.packageManager === 'npm' || plan.packageManager === 'pip' || plan.packageManager === 'pkg' || plan.packageManager === 'github')) {
+    const firstPkg = plan.packages[0] || '';
+    const discovery = await discoverPackagesFromRegistry(
+      plan.packageManager,
+      firstPkg || prompt,
+      plan.action === 'install' ? firstPkg.replace(/@[^/]+$/, '') : '',
+    );
+    if (discovery) {
+      plan.discovery = discovery;
+    }
+  }
+
+  return plan;
+}
+
+export async function requestTerminalErrorExplanation(
+  command: string,
+  stderr: string,
+  projectSummary: string,
+): Promise<{ explanation: string; fixCommand: string; steps: string[] }> {
+  if (typeof fetch === 'function') {
+    try {
+      const resp = await fetch('/api/terminal/explain-error', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, stderr, projectSummary }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok) {
+          return {
+            explanation: String(data.explanation || 'Diagnostic completed.'),
+            fixCommand: String(data.fixCommand || ''),
+            steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
+          };
+        }
+      }
+    } catch {
+      /* fallback cleanly below */
+    }
+  }
+
+  // Concise deterministic fallback when offline
+  if (/No such file|Cannot find/i.test(stderr)) {
+    return {
+      explanation: 'The referenced file path does not exist inside this workspace directory.',
+      fixCommand: 'ls',
+      steps: ['List current workspace files with "ls"', 'Verify spelling and folder prefix'],
+    };
+  }
+  if (/syntax error|Unexpected|Unclosed|Mismatched/i.test(stderr)) {
+    return {
+      explanation: 'A syntax or bracket balance error was detected in your source code.',
+      fixCommand: 'lint',
+      steps: ['Run "lint" to inspect exact line numbers', 'Use AI Auto-Fix in the Code Editor to repair it automatically'],
+    };
+  }
+  return {
+    explanation: `Command "${command || 'shell'}" reported: ${stderr.slice(0, 180)}`,
+    fixCommand: 'help',
+    steps: ['Check command syntax with "help"', 'Switch to AI + Shell mode and describe your goal in plain language'],
   };
 }

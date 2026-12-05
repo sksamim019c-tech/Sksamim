@@ -308,6 +308,8 @@ export default function MobileApp() {
   const [textBusy, setTextBusy] = useState(false);
   const [localSpeaking, setLocalSpeaking] = useState(false);
   const localSpeechStopRef = useRef<(() => void) | null>(null);
+  const ttsTailUntilRef = useRef(0);
+  const lastMainVoiceTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const themeColor: MobileThemeAccent = ext.themeColor ?? 'obsidian';
   const [activeEmotion, setActiveEmotion] = useState<MyraaEmotion>('idle');
   const [characterState, setCharacterState] = useState<'idle' | 'thinking' | 'talking'>('idle');
@@ -473,8 +475,14 @@ export default function MobileApp() {
       localSpeechStopRef.current = speakLocally(
         clean,
         () => setLocalSpeaking(true),
-        () => setLocalSpeaking(false),
-        () => setLocalSpeaking(false),
+        () => {
+          ttsTailUntilRef.current = Date.now() + 650;
+          setLocalSpeaking(false);
+        },
+        () => {
+          ttsTailUntilRef.current = Date.now() + 650;
+          setLocalSpeaking(false);
+        },
         {
           preferredLanguage: nativeStateRef.current.language,
           rate: nativeStateRef.current.voiceSpeed ?? 1.0,
@@ -1002,6 +1010,16 @@ export default function MobileApp() {
         setVoiceInputActive(false);
         const transcript = String(event.text || '').trim();
         if (transcript) {
+          const now = Date.now();
+          if (now < ttsTailUntilRef.current) return;
+          const normalized = transcript.toLowerCase();
+          if (
+            normalized === lastMainVoiceTranscriptRef.current.text &&
+            now - lastMainVoiceTranscriptRef.current.at < 1200
+          ) {
+            return;
+          }
+          lastMainVoiceTranscriptRef.current = { text: normalized, at: now };
           recordTrace(`voice-in:${transcript.slice(0, 40)}`);
           void sendTextPromptRef.current(transcript, true);
         }
@@ -1101,6 +1119,9 @@ export default function MobileApp() {
       }
 
       if (event.type === 'speech') {
+        if (!event.active) {
+          ttsTailUntilRef.current = Date.now() + 650;
+        }
         setLocalSpeaking(Boolean(event.active));
         if (!liveSessionRef.current) {
           setCharacterState(event.active ? 'talking' : 'idle');
@@ -1610,7 +1631,18 @@ export default function MobileApp() {
         if (transcript) setUserCaption(transcript);
         if (isFinal && transcript.trim()) {
           setVoiceInputActive(false);
-          void sendTextPromptRef.current(transcript.trim(), true);
+          const cleanTranscript = transcript.trim();
+          const now = Date.now();
+          if (now < ttsTailUntilRef.current) return;
+          const normalized = cleanTranscript.toLowerCase();
+          if (
+            normalized === lastMainVoiceTranscriptRef.current.text &&
+            now - lastMainVoiceTranscriptRef.current.at < 1200
+          ) {
+            return;
+          }
+          lastMainVoiceTranscriptRef.current = { text: normalized, at: now };
+          void sendTextPromptRef.current(cleanTranscript, true);
         }
       };
       rec.onerror = () => {
@@ -2333,19 +2365,19 @@ export default function MobileApp() {
 
         {/* COMPACT TOP HEADER BAR + FLIPKART-STYLE SECTION SWITCHER */}
         <div className="relative z-30 flex w-full max-w-4xl mx-auto flex-col gap-1.5 shrink-0 select-none">
-          <header className={`flex items-center justify-between gap-1.5 w-full rounded-xl border ${isDarkMode ? 'border-amber-400/20 bg-[#050a14]' : `${lockTheme.headerBorder} bg-white/95`} px-2.5 py-2 shadow-lg`}>
-            <div className="flex items-center gap-2 min-w-0">
+          <header className={`flex items-center justify-between gap-1 sm:gap-1.5 w-full rounded-xl border ${isDarkMode ? 'border-amber-400/20 bg-[#050a14]' : `${lockTheme.headerBorder} bg-white/95`} px-2 py-2 sm:px-2.5 shadow-lg`}>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <img
                 src={darkMaskLogo}
                 alt={BRAND_NAME}
                 className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-amber-400/45"
               />
-              <span className="text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-900 dark:text-amber-50 uppercase font-display truncate">
+              <span className="text-[11px] sm:text-sm font-bold tracking-[0.08em] sm:tracking-[0.14em] text-slate-900 dark:text-amber-50 uppercase font-display truncate">
                 {BRAND_NAME}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
 
             <button
               type="button"
@@ -2372,12 +2404,12 @@ export default function MobileApp() {
                       ? 'Auto reply needs setup. Tap to configure'
                       : 'Auto reply active. Tap to switch off'
               }
-              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider whitespace-nowrap transition cursor-pointer shrink-0 ${
+              className={`cyber-3d-btn inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono font-bold tracking-wider whitespace-nowrap cursor-pointer shrink-0 ${
                 !autoReplyState.enabled
-                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300 cyber-3d-rose-active'
                   : autoReplyPaused || autoReplyNeedsSetup
-                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 cyber-3d-amber-active'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cyber-3d-emerald-active'
               }`}
             >
               {!autoReplyState.enabled ? (
@@ -2404,7 +2436,7 @@ export default function MobileApp() {
                 onClick={() => setShowModelPopover((v) => !v)}
                 aria-expanded={showModelPopover}
                 aria-haspopup="dialog"
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                className="cyber-3d-btn inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
                 aria-label="Choose AI model"
               >
                 <Brain size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
@@ -2494,7 +2526,7 @@ export default function MobileApp() {
               onClick={() => updateExt({ themeMode: isDarkMode ? 'light' : 'dark' })}
               aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={isDarkMode ? 'Light mode' : 'Dark mode'}
-              className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer shrink-0"
+              className="cyber-3d-btn flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/40 cursor-pointer shrink-0"
             >
               {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
             </button>
@@ -2512,9 +2544,9 @@ export default function MobileApp() {
                   setShowSettings(true);
                 }
               }}
-              className={`flex h-[36px] w-[36px] sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border transition text-xs font-mono cursor-pointer shrink-0 ${
+              className={`cyber-3d-btn flex h-[36px] w-[36px] sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-mono cursor-pointer shrink-0 ${
                 showSettings
-                  ? lockTheme.activeChip
+                  ? `${lockTheme.activeChip} cyber-3d-cyan-active`
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
               }`}
               title={`${BRAND_NAME} Configuration`}
@@ -2586,7 +2618,7 @@ export default function MobileApp() {
             <button
               type="button"
               onClick={() => updateExt({ uiHidden: false, companionMode: 'interactive' })}
-              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+              className="cyber-3d-btn rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
             >
               Show
             </button>
@@ -2594,9 +2626,9 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoice}
               aria-label="Toggle live voice"
-              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+              className={`cyber-3d-btn rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
                 liveState !== 'disconnected'
-                  ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100'
+                  ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-800 dark:text-cyan-100 cyber-3d-cyan-active'
                   : 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-200'
               }`}
             >
@@ -2607,7 +2639,7 @@ export default function MobileApp() {
                 type="button"
                 onClick={handleMinimizeToBackground}
                 aria-label="Minimize app"
-                className="rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 p-1.5 text-slate-700 dark:text-slate-300 cursor-pointer"
+                className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 p-1.5 text-slate-700 dark:text-slate-300 cursor-pointer"
                 title="Minimize to Android background"
               >
                 <Minimize2 size={12} />
@@ -2637,7 +2669,7 @@ export default function MobileApp() {
               <button
                 type="button"
                 onClick={() => setShowGuide((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
+                className="cyber-3d-btn inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-950/75 px-2.5 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 hover:border-cyan-400/40 whitespace-nowrap cursor-pointer"
                 aria-expanded={showGuide}
               >
                 <Compass size={11} />
@@ -2863,12 +2895,12 @@ export default function MobileApp() {
                 }
               }}
               aria-pressed={autoReplyState.enabled && !autoReplyPaused}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+              className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide cursor-pointer ${
                 !autoReplyState.enabled
-                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cyber-3d-rose-active'
                   : autoReplyPaused
-                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-                    : 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cyber-3d-amber-active'
+                    : 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cyber-3d-emerald-active'
               }`}
             >
               {autoReplyPaused ? <PauseCircle size={15} /> : <Power size={15} />}
@@ -2881,9 +2913,9 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoiceInput}
               aria-pressed={voiceInputActive}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+              className={`cyber-3d-btn flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide cursor-pointer ${
                 voiceInputActive
-                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/40'
               }`}
             >
@@ -2898,9 +2930,9 @@ export default function MobileApp() {
               type="button"
               onClick={handleToggleVoice}
               aria-pressed={liveState !== 'disconnected'}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide transition cursor-pointer ${
+              className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 text-[10px] font-mono font-semibold tracking-wide cursor-pointer ${
                 liveState !== 'disconnected'
-                  ? lockTheme.activeChip
+                  ? `${lockTheme.activeChip} cyber-3d-cyan-active`
                   : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/40'
               }`}
             >
@@ -2920,7 +2952,7 @@ export default function MobileApp() {
                 refreshBackgroundStatus();
                 setShowDeviceDeck(true);
               }}
-              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] py-2 px-1 text-[10px] font-mono font-semibold tracking-wide text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 transition cursor-pointer"
+              className="cyber-3d-btn flex flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] py-2 px-1 text-[10px] font-mono font-semibold tracking-wide text-slate-700 dark:text-slate-200 hover:border-cyan-400/40 cursor-pointer"
             >
               <LayoutGrid size={15} className="text-cyan-600 dark:text-cyan-400" />
               <span className="truncate w-full text-center">CONTROLS</span>
@@ -3000,7 +3032,7 @@ export default function MobileApp() {
               type="submit"
               aria-label="Send message"
               disabled={liveState === 'connecting' || textBusy}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${lockTheme.sendBtn}`}
+              className={`cyber-3d-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${lockTheme.sendBtn}`}
             >
               <Send size={15} />
             </button>
@@ -3014,7 +3046,7 @@ export default function MobileApp() {
               role="dialog"
               aria-modal="true"
               aria-label={`Phone controls and ${BRAND_NAME} hub`}
-              className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-cyan-400/25 bg-white dark:bg-slate-950 p-4 sm:p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto"
+              className="cyber-modal-enter w-full max-w-lg rounded-xl border border-slate-200 dark:border-cyan-400/25 bg-white dark:bg-slate-950 p-4 sm:p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 max-h-[86dvh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-2.5">
                 <div className="flex items-center gap-2">
@@ -3025,7 +3057,7 @@ export default function MobileApp() {
                   type="button"
                   onClick={() => setShowDeviceDeck(false)}
                   aria-label="Close phone hub"
-                  className="rounded-lg border border-slate-200 dark:border-white/10 p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                  className="cyber-3d-btn rounded-lg border border-slate-200 dark:border-white/10 p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                 >
                   <X size={15} />
                 </button>
@@ -3139,7 +3171,7 @@ export default function MobileApp() {
                       setShowDeviceDeck(false);
                       setShowMemoryDashboard(true);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                    className="cyber-3d-btn flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
                   >
                     <Brain size={13} /> Recalls
                   </button>
@@ -3149,7 +3181,7 @@ export default function MobileApp() {
                       setShowDeviceDeck(false);
                       setShowStudio(true);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                    className="cyber-3d-btn flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
                   >
                     <Sparkles size={13} /> Character
                   </button>
@@ -3161,7 +3193,7 @@ export default function MobileApp() {
                       bridge?.stopSpeech?.();
                       setShowCodingStudio(true);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                    className="cyber-3d-btn cyber-3d-cyan-active flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
                   >
                     <Code2 size={13} /> AI Coding Studio
                   </button>
@@ -3171,7 +3203,7 @@ export default function MobileApp() {
                       setShowDeviceDeck(false);
                       setShowHistoryModal(true);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                    className="cyber-3d-btn flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
                   >
                     <History size={13} /> History
                   </button>
@@ -3181,7 +3213,7 @@ export default function MobileApp() {
                       setShowDeviceDeck(false);
                       updateExt({ uiHidden: true, companionMode: 'hidden' });
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
+                    className="cyber-3d-btn flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 font-medium cursor-pointer"
                   >
                     <EyeOff size={13} /> Minimize UI
                   </button>
@@ -3333,7 +3365,7 @@ export default function MobileApp() {
               role="dialog"
               aria-modal="true"
               aria-label="Text conversation history"
-              className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d14] p-5 sm:p-6 text-slate-900 dark:text-slate-200 shadow-2xl"
+              className="cyber-modal-enter flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b0d14] p-5 sm:p-6 text-slate-900 dark:text-slate-200 shadow-2xl"
             >
               <header className="flex items-center justify-between">
                 <h2 className="text-lg font-display text-slate-900 dark:text-white">Conversation history</h2>
@@ -3341,7 +3373,7 @@ export default function MobileApp() {
                   type="button"
                   aria-label="Close conversation history"
                   onClick={() => setShowHistoryModal(false)}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                  className="cyber-3d-btn flex h-9 w-9 items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -3384,7 +3416,7 @@ export default function MobileApp() {
               role="dialog"
               aria-modal="true"
               aria-label="Character Studio"
-              className="w-full max-w-lg rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#07080d]/95 p-6 text-slate-900 dark:text-slate-200 shadow-2xl space-y-5 max-h-[88vh] overflow-y-auto"
+              className="cyber-modal-enter w-full max-w-lg rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#07080d]/95 p-6 text-slate-900 dark:text-slate-200 shadow-2xl space-y-5 max-h-[88vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-3">
                 <div className="flex items-center gap-2">
@@ -3395,7 +3427,7 @@ export default function MobileApp() {
                   type="button"
                   onClick={() => setShowStudio(false)}
                   aria-label="Close studio"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 dark:bg-white/5 p-1.5 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                  className="cyber-3d-btn flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 dark:bg-white/5 p-1.5 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                 >
                   <X size={16} />
                 </button>
@@ -3430,7 +3462,7 @@ export default function MobileApp() {
                       key={act}
                       type="button"
                       onClick={() => handleCharacterControl(act)}
-                      className="min-h-[38px] rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-xs text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer capitalize"
+                      className="cyber-3d-btn min-h-[38px] rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-xs text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer capitalize"
                     >
                       {act === 'view' ? (fullBody ? 'Portrait' : 'Full body') : act}
                     </button>
@@ -3442,9 +3474,9 @@ export default function MobileApp() {
                       key={c}
                       type="button"
                       onClick={() => setThemeColor(c)}
-                      className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] capitalize cursor-pointer ${
+                      className={`cyber-3d-btn min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] capitalize cursor-pointer ${
                         themeColor === c
-                          ? lockTheme.activeChip
+                          ? `${lockTheme.activeChip} cyber-3d-cyan-active`
                           : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/10'
                       }`}
                     >

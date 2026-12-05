@@ -211,6 +211,9 @@ export interface MobileBridge {
   stopCodingSpeech?(): void;
   startCodingLive?(id: string, contextJson: string): void;
   exportCodingFile?(filename: string, mimeType: string, data: string, isBase64: boolean): void;
+  terminalAiPlan?(id: string, payloadJson: string): void;
+  terminalDiscoverPackage?(id: string, manager: string, query: string, packageName: string): void;
+  launchTermuxCommand?(command: string): boolean;
 }
 
 export interface MobileExtendedSettings {

@@ -1363,6 +1363,343 @@ async function startServer() {
     }
   });
 
+  app.post("/api/terminal/ai-plan", async (req, res) => {
+    try {
+      const prompt = String(req.body?.prompt || "").trim().slice(0, 4000);
+      if (!prompt) {
+        return res.status(400).json({ error: "Terminal instruction is required." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({
+          error: "Gemini API key is not configured on the preview server. Configure it in DARK MASK AI Settings.",
+        });
+      }
+      const projectSummary = String(req.body?.projectSummary || "").trim().slice(0, 6000);
+      const installedPackages = Array.isArray(req.body?.installedPackages)
+        ? req.body.installedPackages.slice(0, 40).map((x: unknown) => String(x)).join(", ")
+        : "";
+      const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
+      const historyBlock = historyItems
+        .map((h: any) => `${h?.role === "model" ? "AI" : "User"}: ${String(h?.text || "").slice(0, 400)}`)
+        .join("\n");
+
+      const systemInstruction = [
+        "You are DARK MASK AI TERMUX ARCHITECT inside DARK MASK AI Coding Studio (Creator: SK Sefa Official).",
+        "Translate natural-language user instructions (English, Hindi, Hinglish, or Bengali) into exact, safe terminal actions and commands.",
+        "Capabilities in this workspace terminal:",
+        "- JavaScript/Web packages: npm install <pkg>, npm uninstall <pkg>, npm update <pkg>, npm list",
+        "- Python packages: pip install <pkg>, pip uninstall <pkg>, pip list",
+        "- Termux / Linux system packages & runtimes: pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <query>, python --version, node -v, php -v, java -version, git status",
+        "- Project utilities: check, lint, run, build, test, env, export KEY=VALUE, ls, cat <file>, mkdir <dir>, touch <file>, grep <term>",
+        "Rules:",
+        "1. Understand clearly before running: set requiresConfirmation=true for installs, updates, removals, environment changes, or multi-step setup.",
+        "2. Respond naturally in the user's language in understoodIntent and explanation.",
+        "3. Never invent fake packages or dangerous rm -rf commands.",
+        "4. Always include exact safe terminal commands in the commands array (e.g. ['npm install axios'] or ['pkg install python']).",
+      ].join("\n");
+
+      const contentsPrompt = [
+        projectSummary ? `[WORKSPACE]\n${projectSummary}` : "",
+        installedPackages ? `[DECLARED PACKAGES]\n${installedPackages}` : "",
+        historyBlock ? `[RECENT TERMINAL CONTEXT]\n${historyBlock}` : "",
+        `[USER REQUEST]\n${prompt}`,
+      ].filter(Boolean).join("\n\n");
+
+      const rawModel = String(req.body?.model || "auto").trim();
+      const candidateModels =
+        rawModel && rawModel !== "auto" && /^[A-Za-z0-9._-]{1,100}$/.test(rawModel)
+          ? [rawModel, "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"]
+          : ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"];
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      let lastErr: unknown = null;
+      for (const model of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: contentsPrompt,
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  understoodIntent: { type: Type.STRING, description: "Natural explanation of what the user wants in their language." },
+                  action: { type: Type.STRING, description: "One of: install, search, check, setup, update, remove, run, explain, command, clarify" },
+                  packageManager: { type: Type.STRING, description: "One of: npm, pip, pkg, git, shell, none" },
+                  packages: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Package names if applicable." },
+                  commands: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Exact safe commands to run in sequence." },
+                  explanation: { type: Type.STRING, description: "Why these steps will work and any compatibility note." },
+                  requiresConfirmation: { type: Type.BOOLEAN, description: "True if user should confirm before execution." },
+                  riskLevel: { type: Type.STRING, description: "low, medium, or high" },
+                },
+                required: ["understoodIntent", "action", "packageManager", "packages", "commands", "explanation", "requiresConfirmation", "riskLevel"],
+              },
+            },
+          });
+          const rawJson = (response.text || "").trim();
+          if (rawJson) {
+            const parsed = JSON.parse(rawJson);
+            return res.json({ ok: true, plan: parsed, model });
+          }
+        } catch (err: any) {
+          lastErr = err;
+          const authErr = describeGoogleAuthError(err);
+          if (authErr) {
+            return res.status(401).json({ error: authErr.message, code: authErr.code });
+          }
+        }
+      }
+      throw lastErr || new Error("Terminal AI planner returned an empty plan.");
+    } catch (e: any) {
+      logError(`TERMINAL_AI_PLAN_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Failed to plan terminal command.")) });
+    }
+  });
+
+  app.post("/api/terminal/discover", async (req, res) => {
+    try {
+      const managerRaw = String(req.body?.manager || "npm").trim().toLowerCase();
+      const manager = ["npm", "pip", "pkg", "github"].includes(managerRaw) ? managerRaw : "npm";
+      const packageName = String(req.body?.packageName || "").trim();
+      const query = String(req.body?.query || packageName || "").trim();
+
+      if (!query || query.length > 120) {
+        return res.status(400).json({ error: "Provide a valid package name or search query." });
+      }
+      if (packageName && !/^[a-zA-Z0-9@._/-]{1,120}$/.test(packageName)) {
+        return res.status(400).json({ error: "Invalid package name format." });
+      }
+      if (!/^[a-zA-Z0-9@._/\s+-]{1,120}$/.test(query)) {
+        return res.status(400).json({ error: "Search query contains unsupported characters." });
+      }
+
+      if (manager === "npm") {
+        if (packageName) {
+          const npmUrl = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
+          const resp = await fetch(npmUrl, {
+            headers: { Accept: "application/json", "User-Agent": "DarkMaskAI-Termux/1.0" },
+            signal: AbortSignal.timeout(9000),
+          });
+          if (!resp.ok) {
+            return res.status(resp.status === 404 ? 404 : 502).json({
+              error: resp.status === 404 ? `npm package "${packageName}" was not found.` : `npm registry returned HTTP ${resp.status}.`,
+            });
+          }
+          const data: any = await resp.json();
+          const latest = data?.["dist-tags"]?.latest || "";
+          const latestMeta = latest && data?.versions?.[latest] ? data.versions[latest] : {};
+          const deps = latestMeta?.dependencies && typeof latestMeta.dependencies === "object"
+            ? Object.keys(latestMeta.dependencies).slice(0, 16)
+            : [];
+          return res.json({
+            ok: true,
+            manager: "npm",
+            trustedSource: "registry.npmjs.org",
+            verified: true,
+            items: [
+              {
+                name: String(data?.name || packageName),
+                version: String(latest || "latest"),
+                description: String(data?.description || latestMeta?.description || "Verified npm package."),
+                license: typeof latestMeta?.license === "string" ? latestMeta.license : (typeof data?.license === "string" ? data.license : "Unknown"),
+                homepage: typeof data?.homepage === "string" ? data.homepage : `https://www.npmjs.com/package/${packageName}`,
+                dependencies: deps,
+                installCommand: `npm install ${packageName}`,
+                runtimeCompatibility: "Workspace package.json + Browser ESM importmap (via esm.sh) & Node.js",
+              },
+            ],
+          });
+        }
+        const searchUrl = `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(query)}&size=6`;
+        const resp = await fetch(searchUrl, {
+          headers: { Accept: "application/json", "User-Agent": "DarkMaskAI-Termux/1.0" },
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!resp.ok) {
+          return res.status(502).json({ error: `npm registry search returned HTTP ${resp.status}.` });
+        }
+        const searchData: any = await resp.json();
+        const items = Array.isArray(searchData?.objects)
+          ? searchData.objects.slice(0, 6).map((entry: any) => {
+              const p = entry?.package || {};
+              return {
+                name: String(p.name || ""),
+                version: String(p.version || "latest"),
+                description: String(p.description || ""),
+                license: "See npm",
+                homepage: String(p?.links?.npm || `https://www.npmjs.com/package/${p.name || ""}`),
+                dependencies: [],
+                installCommand: `npm install ${p.name || ""}`,
+                runtimeCompatibility: "Workspace package.json + Browser ESM importmap & Node.js",
+              };
+            }).filter((i: any) => i.name)
+          : [];
+        return res.json({
+          ok: true,
+          manager: "npm",
+          trustedSource: "registry.npmjs.org",
+          verified: true,
+          items,
+        });
+      }
+
+      if (manager === "pip") {
+        const pkgSlug = (packageName || query.split(/\s+/)[0]).replace(/[^a-zA-Z0-9._-]/g, "");
+        if (!pkgSlug) {
+          return res.status(400).json({ error: "Provide a valid PyPI package name." });
+        }
+        const pypiUrl = `https://pypi.org/pypi/${encodeURIComponent(pkgSlug)}/json`;
+        const resp = await fetch(pypiUrl, {
+          headers: { Accept: "application/json", "User-Agent": "DarkMaskAI-Termux/1.0" },
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!resp.ok) {
+          return res.status(resp.status === 404 ? 404 : 502).json({
+            error: resp.status === 404 ? `PyPI package "${pkgSlug}" was not found.` : `PyPI returned HTTP ${resp.status}.`,
+          });
+        }
+        const data: any = await resp.json();
+        const info = data?.info || {};
+        const requires = Array.isArray(info?.requires_dist)
+          ? info.requires_dist.slice(0, 12).map((d: unknown) => String(d).split(";")[0].trim())
+          : [];
+        return res.json({
+          ok: true,
+          manager: "pip",
+          trustedSource: "pypi.org",
+          verified: true,
+          items: [
+            {
+              name: String(info.name || pkgSlug),
+              version: String(info.version || "latest"),
+              description: String(info.summary || "Verified Python package from PyPI."),
+              license: String(info.license || "See PyPI"),
+              homepage: String(info.home_page || info.project_url || `https://pypi.org/project/${pkgSlug}/`),
+              dependencies: requires,
+              installCommand: `pip install ${pkgSlug}`,
+              runtimeCompatibility: "Recorded in workspace requirements.txt (executes in Termux / Python 3 host)",
+            },
+          ],
+        });
+      }
+
+      if (manager === "pkg") {
+        const TERMUX_CATALOG: Record<string, { version: string; description: string; deps: string[]; compat: string }> = {
+          python: { version: "3.12 (Termux)", description: "Python interpreter and pip package toolchain.", deps: ["openssl", "zlib", "libffi"], compat: "Android Termux native package (pkg install python)" },
+          nodejs: { version: "22 LTS (Termux)", description: "Node.js JavaScript runtime and npm CLI.", deps: ["openssl", "c-ares", "libuv"], compat: "Android Termux native package (pkg install nodejs)" },
+          "nodejs-lts": { version: "22 LTS (Termux)", description: "Node.js LTS runtime and npm.", deps: ["openssl", "libuv"], compat: "Android Termux native package (pkg install nodejs-lts)" },
+          git: { version: "2.4x (Termux)", description: "Distributed version control system.", deps: ["curl", "openssl", "pcre2"], compat: "Android Termux native package (pkg install git)" },
+          php: { version: "8.3 (Termux)", description: "PHP scripting language and built-in server.", deps: ["libxml2", "openssl", "pcre2"], compat: "Android Termux native package (pkg install php)" },
+          "openjdk-17": { version: "17 LTS (Termux)", description: "OpenJDK 17 Java compiler and runtime.", deps: ["freetype", "zlib"], compat: "Android Termux native package (pkg install openjdk-17)" },
+          java: { version: "openjdk-17 (Termux)", description: "Java Development Kit via OpenJDK 17.", deps: ["openjdk-17"], compat: "Android Termux alias: pkg install openjdk-17" },
+          clang: { version: "18.x (Termux)", description: "LLVM C/C++ compiler toolchain.", deps: ["lld", "ndk-sysroot"], compat: "Android Termux native package (pkg install clang)" },
+          sqlite: { version: "3.4x (Termux)", description: "Embedded SQL database engine CLI.", deps: ["readline", "zlib"], compat: "Android Termux native package (pkg install sqlite)" },
+          curl: { version: "8.x (Termux)", description: "Command-line URL & API transfer tool.", deps: ["openssl", "zlib"], compat: "Android Termux native package (pkg install curl)" },
+          ffmpeg: { version: "7.x (Termux)", description: "Audio/video encoder, decoder, and converter.", deps: ["libx264", "openssl"], compat: "Android Termux native package (pkg install ffmpeg)" },
+        };
+        const qLower = query.toLowerCase();
+        const matches = Object.entries(TERMUX_CATALOG)
+          .filter(([k, v]) => k.includes(qLower) || v.description.toLowerCase().includes(qLower))
+          .map(([k, v]) => ({
+            name: k === "java" ? "openjdk-17" : k,
+            version: v.version,
+            description: v.description,
+            license: "Open Source",
+            homepage: `https://packages.termux.dev/`,
+            dependencies: v.deps,
+            installCommand: `pkg install ${k === "java" ? "openjdk-17" : k}`,
+            runtimeCompatibility: v.compat,
+          }));
+        return res.json({
+          ok: true,
+          manager: "pkg",
+          trustedSource: "packages.termux.dev (manifest catalog)",
+          verified: matches.length > 0,
+          items: matches,
+        });
+      }
+
+      // GitHub trusted API search for repositories / tools
+      const ghUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&per_page=5`;
+      const resp = await fetch(ghUrl, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "DarkMaskAI-Termux/1.0" },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ error: `GitHub API returned HTTP ${resp.status}.` });
+      }
+      const ghData: any = await resp.json();
+      const items = Array.isArray(ghData?.items)
+        ? ghData.items.slice(0, 5).map((repo: any) => ({
+            name: String(repo.full_name || repo.name || ""),
+            version: `★ ${Number(repo.stargazers_count || 0).toLocaleString()}`,
+            description: String(repo.description || ""),
+            license: String(repo?.license?.spdx_id || "See repo"),
+            homepage: String(repo.html_url || ""),
+            dependencies: repo.language ? [String(repo.language)] : [],
+            installCommand: `git clone ${repo.clone_url || ""}`,
+            runtimeCompatibility: "Trusted GitHub repository (review license & README before installing)",
+          })).filter((i: any) => i.name)
+        : [];
+      return res.json({
+        ok: true,
+        manager: "github",
+        trustedSource: "api.github.com",
+        verified: true,
+        items,
+      });
+    } catch (e: any) {
+      logError(`TERMINAL_DISCOVER_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Package lookup failed.")) });
+    }
+  });
+
+  app.post("/api/terminal/explain-error", async (req, res) => {
+    try {
+      const command = String(req.body?.command || "").trim().slice(0, 800);
+      const stderr = String(req.body?.stderr || "").trim().slice(0, 4000);
+      if (!stderr) {
+        return res.status(400).json({ error: "Error text is required." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Gemini API key is not configured on the preview server." });
+      }
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: `Command: ${command || "(unknown)"}\nError output:\n${stderr}\nWorkspace: ${String(req.body?.projectSummary || "").slice(0, 3000)}`,
+        config: {
+          systemInstruction: "You are DARK MASK AI Debugger inside the Termux terminal. Explain the root cause clearly in 2 short sentences and provide a concrete fix command when applicable.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              explanation: { type: Type.STRING, description: "Concise root-cause diagnosis." },
+              fixCommand: { type: Type.STRING, description: "Optional safe shell command to fix the error, or empty string." },
+              steps: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Short actionable steps." },
+            },
+            required: ["explanation", "fixCommand", "steps"],
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text || "{}").trim());
+      return res.json({ ok: true, ...parsed });
+    } catch (e: any) {
+      logError(`TERMINAL_EXPLAIN_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Could not analyze terminal error.")) });
+    }
+  });
+
   // The renderer never receives the worker's session token or contacts it directly.
   app.get("/api/agent-health", async (_req, res) => {
     try {

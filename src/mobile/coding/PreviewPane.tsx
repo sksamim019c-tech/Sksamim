@@ -77,9 +77,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             onClick={() => setViewportMode('mobile')}
             title="Mobile Viewport (375px)"
             aria-pressed={viewportMode === 'mobile'}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
               viewportMode === 'mobile'
-                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
@@ -90,9 +90,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             onClick={() => setViewportMode('desktop')}
             title="Desktop Viewport (100%)"
             aria-pressed={viewportMode === 'desktop'}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
               viewportMode === 'desktop'
-                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
@@ -107,7 +107,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             }}
             title="Refresh Preview"
             aria-label="Refresh Preview"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+            className="cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
           >
             <RefreshCw size={12} />
             <span className="hidden sm:inline">Refresh</span>
@@ -116,9 +116,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             type="button"
             onClick={() => setShowConsole((v) => !v)}
             title="Toggle Preview Console"
-            className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-mono cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-mono cursor-pointer ${
               showConsole
-                ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
@@ -130,7 +130,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               type="button"
               onClick={onToggleMaximize}
               title={isMaximized ? 'Restore preview pane' : 'Maximize preview pane'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
@@ -143,7 +143,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('test')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <TestTube2 size={11} />
             <span>TEST</span>
@@ -151,7 +151,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('run')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-emerald-active inline-flex h-7 items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
           >
             <Play size={11} />
             <span>RUN</span>
@@ -159,7 +159,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('edit')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <Pencil size={11} />
             <span>EDIT</span>
@@ -167,7 +167,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('fix')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 px-2 text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-amber-active inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 px-2 text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer whitespace-nowrap"
           >
             <Wrench size={11} />
             <span>FIX</span>
@@ -175,7 +175,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('build')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <Hammer size={11} />
             <span>BUILD</span>
@@ -183,7 +183,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <button
             type="button"
             onClick={() => onQuickAction('download')}
-            className="inline-flex h-7 items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-7 items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
           >
             <Download size={11} />
             <span>DOWNLOAD</span>

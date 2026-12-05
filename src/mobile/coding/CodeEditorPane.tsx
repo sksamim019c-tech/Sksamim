@@ -130,6 +130,7 @@ const kotlinLanguage = StreamLanguage.define({
 function languageExtension(lang: LanguageId): Extension {
   switch (lang) {
     case 'html':
+    case 'xml':
       return html({ autoCloseTags: true, matchClosingTags: true });
     case 'css':
       return css();
@@ -666,7 +667,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           <div className="flex h-full flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
             <FileCode2 size={32} className="mb-2 opacity-50" />
             <p className="text-sm font-medium">Open a file from Explorer or create a new file</p>
-            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JavaScript, Kotlin, Java, Python, C, C++, and SQL</p>
+            <p className="mt-1 text-xs font-mono">Supports HTML, CSS, JS, Kotlin, Java, Python, C, C++, SQL, XML &amp; TXT</p>
           </div>
         ) : (
           <div ref={hostRef} className="h-full w-full" />
@@ -698,7 +699,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => onAskAiFix(diagnostics)}
-                  className="inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/40 px-2 py-0.5 text-[10px] text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 cursor-pointer"
+                  className="cyber-3d-btn cyber-3d-cyan-active inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/40 px-2 py-0.5 text-[10px] text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/25 cursor-pointer"
                 >
                   <Sparkles size={11} />
                   <span>AI Auto-Fix</span>

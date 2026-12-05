@@ -91,7 +91,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
   };
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#050811] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
+    <div className="cyber-panel-enter h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#050811] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-4">
         {/* Header Bar */}
         <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -114,7 +114,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
                 onRunCommand('lint');
                 onNavigateSection('ide');
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
+              className="cyber-3d-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-3 text-xs font-mono font-semibold hover:border-cyan-500/45 cursor-pointer"
             >
               <Play size={13} />
               <span>Run Lint</span>
@@ -123,7 +123,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
               type="button"
               disabled={aiBusy || (staticIssues.length === 0 && runtimeErrCount === 0)}
               onClick={handleFixAll}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/18 px-3.5 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/18 px-3.5 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
             >
               <Sparkles size={13} />
               <span>AI Fix All Issues</span>
@@ -147,9 +147,9 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
               role="tab"
               aria-selected={filter === tab.id}
               onClick={() => setFilter(tab.id)}
-              className={`min-h-[36px] rounded-lg border px-3 text-xs font-mono font-semibold tabular-nums cursor-pointer ${
+              className={`cyber-3d-btn min-h-[36px] rounded-lg border px-3 text-xs font-mono font-semibold tabular-nums cursor-pointer ${
                 filter === tab.id
-                  ? 'border-cyan-500/50 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200'
+                  ? 'cyber-3d-cyan-active border-cyan-500/50 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200'
                   : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -202,7 +202,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
                       <button
                         type="button"
                         onClick={() => onJumpToLocation(issue.path, issue.line)}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-2.5 text-[11px] font-mono hover:border-cyan-500/45 cursor-pointer"
+                        className="cyber-3d-btn inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-white/5 px-2.5 text-[11px] font-mono hover:border-cyan-500/45 cursor-pointer"
                       >
                         <ExternalLink size={11} />
                         <span>Open Line</span>
@@ -215,7 +215,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
                             `Fix this ${issue.severity} in ${issue.path} at line ${issue.line}: ${issue.message}`,
                           )
                         }
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/12 px-2.5 text-[11px] font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
+                        className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/12 px-2.5 text-[11px] font-mono font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/22 cursor-pointer"
                       >
                         <Sparkles size={11} />
                         <span>Fix</span>
@@ -287,7 +287,7 @@ export const DebuggerPane: React.FC<DebuggerPaneProps> = ({
                             `Fix this runtime error occurring inside Live Preview of project "${project.name}": ${entry.text}`,
                           )
                         }
-                        className="shrink-0 rounded border border-cyan-500/45 bg-cyan-500/12 px-2 py-0.5 text-[10px] text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                        className="cyber-3d-btn shrink-0 rounded border border-cyan-500/45 bg-cyan-500/12 px-2 py-0.5 text-[10px] text-cyan-800 dark:text-cyan-200 cursor-pointer"
                       >
                         Fix Error
                       </button>

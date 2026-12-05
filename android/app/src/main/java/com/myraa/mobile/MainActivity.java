@@ -137,6 +137,7 @@ public class MainActivity extends Activity {
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
   private final ExecutorService codingNetwork = Executors.newSingleThreadExecutor();
+  private final ExecutorService terminalNetwork = Executors.newCachedThreadPool();
   private final ExecutorService settingsNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger settingsGeneration = new AtomicInteger();
   private final Object settingsLock = new Object();
@@ -1177,6 +1178,187 @@ public class MainActivity extends Activity {
           emit(json("type", "coding-export-result", "ok", false, "filename", filename == null ? "" : filename, "message", "Could not open file exporter."));
         }
       });
+    }
+
+    @JavascriptInterface public void terminalAiPlan(final String id, final String payloadJson) {
+      if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) return;
+      terminalNetwork.execute(() -> {
+        try {
+          JSONObject payload = (payloadJson == null || payloadJson.trim().isEmpty()) ? new JSONObject() : new JSONObject(payloadJson);
+          String prompt = payload.optString("prompt", "").trim();
+          if (prompt.isEmpty()) {
+            emit(json("type", "terminal-ai-plan", "id", id, "ok", false, "error", "Terminal prompt is empty."));
+            return;
+          }
+          String key = readKeySafely();
+          if (key.isEmpty()) {
+            emit(json("type", "terminal-ai-plan", "id", id, "ok", false, "error", "Add your Gemini API key in DARK MASK AI Settings first."));
+            return;
+          }
+          String projectSummary = payload.optString("projectSummary", "").trim();
+          JSONArray installedArr = payload.optJSONArray("installedPackages");
+          StringBuilder pkgSb = new StringBuilder();
+          if (installedArr != null) {
+            for (int i = 0; i < Math.min(40, installedArr.length()); i++) {
+              if (i > 0) pkgSb.append(", ");
+              pkgSb.append(installedArr.optString(i, ""));
+            }
+          }
+          String systemInstruction = "You are DARK MASK AI TERMUX ARCHITECT inside DARK MASK AI Coding Studio (Creator: SK Sefa Official).\n"
+            + "Respond ONLY with strict valid JSON (no markdown fences) matching:\n"
+            + "{\"understoodIntent\":string,\"action\":\"install|search|check|setup|update|remove|run|explain|command|clarify\",\"packageManager\":\"npm|pip|pkg|git|shell|none\",\"packages\":string[],\"commands\":string[],\"explanation\":string,\"requiresConfirmation\":boolean,\"riskLevel\":\"low|medium|high\"}\n"
+            + "Supported workspace commands: npm install <pkg>, npm uninstall <pkg>, npm ls, pip install <pkg>, pip uninstall <pkg>, pip list, pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <q>, python --version, node -v, php -v, java -version, git status, check, lint, run, build, test, env, export KEY=VALUE, ls, cat <file>, mkdir <dir>, touch <file>, grep <term>.\n"
+            + "Match English, Hindi, Hinglish, or Bengali in understoodIntent & explanation. Always set requiresConfirmation=true for installs, updates, removals, or env changes.";
+
+          String userText = "[WORKSPACE]\n" + projectSummary + "\n[INSTALLED]\n" + pkgSb.toString() + "\n[REQUEST]\n" + prompt;
+          JSONArray contents = new JSONArray().put(json("role", "user", "parts", new JSONArray().put(json("text", userText))));
+          String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
+          boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
+          List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, false);
+          String reply = provider.streamReply(key, candidates, systemInstruction, contents, 2048, true, false, partial -> {}, conn -> {});
+          String clean = reply == null ? "" : reply.trim();
+          if (clean.startsWith("```")) {
+            int nl = clean.indexOf('\n');
+            if (nl > 0) clean = clean.substring(nl + 1);
+            if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3).trim();
+          }
+          int firstBrace = clean.indexOf('{');
+          int lastBrace = clean.lastIndexOf('}');
+          if (firstBrace >= 0 && lastBrace > firstBrace) clean = clean.substring(firstBrace, lastBrace + 1);
+          JSONObject planObj = new JSONObject(clean);
+          emit(json("type", "terminal-ai-plan", "id", id, "ok", true, "plan", planObj));
+        } catch (Exception ex) {
+          String msg = ex.getMessage();
+          emit(json("type", "terminal-ai-plan", "id", id, "ok", false, "error", (msg == null || msg.trim().isEmpty()) ? "Terminal AI planning failed." : msg));
+        }
+      });
+    }
+
+    @JavascriptInterface public void terminalDiscoverPackage(final String id, final String managerRaw, final String queryRaw, final String pkgRaw) {
+      if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) return;
+      terminalNetwork.execute(() -> {
+        HttpsURLConnection conn = null;
+        try {
+          String manager = (managerRaw == null ? "npm" : managerRaw.trim().toLowerCase(Locale.ROOT));
+          String pkg = (pkgRaw == null ? "" : pkgRaw.trim());
+          String query = (queryRaw == null || queryRaw.trim().isEmpty()) ? pkg : queryRaw.trim();
+          if (query.isEmpty() || query.length() > 120) {
+            emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", "Provide a valid package name or query."));
+            return;
+          }
+          if (!pkg.isEmpty() && !pkg.matches("[a-zA-Z0-9@._/-]{1,120}")) {
+            emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", "Invalid package name."));
+            return;
+          }
+          if ("npm".equals(manager)) {
+            String urlStr = !pkg.isEmpty()
+              ? "https://registry.npmjs.org/" + java.net.URLEncoder.encode(pkg, "UTF-8")
+              : "https://registry.npmjs.org/-/v1/search?text=" + java.net.URLEncoder.encode(query, "UTF-8") + "&size=6";
+            conn = (HttpsURLConnection) new java.net.URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "DarkMaskAI-Android/1.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+              emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", "npm registry returned HTTP " + code));
+              return;
+            }
+            JSONObject body = new JSONObject(new String(readLimited(conn.getInputStream(), 512 * 1024), StandardCharsets.UTF_8));
+            JSONArray items = new JSONArray();
+            if (!pkg.isEmpty()) {
+              JSONObject tags = body.optJSONObject("dist-tags");
+              String latest = tags != null ? tags.optString("latest", "latest") : "latest";
+              items.put(new JSONObject()
+                .put("name", body.optString("name", pkg))
+                .put("version", latest)
+                .put("description", body.optString("description", "Verified npm package."))
+                .put("license", body.optString("license", "See npm"))
+                .put("homepage", body.optString("homepage", "https://www.npmjs.com/package/" + pkg))
+                .put("dependencies", new JSONArray())
+                .put("installCommand", "npm install " + pkg)
+                .put("runtimeCompatibility", "Workspace package.json + Browser ESM (esm.sh)"));
+            } else {
+              JSONArray objects = body.optJSONArray("objects");
+              if (objects != null) {
+                for (int i = 0; i < Math.min(6, objects.length()); i++) {
+                  JSONObject obj = objects.optJSONObject(i);
+                  JSONObject p = obj != null ? obj.optJSONObject("package") : null;
+                  if (p == null) continue;
+                  String n = p.optString("name", "");
+                  if (n.isEmpty()) continue;
+                  items.put(new JSONObject()
+                    .put("name", n)
+                    .put("version", p.optString("version", "latest"))
+                    .put("description", p.optString("description", ""))
+                    .put("license", "See npm")
+                    .put("homepage", "https://www.npmjs.com/package/" + n)
+                    .put("dependencies", new JSONArray())
+                    .put("installCommand", "npm install " + n)
+                    .put("runtimeCompatibility", "Workspace package.json + Browser ESM (esm.sh)"));
+                }
+              }
+            }
+            emit(json("type", "terminal-discover-result", "id", id, "ok", true, "data",
+              json("ok", true, "manager", "npm", "trustedSource", "registry.npmjs.org", "verified", true, "items", items)));
+            return;
+          }
+          if ("pip".equals(manager)) {
+            String slug = (pkg.isEmpty() ? query.split("\\s+")[0] : pkg).replaceAll("[^a-zA-Z0-9._-]", "");
+            conn = (HttpsURLConnection) new java.net.URL("https://pypi.org/pypi/" + java.net.URLEncoder.encode(slug, "UTF-8") + "/json").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "DarkMaskAI-Android/1.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+              emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", "PyPI returned HTTP " + code));
+              return;
+            }
+            JSONObject body = new JSONObject(new String(readLimited(conn.getInputStream(), 512 * 1024), StandardCharsets.UTF_8));
+            JSONObject info = body.optJSONObject("info");
+            JSONArray items = new JSONArray();
+            if (info != null) {
+              items.put(new JSONObject()
+                .put("name", info.optString("name", slug))
+                .put("version", info.optString("version", "latest"))
+                .put("description", info.optString("summary", "Verified PyPI package."))
+                .put("license", info.optString("license", "See PyPI"))
+                .put("homepage", info.optString("home_page", "https://pypi.org/project/" + slug + "/"))
+                .put("dependencies", new JSONArray())
+                .put("installCommand", "pip install " + slug)
+                .put("runtimeCompatibility", "Recorded in requirements.txt (executes in Termux / Python 3 host)"));
+            }
+            emit(json("type", "terminal-discover-result", "id", id, "ok", true, "data",
+              json("ok", true, "manager", "pip", "trustedSource", "pypi.org", "verified", true, "items", items)));
+            return;
+          }
+          emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", "Registry lookup for " + manager + " uses local catalog or server API."));
+        } catch (Exception ex) {
+          emit(json("type", "terminal-discover-result", "id", id, "ok", false, "error", ex.getMessage() == null ? "Discovery failed." : ex.getMessage()));
+        } finally {
+          if (conn != null) conn.disconnect();
+        }
+      });
+    }
+
+    @JavascriptInterface public boolean launchTermuxCommand(final String command) {
+      try {
+        PackageManager pm = getPackageManager();
+        Intent launch = pm.getLaunchIntentForPackage("com.termux");
+        if (launch == null) return false;
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null && command != null && !command.trim().isEmpty()) {
+          cm.setPrimaryClip(android.content.ClipData.newPlainText("DARK MASK AI Termux Command", command.trim()));
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(launch);
+        return true;
+      } catch (Exception ignored) {
+        return false;
+      }
     }
   }
 
@@ -2250,6 +2432,7 @@ public class MainActivity extends Activity {
     codingGeneration.incrementAndGet();
     if (activeCodingConnection != null) activeCodingConnection.disconnect();
     codingNetwork.shutdownNow();
+    terminalNetwork.shutdownNow();
     generation.incrementAndGet();
     if (activeConnection != null) activeConnection.disconnect();
     network.shutdownNow();

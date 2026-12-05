@@ -577,7 +577,7 @@ export function MobileSettingsPanel({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+            className="cyber-3d-btn rounded-xl border border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 p-2 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
           >
             <X size={18} />
           </button>
@@ -829,7 +829,7 @@ export function MobileSettingsPanel({
                         onHideInterface();
                         onClose();
                       }}
-                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                      className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Hide UI
                     </button>
@@ -847,7 +847,7 @@ export function MobileSettingsPanel({
                         }
                         onMinimizeToBackground();
                       }}
-                      className="rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                      className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Minimize
                     </button>
@@ -901,7 +901,7 @@ export function MobileSettingsPanel({
                         type="button"
                         onClick={handleSaveAction}
                         disabled={settingsBusy}
-                        className="min-h-[38px] min-w-18 rounded-lg border border-indigo-500/35 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                        className="cyber-3d-btn min-h-[38px] min-w-18 rounded-lg border border-indigo-500/35 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
                       >
                         {settingsBusy ? (
                           <Loader2 size={13} className="mx-auto animate-spin" />
@@ -919,7 +919,7 @@ export function MobileSettingsPanel({
                         type="button"
                         onClick={handleCheckAction}
                         disabled={settingsBusy}
-                        className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                        className="cyber-3d-btn min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                       >
                         Check key &amp; model
                       </button>
@@ -928,7 +928,7 @@ export function MobileSettingsPanel({
                           type="button"
                           onClick={onClearKey}
                           disabled={settingsBusy}
-                          className="flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                          className="cyber-3d-btn cyber-3d-rose-active flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                         >
                           <Trash2 size={10} /> Remove key
                         </button>
@@ -1283,7 +1283,7 @@ export function MobileSettingsPanel({
                         onTestAiVoice(sample);
                         setTimeout(() => setTestingVoice(false), 1200);
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40 cursor-pointer"
+                      className="cyber-3d-btn cyber-3d-cyan-active inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40 cursor-pointer"
                     >
                       {testingVoice ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                       <span>Test voice</span>
@@ -1802,7 +1802,7 @@ export function MobileSettingsPanel({
                         onRefreshBackgroundStatus();
                         setActionHint('Refreshed Android permission status.');
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      className="cyber-3d-btn inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       <RefreshCw size={11} /> Refresh
                     </button>
@@ -1816,7 +1816,7 @@ export function MobileSettingsPanel({
                             : 'Android permission dialogs open inside the installed APK.',
                         );
                       }}
-                      className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                      className="cyber-3d-btn cyber-3d-cyan-active rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
                     >
                       Grant Runtime All
                     </button>
@@ -2032,7 +2032,7 @@ export function MobileSettingsPanel({
                           onExtChange({ appLockPin: pinDraft, appLockEnabled: true });
                           setPinMessage('Security PIN saved and Screen Lock enabled.');
                         }}
-                        className="min-h-[36px] rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                        className="cyber-3d-btn cyber-3d-cyan-active min-h-[36px] rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
                       >
                         Save PIN
                       </button>
@@ -2043,7 +2043,7 @@ export function MobileSettingsPanel({
                             onClose();
                             onLockNow();
                           }}
-                          className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-400/50 cursor-pointer"
+                          className="cyber-3d-btn min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-3 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-400/50 cursor-pointer"
                         >
                           <Lock size={11} /> Lock now
                         </button>
@@ -2434,7 +2434,7 @@ export function MobileSettingsPanel({
                     <button
                       type="button"
                       onClick={onRestartOnboarding}
-                      className="min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      className="cyber-3d-btn min-h-[36px] rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       Start
                     </button>

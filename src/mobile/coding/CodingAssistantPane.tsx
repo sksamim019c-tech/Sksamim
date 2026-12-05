@@ -22,6 +22,7 @@ import type {
   CodingMessage,
   ProposedFilePatch,
   StudioVoiceSettings,
+  VoiceConversationPhase,
 } from './types';
 
 interface CodingAssistantPaneProps {
@@ -32,6 +33,7 @@ interface CodingAssistantPaneProps {
   voicePartial: string;
   voiceLevel: number;
   voiceSpeaking: boolean;
+  voicePhase?: VoiceConversationPhase;
   voiceError: string | null;
   clarificationPrompt: string | null;
   voiceSettings: StudioVoiceSettings;
@@ -96,6 +98,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   voicePartial,
   voiceLevel,
   voiceSpeaking,
+  voicePhase = 'idle',
   voiceError,
   clarificationPrompt,
   voiceSettings,
@@ -155,7 +158,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           <div className="min-w-0">
             <div className="text-xs font-semibold truncate">AI Coding Assistant</div>
             <div className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 truncate">
-              3D Cyber Code &amp; Voice Engineer
+              {voicePhase !== 'idle'
+                ? `Voice: ${voicePhase.toUpperCase()}`
+                : '3D Cyber Code & Voice Engineer'}
             </div>
           </div>
         </div>
@@ -180,9 +185,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             onClick={() => setShowVoiceSettings((v) => !v)}
             title="Voice Coding Audio Settings (AEC / Noise Suppression / VAD)"
             aria-expanded={showVoiceSettings}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-7 w-7 items-center justify-center rounded border cursor-pointer ${
               showVoiceSettings
-                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                ? 'cyber-3d-cyan-active border-cyan-500/50 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
@@ -194,7 +199,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             onClick={onClearChat}
             title="Clear Coding Chat History"
             aria-label="Clear Coding Chat History"
-            className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-500 hover:text-rose-500 cursor-pointer"
+            className="cyber-3d-btn inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-500 hover:text-rose-500 cursor-pointer"
           >
             <Trash2 size={12} />
           </button>
@@ -204,7 +209,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
               type="button"
               onClick={onToggleMaximize}
               title={isMaximized ? 'Restore AI Assistant' : 'Maximize AI Assistant'}
-              className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="cyber-3d-btn inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
             </button>
@@ -214,7 +219,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
 
       {/* Independent Voice Audio & AEC Settings Drawer */}
       {showVoiceSettings && (
-        <div className="border-b border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0b1220] p-3 text-xs space-y-2.5 shrink-0">
+        <div className="cyber-panel-enter border-b border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0b1220] p-3 text-xs space-y-2.5 shrink-0">
           <div className="flex items-center justify-between">
             <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
               Coding Voice &amp; Noise Filter Settings
@@ -296,7 +301,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             type="button"
             onClick={onRunQuickFix}
             disabled={busy}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 shrink-0 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-amber-active inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 shrink-0 cursor-pointer"
           >
             Fix Errors
           </button>
@@ -312,7 +317,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
                 'text',
               )
             }
-            className="rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 shrink-0 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 shrink-0 disabled:opacity-40 cursor-pointer"
           >
             {qa.label}
           </button>
@@ -397,10 +402,10 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
                         }
                         setAppliedMsgIds((prev) => new Set(prev).add(msg.id));
                       }}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-semibold transition cursor-pointer ${
+                      className={`cyber-3d-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-semibold transition cursor-pointer ${
                         isApplied
-                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25'
+                          ? 'cyber-3d-emerald-active border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25'
                       }`}
                     >
                       <FileCheck2 size={13} />
@@ -438,8 +443,14 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
       </div>
 
       {/* Live Voice Status / Clarification Banner */}
-      {(voiceListening || voiceSpeaking || voiceError || clarificationPrompt) && (
-        <div className="border-t border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0a1222] px-3 py-2 text-xs space-y-1.5 shrink-0">
+      {(voiceListening || voiceSpeaking || (voicePhase !== 'idle' && voicePhase !== 'complete') || voiceError || clarificationPrompt) && (
+        <div className="cyber-panel-enter border-t border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0a1222] px-3 py-2 text-xs space-y-1.5 shrink-0">
+          {!voiceListening && !voiceSpeaking && (voicePhase === 'processing' || voicePhase === 'understanding' || voicePhase === 'generating') && (
+            <div className="flex items-center gap-2 font-mono text-[11px] text-cyan-700 dark:text-cyan-300">
+              <Loader2 size={12} className="animate-spin shrink-0" />
+              <span>Voice phase: {voicePhase}...</span>
+            </div>
+          )}
           {voiceListening && (
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -466,7 +477,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
               <button
                 type="button"
                 onClick={onStopSpeaking}
-                className="inline-flex items-center gap-1 rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-mono text-rose-700 dark:text-rose-200 cursor-pointer"
+                className="cyber-3d-btn cyber-3d-rose-active inline-flex items-center gap-1 rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-mono text-rose-700 dark:text-rose-200 cursor-pointer"
               >
                 <VolumeX size={11} />
                 <span>Stop Voice</span>
@@ -504,9 +515,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           aria-label="Coding Studio Microphone"
           aria-pressed={voiceListening}
           title={voiceListening ? 'Stop voice coding mic' : 'Start voice coding instruction'}
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${
+          className={`cyber-3d-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${
             voiceListening
-              ? 'border-rose-500 bg-rose-500/20 text-rose-600 dark:text-rose-300'
+              ? 'cyber-3d-rose-active border-rose-500 bg-rose-500/20 text-rose-600 dark:text-rose-300'
               : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-cyan-600 dark:text-cyan-400 hover:border-cyan-500/50'
           }`}
         >
@@ -526,7 +537,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             type="button"
             onClick={onStopGeneration}
             aria-label="Stop AI response"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-rose-active flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 cursor-pointer"
           >
             <Square size={14} />
           </button>
@@ -535,7 +546,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             type="submit"
             disabled={!input.trim()}
             aria-label="Send coding instruction"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-cyan-active flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
           >
             <Send size={15} />
           </button>
