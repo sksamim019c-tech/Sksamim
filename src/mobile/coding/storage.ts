@@ -1243,6 +1243,75 @@ export function deleteVirtualNode(nodes: StudioNode[], rawPath: string): StudioN
   return nodes.filter((n) => n.path !== path && !n.path.startsWith(prefix));
 }
 
+export function copyVirtualNode(nodes: StudioNode[], srcRawPath: string, dstRawPath: string): StudioNode[] {
+  const srcPath = normalizeVirtualPath(srcRawPath);
+  let dstPath = normalizeVirtualPath(dstRawPath);
+  if (!srcPath || !dstPath) throw new Error('Source and destination paths are required.');
+  const target = nodes.find((n) => n.path === srcPath);
+  if (!target) throw new Error(`"${srcPath}" not found.`);
+
+  // If copying a file into an existing folder, preserve filename under that folder
+  const dstExisting = nodes.find((n) => n.path === dstPath);
+  if (dstExisting && dstExisting.kind === 'folder' && target.kind === 'file') {
+    dstPath = normalizeVirtualPath(`${dstPath}/${target.name}`);
+  }
+  if (srcPath === dstPath) throw new Error('Source and destination paths are identical.');
+  if (nodes.some((n) => n.path === dstPath)) {
+    throw new Error(`Target path "${dstPath}" already exists.`);
+  }
+
+  const now = Date.now();
+  const next = [...nodes];
+  const parts = dstPath.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const folderPath = parts.slice(0, i).join('/');
+    if (!next.some((n) => n.path === folderPath && n.kind === 'folder')) {
+      next.push({
+        id: makeNodeId(),
+        name: parts[i - 1],
+        path: folderPath,
+        kind: 'folder',
+        updatedAt: now,
+      });
+    }
+  }
+
+  if (target.kind === 'file') {
+    next.push({
+      id: makeNodeId(),
+      name: getBaseName(dstPath),
+      path: dstPath,
+      kind: 'file',
+      language: inferLanguageFromPath(dstPath),
+      content: target.content || '',
+      updatedAt: now,
+    });
+  } else {
+    const srcPrefix = `${srcPath}/`;
+    next.push({
+      id: makeNodeId(),
+      name: getBaseName(dstPath),
+      path: dstPath,
+      kind: 'folder',
+      updatedAt: now,
+    });
+    for (const child of nodes) {
+      if (child.path.startsWith(srcPrefix)) {
+        const remapped = `${dstPath}/${child.path.slice(srcPrefix.length)}`;
+        next.push({
+          ...child,
+          id: makeNodeId(),
+          path: remapped,
+          name: getBaseName(remapped),
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  return sortNodes(next);
+}
+
 export function sortNodes(nodes: StudioNode[]): StudioNode[] {
   return [...nodes].sort((a, b) => {
     const aDepth = a.path.split('/').length;

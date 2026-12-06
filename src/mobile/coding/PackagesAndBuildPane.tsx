@@ -11,13 +11,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import { discoverPackagesFromRegistry } from './terminalEngine';
-import type { StudioProject, TerminalDiscoveryResult } from './types';
+import type { StudioProject, TerminalDiscoveryResult, TerminalDownloadItem } from './types';
 import { parsePackageDependencies } from './zipService';
 
 interface PackagesAndBuildPaneProps {
   project: StudioProject;
   terminalRunning: boolean;
+  downloads?: TerminalDownloadItem[];
   onRunTerminalCommand: (cmd: string) => void;
+  onDownloadUrl?: (url: string, destPath?: string) => void;
   onExportZip: () => void;
   onExportDistHtml: () => void;
 }
@@ -33,7 +35,9 @@ const CURATED_WEB_PACKAGES = [
 export const PackagesAndBuildPane: React.FC<PackagesAndBuildPaneProps> = ({
   project,
   terminalRunning,
+  downloads = [],
   onRunTerminalCommand,
+  onDownloadUrl,
   onExportZip,
   onExportDistHtml,
 }) => {
@@ -42,6 +46,8 @@ export const PackagesAndBuildPane: React.FC<PackagesAndBuildPaneProps> = ({
   const [checkingRegistry, setCheckingRegistry] = useState(false);
   const [discoveryResult, setDiscoveryResult] = useState<TerminalDiscoveryResult | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [downloadUrlInput, setDownloadUrlInput] = useState('');
+  const [downloadDestInput, setDownloadDestInput] = useState('');
 
   const npmDeps = useMemo(() => Object.entries(parsePackageDependencies(project)), [project]);
 
@@ -167,6 +173,25 @@ export const PackagesAndBuildPane: React.FC<PackagesAndBuildPaneProps> = ({
               <span>Install Package</span>
             </button>
           </form>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <button
+              type="button"
+              disabled={terminalRunning}
+              onClick={() => onRunTerminalCommand('pkg update')}
+              className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-2.5 py-1 text-slate-700 dark:text-slate-300 hover:border-cyan-500/45 cursor-pointer"
+            >
+              pkg update
+            </button>
+            <button
+              type="button"
+              disabled={terminalRunning}
+              onClick={() => onRunTerminalCommand('pkg upgrade')}
+              className="cyber-3d-btn rounded-lg border border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 px-2.5 py-1 text-slate-700 dark:text-slate-300 hover:border-cyan-500/45 cursor-pointer"
+            >
+              pkg upgrade
+            </button>
+          </div>
 
           {lookupError && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
@@ -411,6 +436,87 @@ export const PackagesAndBuildPane: React.FC<PackagesAndBuildPaneProps> = ({
             )}
           </div>
         </section>
+        {/* Real HTTPS File Download Manager */}
+        {onDownloadUrl && (
+          <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 sm:p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Download size={16} className="text-cyan-500" />
+              <h3 className="font-display text-base font-bold">File Download Manager (HTTPS -&gt; Workspace)</h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Download public HTTPS libraries, datasets, templates, or scripts directly into the workspace with byte verification and error tracking.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!downloadUrlInput.trim()) return;
+                onDownloadUrl(downloadUrlInput.trim(), downloadDestInput.trim() || undefined);
+                setDownloadUrlInput('');
+                setDownloadDestInput('');
+              }}
+              className="flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="url"
+                value={downloadUrlInput}
+                onChange={(e) => setDownloadUrlInput(e.target.value)}
+                placeholder="https://raw.githubusercontent.com/..."
+                aria-label="Download HTTPS URL"
+                className="min-w-0 flex-1 h-10 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0b1220] px-3.5 text-xs font-mono outline-none focus:border-cyan-500"
+              />
+              <input
+                type="text"
+                value={downloadDestInput}
+                onChange={(e) => setDownloadDestInput(e.target.value)}
+                placeholder="Save path (optional, e.g. data/feed.json)"
+                aria-label="Destination workspace path"
+                className="sm:w-56 h-10 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0b1220] px-3 text-xs font-mono outline-none focus:border-cyan-500"
+              />
+              <button
+                type="submit"
+                disabled={!downloadUrlInput.trim()}
+                className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-4 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <Download size={14} />
+                <span>Download File</span>
+              </button>
+            </form>
+
+            {downloads.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {downloads.slice(0, 6).map((dl) => (
+                  <div
+                    key={dl.id}
+                    className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] px-3 py-2 text-xs font-mono"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold truncate">{dl.label}</span>
+                      <span
+                        className={`text-[10px] uppercase shrink-0 ${
+                          dl.status === 'failed'
+                            ? 'text-rose-500'
+                            : dl.status === 'completed'
+                              ? 'text-emerald-500'
+                              : 'text-cyan-500'
+                        }`}
+                      >
+                        {dl.status} · {Math.round(dl.progress)}%
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {dl.source}
+                      {typeof dl.bytes === 'number' ? ` · ${dl.bytes} B` : ''}
+                      {dl.destPath ? ` · Saved: ${dl.destPath}` : ''}
+                    </div>
+                    {dl.errorMessage && (
+                      <div className="text-[10px] text-rose-500 truncate mt-0.5">{dl.errorMessage}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,6 @@
 import { analyzeCodeDiagnostics } from './diagnostics';
 import {
+  copyVirtualNode,
   deleteVirtualNode,
   installPackageIntoNodes,
   makeNodeId,
@@ -25,6 +26,7 @@ export interface TerminalCommandResult {
   nextCwd: string;
   nextProject?: StudioProject;
   clearTerminal?: boolean;
+  openFilePath?: string;
 }
 
 export function resolveTerminalPath(cwd: string, target: string): string {
@@ -459,6 +461,111 @@ export async function runTerminalCommand(
     } catch (err: any) {
       return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
     }
+  }
+
+  if (cmd === 'cp') {
+    const cleanArgs = rest.filter((a) => !a.startsWith('-'));
+    if (cleanArgs.length < 2) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: cp [-r] <source> <destination>', failedCommand: trimmed }] };
+    }
+    try {
+      const src = resolveTerminalPath(cwd, cleanArgs[0]);
+      const dst = resolveTerminalPath(cwd, cleanArgs[1]);
+      const nextNodes = copyVirtualNode(project.nodes, src, dst);
+      return {
+        nextCwd: cwd,
+        nextProject: {
+          ...project,
+          nodes: nextNodes,
+          updatedAt: Date.now(),
+        },
+        entries: [{ kind: 'success', text: `Copied ${src} -> ${dst}` }],
+      };
+    } catch (err: any) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
+    }
+  }
+
+  if (cmd === 'nano' || cmd === 'vi' || cmd === 'edit') {
+    if (!rest[0]) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} <file>`, failedCommand: trimmed }] };
+    }
+    try {
+      const target = normalizeVirtualPath(resolveTerminalPath(cwd, rest[0]));
+      const existing = project.nodes.find((n) => n.path === target);
+      if (existing && existing.kind === 'folder') {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `${cmd}: ${target} is a directory`, failedCommand: trimmed }] };
+      }
+      const nextNodes = existing ? project.nodes : upsertVirtualNode(project.nodes, target, 'file', '');
+      const openPaths = project.openPaths.includes(target) ? project.openPaths : [...project.openPaths, target];
+      return {
+        nextCwd: cwd,
+        openFilePath: target,
+        nextProject: {
+          ...project,
+          nodes: nextNodes,
+          openPaths,
+          activePath: target,
+          updatedAt: existing ? project.updatedAt : Date.now(),
+        },
+        entries: [{ kind: 'success', text: `Opened ${target} in Code Editor.` }],
+      };
+    } catch (err: any) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
+    }
+  }
+
+  if (cmd === 'head' || cmd === 'tail' || cmd === 'wc' || cmd === 'sort') {
+    let lineCount = 10;
+    const fileArgs: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '-n' && rest[i + 1]) {
+        lineCount = Math.max(1, Math.min(200, Number(rest[i + 1]) || 10));
+        i++;
+      } else if (!rest[i].startsWith('-')) {
+        fileArgs.push(rest[i]);
+      }
+    }
+    if (!fileArgs[0]) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} <file>`, failedCommand: trimmed }] };
+    }
+    try {
+      const target = resolveTerminalPath(cwd, fileArgs[0]);
+      const file = project.nodes.find((n) => n.path === target && n.kind === 'file');
+      if (!file) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `${cmd}: ${fileArgs[0]}: No such file`, failedCommand: trimmed }] };
+      }
+      const text = file.content || '';
+      const lines = text.split('\n');
+      if (cmd === 'head') {
+        return { nextCwd: cwd, entries: [{ kind: 'stdout', text: lines.slice(0, lineCount).join('\n') }] };
+      }
+      if (cmd === 'tail') {
+        return { nextCwd: cwd, entries: [{ kind: 'stdout', text: lines.slice(-lineCount).join('\n') }] };
+      }
+      if (cmd === 'sort') {
+        return { nextCwd: cwd, entries: [{ kind: 'stdout', text: [...lines].sort().join('\n') }] };
+      }
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      return { nextCwd: cwd, entries: [{ kind: 'stdout', text: `  ${lines.length}  ${words}  ${text.length} ${file.path}` }] };
+    } catch (err: any) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: err.message, failedCommand: trimmed }] };
+    }
+  }
+
+  if (cmd === 'chmod') {
+    if (rest.length < 2) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: chmod <mode> <path>', failedCommand: trimmed }] };
+    }
+    const target = resolveTerminalPath(cwd, rest[rest.length - 1]);
+    if (!project.nodes.some((n) => n.path === target)) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `chmod: cannot access '${rest[rest.length - 1]}': No such file or directory`, failedCommand: trimmed }] };
+    }
+    return { nextCwd: cwd, entries: [{ kind: 'success', text: `Updated permissions (${rest[0]}) for ${target}` }] };
+  }
+
+  if (cmd === 'echo') {
+    return { nextCwd: cwd, entries: [{ kind: 'stdout', text: rest.join(' ') }] };
   }
 
   if (cmd === 'rm') {
@@ -1209,10 +1316,12 @@ export function createTerminalEntry(
 }
 
 const KNOWN_SHELL_COMMANDS = new Set([
-  'ls', 'dir', 'cd', 'pwd', 'cat', 'touch', 'mkdir', 'mv', 'rm', 'find', 'grep',
+  'ls', 'dir', 'cd', 'pwd', 'cat', 'head', 'tail', 'wc', 'sort', 'echo', 'touch', 'mkdir',
+  'cp', 'mv', 'rm', 'chmod', 'find', 'grep', 'nano', 'vi', 'edit',
   'check', 'lint', 'debug', 'run', 'node', 'build', 'clean', 'test', 'history',
   'clear', 'cls', 'help', 'npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get', 'git',
-  'env', 'export', 'python', 'python3', 'php', 'java', 'javac', 'gcc', 'g++',
+  'env', 'export', 'python', 'python3', 'php', 'java', 'javac', 'gcc', 'g++', 'sqlite3',
+  'curl', 'wget', 'unzip', 'zip', 'tar', 'bash', 'sh', 'ssh',
   'uname', 'whoami', 'which', 'ps', 'jobs', 'kill',
 ]);
 
@@ -1293,22 +1402,41 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
     };
   }
 
+  // Direct HTTPS file download intent
+  const urlMatch = trimmed.match(/https:\/\/[^\s"'<>]+/i);
+  if (urlMatch && /\b(download|fetch|curl|wget|save|pull|uthao|le\s*aao)\b/i.test(lower)) {
+    const targetUrl = urlMatch[0];
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `Download file from ${targetUrl} into active workspace`,
+      action: 'download',
+      packageManager: 'shell',
+      packages: [targetUrl],
+      commands: [`download ${targetUrl}`],
+      explanation: `Will download ${targetUrl} safely over HTTPS into this workspace and show byte size + destination path.`,
+      requiresConfirmation: true,
+      riskLevel: 'low',
+    };
+  }
+
   // Check system language installs in English / Hindi / Hinglish / Bengali
-  const runtimeTools: Array<{ re: RegExp; pkg: string; label: string }> = [
-    { re: /\b(python|python3|py)\b/i, pkg: 'python', label: 'Python' },
-    { re: /\b(node\.?js|node|nodejs)\b/i, pkg: 'nodejs', label: 'Node.js' },
-    { re: /\bgit\b/i, pkg: 'git', label: 'Git' },
-    { re: /\bphp\b/i, pkg: 'php', label: 'PHP' },
-    { re: /\b(java|openjdk|jdk)\b/i, pkg: 'openjdk-17', label: 'Java (OpenJDK 17)' },
-    { re: /\b(c\+\+|gcc|g\+\+|clang)\b/i, pkg: 'clang', label: 'Clang / C++' },
-    { re: /\bsqlite\b/i, pkg: 'sqlite', label: 'SQLite' },
-    { re: /\b(vim|nano|tmux|openssh|curl|wget|unzip|golang|rust|ruby|proot-distro|ffmpeg)\b/i, pkg: '$1', label: 'Termux CLI Tool' },
+  const runtimeTools: Array<{ re: RegExp; pkg: string; label: string; bin: string }> = [
+    { re: /\b(python|python3|py)\b/i, pkg: 'python', label: 'Python', bin: 'python3' },
+    { re: /\b(node\.?js|node|nodejs)\b/i, pkg: 'nodejs', label: 'Node.js', bin: 'node' },
+    { re: /\bgit\b/i, pkg: 'git', label: 'Git', bin: 'git' },
+    { re: /\bphp\b/i, pkg: 'php', label: 'PHP', bin: 'php' },
+    { re: /\b(java|openjdk|jdk)\b/i, pkg: 'openjdk-17', label: 'Java (OpenJDK 17)', bin: 'javac' },
+    { re: /\b(c\+\+|gcc|g\+\+|clang)\b/i, pkg: 'clang', label: 'Clang / C++', bin: 'gcc' },
+    { re: /\bsqlite\b/i, pkg: 'sqlite', label: 'SQLite', bin: 'sqlite3' },
+    { re: /\b(vim|nano|tmux|openssh|curl|wget|unzip|zip|tar|golang|rust|ruby|proot-distro|ffmpeg)\b/i, pkg: '$1', label: 'Termux CLI Tool', bin: '$1' },
   ];
 
   const isRemove = /\b(remove|uninstall|delete|hatao|hatado|shorao)\b/i.test(lower);
   const isUpdate = /\b(update|upgrade)\b/i.test(lower);
   const isSearch = /\b(search|find|khojo|dhundo|lookup|discover)\b/i.test(lower);
   const isInstall = /\b(install|setup|set up|add|lagao|daalo|chahiye|boshate|koro|karo)\b/i.test(lower);
+  const isHindiTone = /[\u0900-\u097F]|\b(mein|aur|kar\s*do|karo|lagao|chahiye|pehle|inst[ao]ll)\b/i.test(trimmed);
 
   if (isSearch) {
     const cleanedQuery = lower
@@ -1334,38 +1462,60 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
     };
   }
 
+  const matchedTools: Array<{ pkg: string; label: string; bin: string }> = [];
   for (const rt of runtimeTools) {
     const match = trimmed.match(rt.re);
-    if (match && (isInstall || isRemove || isUpdate || lower.includes('environment') || lower.includes('setup'))) {
+    if (match) {
       const resolvedPkg = rt.pkg === '$1' ? match[1].toLowerCase() : rt.pkg;
+      const resolvedBin = rt.bin === '$1' ? match[1].toLowerCase() : rt.bin;
       const resolvedLabel = rt.pkg === '$1' ? resolvedPkg : rt.label;
-      if (isRemove) {
-        return {
-          id,
-          rawPrompt: trimmed,
-          understoodIntent: `Remove ${resolvedLabel} from workspace Termux package manifest`,
-          action: 'remove',
-          packageManager: 'pkg',
-          packages: [resolvedPkg],
-          commands: [`pkg uninstall ${resolvedPkg}`],
-          explanation: `Removes ${resolvedPkg} from .termux-packages.json cleanly.`,
-          requiresConfirmation: true,
-          riskLevel: 'medium',
-        };
+      if (!matchedTools.some((m) => m.pkg === resolvedPkg)) {
+        matchedTools.push({ pkg: resolvedPkg, label: resolvedLabel, bin: resolvedBin });
       }
+    }
+  }
+
+  if (matchedTools.length > 0 && (isInstall || isRemove || isUpdate || lower.includes('environment') || lower.includes('setup'))) {
+    const pkgs = matchedTools.map((m) => m.pkg);
+    const labels = matchedTools.map((m) => m.label);
+    const bins = matchedTools.map((m) => m.bin);
+    if (isRemove) {
       return {
         id,
         rawPrompt: trimmed,
-        understoodIntent: `Prepare and register ${resolvedLabel} in Termux workspace`,
-        action: 'install',
+        understoodIntent: `Remove ${labels.join(' & ')} from Termux workspace`,
+        action: 'remove',
         packageManager: 'pkg',
-        packages: [resolvedPkg],
-        commands: [`pkg install ${resolvedPkg}`],
-        explanation: `Registers ${resolvedPkg} in .termux-packages.json and verifies compatibility with Android Termux (launchable directly if Termux is installed).`,
+        packages: pkgs,
+        commands: pkgs.map((p) => `pkg uninstall ${p}`),
+        explanation: isHindiTone
+          ? `क्या मैं ${labels.join(' और ')} को workspace से remove कर दूँ?`
+          : `Removes ${pkgs.join(', ')} cleanly. Speak or tap Confirm to proceed.`,
         requiresConfirmation: true,
         riskLevel: 'medium',
       };
     }
+
+    const joinedHindiLabels = labels.join(' और ');
+    const verifyCmds = bins.map((b) => `${b} --version`);
+    const commands =
+      pkgs.length === 1
+        ? [`pkg install ${pkgs[0]}`, ...verifyCmds]
+        : [`which ${bins.join(' ')}`, `pkg install -y ${pkgs.join(' ')}`, ...verifyCmds];
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `Check & install ${labels.join(' + ')} in Termux`,
+      action: 'install',
+      packageManager: 'pkg',
+      packages: pkgs,
+      commands,
+      explanation: isHindiTone
+        ? `ठीक है, मैं पहले चेक कर रहा हूँ कि ${joinedHindiLabels} पहले से इंस्टॉल हैं या नहीं। अगर नहीं हैं तो इन्हें install कर दूँ?`
+        : `Checking whether ${labels.join(' and ')} are already installed first, then installing any missing runtime via Termux and verifying versions. Proceed?`,
+      requiresConfirmation: true,
+      riskLevel: 'medium',
+    };
   }
 
   // Extract explicit package name for install / uninstall
@@ -1701,23 +1851,35 @@ export async function executeHostShellCommand(
   }
   const trimmed = command.trim();
   const cmdWord = (trimmed.split(/\s+/)[0] || '').toLowerCase();
-  const HOST_EXECUTABLE = new Set([
-    'python', 'python3', 'gcc', 'g++', 'php', 'java', 'javac', 'sqlite3', 'git',
+
+  // Keep workspace virtual package manifests, editor-opening, diagnostics, and JS test runner in local engine
+  const LOCAL_WORKSPACE_COMMANDS = new Set([
+    'help', 'clear', 'cls', 'history', 'check', 'lint', 'debug', 'build', 'clean', 'test',
+    'nano', 'vi', 'edit', 'npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get', 'env', 'export',
   ]);
-  const isHostVersionCheck =
-    (cmdWord === 'node' || cmdWord === 'npm') &&
+  const isHostPackageVersion =
+    (cmdWord === 'node' || cmdWord === 'npm' || cmdWord === 'pip' || cmdWord === 'pip3') &&
     (trimmed.includes('--version') || trimmed.endsWith(' -v'));
-  if (!HOST_EXECUTABLE.has(cmdWord) && !isHostVersionCheck) {
+
+  if (LOCAL_WORKSPACE_COMMANDS.has(cmdWord) && !isHostPackageVersion) {
     return null;
   }
-  // Keep workspace `git status` handled cleanly inside workspace engine if no real repo exists
-  if (cmdWord === 'git' && !trimmed.includes('--version') && !trimmed.includes('-v')) {
+
+  const HOST_EXECUTABLE = new Set([
+    'python', 'python3', 'pip', 'pip3', 'node', 'npm', 'git', 'gcc', 'g++', 'php',
+    'java', 'javac', 'sqlite3', 'curl', 'wget', 'unzip', 'zip', 'tar', 'bash', 'sh',
+    'ssh', 'ls', 'pwd', 'cd', 'mkdir', 'touch', 'cp', 'mv', 'rm', 'cat', 'head',
+    'tail', 'wc', 'sort', 'echo', 'chmod', 'find', 'grep', 'jobs', 'kill',
+    'uname', 'whoami', 'which',
+  ]);
+  if (!HOST_EXECUTABLE.has(cmdWord)) {
     return null;
   }
+
   try {
     const files = project.nodes
       .filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'))
-      .slice(0, 120)
+      .slice(0, 150)
       .map((n) => ({ path: n.path, content: n.content || '' }));
     const resp = await fetch('/api/termux/exec', {
       method: 'POST',
@@ -1745,21 +1907,188 @@ export async function executeHostShellCommand(
         failedCommand: data.ok ? undefined : trimmed,
       });
     }
-    if (!outEntries.length) {
+    if (!outEntries.length && cmdWord !== 'cd') {
       outEntries.push({
         kind: data.ok ? 'success' : 'stderr',
         text: data.ok
-          ? `Host command exited with code 0.`
-          : `Host command exited with code ${data.exitCode ?? 1}.`,
+          ? `Command exited with code 0.`
+          : `Command exited with code ${data.exitCode ?? 1}.`,
         failedCommand: data.ok ? undefined : trimmed,
       });
     }
+
+    // Apply sandbox filesystem diffs back into the workspace project so files stay synced
+    let nextProject: StudioProject | undefined;
+    const updatedFiles = Array.isArray(data.updatedFiles) ? data.updatedFiles : [];
+    const deletedPaths = Array.isArray(data.deletedPaths) ? data.deletedPaths : [];
+    if (updatedFiles.length > 0 || deletedPaths.length > 0) {
+      let nextNodes = [...project.nodes];
+      let nextOpen = [...project.openPaths];
+      for (const f of updatedFiles) {
+        if (typeof f?.path === 'string' && typeof f?.content === 'string') {
+          try {
+            const norm = normalizeVirtualPath(f.path);
+            nextNodes = upsertVirtualNode(nextNodes, norm, 'file', f.content);
+          } catch {
+            /* ignore invalid path */
+          }
+        }
+      }
+      for (const del of deletedPaths) {
+        if (typeof del === 'string') {
+          try {
+            const norm = normalizeVirtualPath(del);
+            nextNodes = deleteVirtualNode(nextNodes, norm);
+            nextOpen = nextOpen.filter((p) => p !== norm && !p.startsWith(`${norm}/`));
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      nextProject = {
+        ...project,
+        nodes: nextNodes,
+        openPaths: nextOpen,
+        updatedAt: Date.now(),
+      };
+    }
+
     return {
       entries: outEntries,
       nextCwd: typeof data.cwd === 'string' ? data.cwd : cwd,
+      nextProject,
     };
   } catch {
     return null;
   }
+}
+
+export interface TermuxDownloadOutcome {
+  ok: boolean;
+  savedPath?: string;
+  bytesDownloaded?: number;
+  contentType?: string;
+  httpStatus?: number;
+  error?: string;
+  nextProject?: StudioProject;
+}
+
+export async function downloadTermuxFile(
+  url: string,
+  project: StudioProject,
+  cwd: string,
+  destPath?: string,
+): Promise<TermuxDownloadOutcome> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, error: 'Network fetch API unavailable.' };
+  }
+  try {
+    const resp = await fetch('/api/termux/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: url.trim(),
+        projectId: project.id,
+        cwd,
+        destPath: destPath?.trim() || undefined,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.ok) {
+      return {
+        ok: false,
+        httpStatus: data?.httpStatus ?? resp.status,
+        error: String(data?.error || `Download failed with HTTP ${resp.status}.`),
+      };
+    }
+    let nextProject: StudioProject | undefined;
+    const updatedFiles = Array.isArray(data.updatedFiles) ? data.updatedFiles : [];
+    if (updatedFiles.length > 0) {
+      let nextNodes = [...project.nodes];
+      let nextOpen = [...project.openPaths];
+      for (const f of updatedFiles) {
+        if (typeof f?.path === 'string' && typeof f?.content === 'string') {
+          const norm = normalizeVirtualPath(f.path);
+          nextNodes = upsertVirtualNode(nextNodes, norm, 'file', f.content);
+          if (!nextOpen.includes(norm)) nextOpen.push(norm);
+        }
+      }
+      nextProject = {
+        ...project,
+        nodes: nextNodes,
+        openPaths: nextOpen,
+        activePath: updatedFiles[0]?.path || project.activePath,
+        updatedAt: Date.now(),
+      };
+    }
+    return {
+      ok: true,
+      savedPath: String(data.savedPath || ''),
+      bytesDownloaded: Number(data.bytesDownloaded || 0),
+      contentType: String(data.contentType || ''),
+      httpStatus: Number(data.httpStatus || 200),
+      nextProject,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Download request failed.' };
+  }
+}
+
+export function classifyVoiceConfirmation(transcript: string): 'confirm' | 'cancel' | 'none' {
+  const cleaned = transcript.trim().toLowerCase().replace(/[.!?।,]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'none';
+  const wordCount = cleaned.split(' ').length;
+  if (wordCount > 7) return 'none';
+
+  if (
+    /^(?:nahi|nhi|no|cancel|mat\s*karo|mat|stop|abort|na|ruk\s*jao|रहने\s*दो|नहीं|मत\s*करो|रद्द\s*करो)(?:\s+(?:cancel|karo|mat\s*karo|mat|install|proceed|please))?$/i.test(
+      cleaned,
+    )
+  ) {
+    return 'cancel';
+  }
+  if (
+    /^(?:haan|ha|han|yes|yeah|yep|ok|okay|confirm|proceed|go\s*ahead|kar\s*do|kardo|install\s*karo|install\s*kar\s*do|chalao|theek\s*hai|thik\s*hai|ji|hobe|koro|हाँ|हां|ठीक\s*है|कर\s*दो)(?:\s+(?:install|run|execute|proceed|confirm|go\s*ahead|karo|kar\s*do|kardo|please|it|bhai|bro|do)){0,3}$/i.test(
+      cleaned,
+    )
+  ) {
+    return 'confirm';
+  }
+  return 'none';
+}
+
+export function executeNativeBridgeShell(
+  command: string,
+  cwd: string,
+): Promise<{ stdout: string; stderr: string; exitCode: number } | null> {
+  const bridge = getMobileBridge();
+  if (!bridge?.execNativeShell) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reqId = `nat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const timer = setTimeout(() => {
+      window.removeEventListener('darkmask:termux-result', handler as EventListener);
+      resolve(null);
+    }, 14000);
+    const handler = (customEv: Event) => {
+      const ev = (customEv as CustomEvent).detail;
+      if (ev?.type === 'termux-exec-result' && ev?.id === reqId) {
+        clearTimeout(timer);
+        window.removeEventListener('darkmask:termux-result', handler as EventListener);
+        resolve({
+          stdout: String(ev.stdout || ''),
+          stderr: String(ev.stderr || ''),
+          exitCode: Number(ev.exitCode ?? (ev.ok ? 0 : 1)),
+        });
+      }
+    };
+    window.addEventListener('darkmask:termux-result', handler as EventListener);
+    try {
+      bridge.execNativeShell?.(reqId, command, cwd);
+    } catch {
+      clearTimeout(timer);
+      window.removeEventListener('darkmask:termux-result', handler as EventListener);
+      resolve(null);
+    }
+  });
 }
 

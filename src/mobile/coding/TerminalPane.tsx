@@ -420,9 +420,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-[11px] font-bold text-cyan-200 truncate">
                   {terminalMicActive
-                    ? 'Listening — Speak Hindi, English or Bengali'
+                    ? 'Listening (Listen-first) — Complete your instruction cleanly'
                     : planning
-                      ? 'AI Analyzing Request...'
+                      ? 'AI Understanding Intent...'
                       : running
                         ? 'Executing Real Command...'
                         : voiceSpeaking
@@ -459,9 +459,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                   })}
                 </div>
                 <span className="text-[10px] text-slate-400 truncate">
-                  {voicePartial
-                    ? `"${voicePartial}"`
-                    : 'Tap Mic: "Python install kar do" or "Mere liye ek website bana do"'}
+                  {terminalMicActive
+                    ? 'Sun raha hoon — apni poori baat bolein (waiting for complete phrase)...'
+                    : voicePartial
+                      ? `"${voicePartial}"`
+                      : 'Tap Mic: "Termux mein Python aur Git install kar do"'}
                 </span>
               </div>
             </div>
@@ -624,36 +626,41 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
-            {onLaunchTermux && pendingPlan.packageManager === 'pkg' && pendingPlan.commands[0] && (
-              <button
-                type="button"
-                onClick={() => onLaunchTermux(pendingPlan.commands[0])}
-                className="cyber-3d-btn inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-[11px] font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
-              >
-                <ExternalLink size={11} />
-                <span>Run in Termux App</span>
-              </button>
-            )}
-            {onCancelPlan && (
-              <button
-                type="button"
-                onClick={onCancelPlan}
-                className="cyber-3d-btn min-h-[36px] rounded-xl border border-white/15 bg-white/5 px-3 text-[11px] text-slate-300 cursor-pointer whitespace-nowrap"
-              >
-                Cancel
-              </button>
-            )}
-            {onApprovePlan && pendingPlan.commands.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onApprovePlan(pendingPlan)}
-                className="cyber-3d-btn cyber-3d-emerald-active inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-400/60 bg-emerald-500/22 px-3.5 text-[11px] font-bold text-emerald-100 cursor-pointer whitespace-nowrap"
-              >
-                <Check size={12} />
-                <span>Confirm &amp; Execute</span>
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span className="text-[10px] text-cyan-300/80">
+              Speak &ldquo;Haan install karo&rdquo; or &ldquo;Nahi&rdquo;, or tap a button:
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {onLaunchTermux && pendingPlan.packageManager === 'pkg' && pendingPlan.commands[0] && (
+                <button
+                  type="button"
+                  onClick={() => onLaunchTermux(pendingPlan.commands[0])}
+                  className="cyber-3d-btn inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-[11px] font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
+                >
+                  <ExternalLink size={11} />
+                  <span>Run in Termux App</span>
+                </button>
+              )}
+              {onCancelPlan && (
+                <button
+                  type="button"
+                  onClick={onCancelPlan}
+                  className="cyber-3d-btn min-h-[36px] rounded-xl border border-white/15 bg-white/5 px-3 text-[11px] text-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              )}
+              {onApprovePlan && pendingPlan.commands.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onApprovePlan(pendingPlan)}
+                  className="cyber-3d-btn cyber-3d-emerald-active inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-400/60 bg-emerald-500/22 px-3.5 text-[11px] font-bold text-emerald-100 cursor-pointer whitespace-nowrap"
+                >
+                  <Check size={12} />
+                  <span>Confirm &amp; Execute</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -741,17 +748,33 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 {downloads.map((d) => (
                   <div
                     key={d.id}
-                    className="cyber-glass-card rounded-xl border border-white/10 px-3 py-2 text-[11px]"
+                    className="cyber-glass-card rounded-xl border border-white/10 px-3 py-2 text-[11px] space-y-0.5"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-100">{d.label}</span>
-                      <span className="text-[10px] text-cyan-300 uppercase tabular-nums">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100 truncate">{d.label}</span>
+                      <span
+                        className={`text-[10px] uppercase tabular-nums shrink-0 ${
+                          d.status === 'failed'
+                            ? 'text-rose-400'
+                            : d.status === 'completed'
+                              ? 'text-emerald-300'
+                              : 'text-cyan-300'
+                        }`}
+                      >
                         {d.status} · {Math.round(d.progress)}%
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      Source: {d.source} {d.detail ? `· ${d.detail}` : ''}
+                    <div className="text-[10px] text-slate-400 truncate">
+                      Source: {d.source}
+                      {typeof d.bytes === 'number' ? ` · ${d.bytes} bytes` : ''}
+                      {d.destPath ? ` · Saved: ${d.destPath}` : ''}
+                      {d.httpStatus ? ` · HTTP ${d.httpStatus}` : ''}
                     </div>
+                    {d.errorMessage ? (
+                      <div className="text-[10px] text-rose-400 truncate">{d.errorMessage}</div>
+                    ) : d.detail ? (
+                      <div className="text-[10px] text-cyan-300/80 truncate">{d.detail}</div>
+                    ) : null}
                   </div>
                 ))}
               </div>

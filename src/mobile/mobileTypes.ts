@@ -215,6 +215,7 @@ export interface MobileBridge {
   terminalDiscoverPackage?(id: string, manager: string, query: string, packageName: string): void;
   launchTermuxCommand?(command: string): boolean;
   runTermuxShellCommand?(id: string, command: string, workdir: string): void;
+  execNativeShell?(id: string, command: string, workdir: string): void;
 }
 
 export interface MobileExtendedSettings {

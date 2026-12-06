@@ -201,3 +201,76 @@ test('Total redesign & real Termux + WebView file upload integrations pass invar
   assert.equal(buildPlan.action, 'build_code');
 });
 
+import {
+  classifyVoiceConfirmation,
+} from '../src/mobile/coding/terminalEngine';
+import { copyVirtualNode } from '../src/mobile/coding/storage';
+
+test('Ultimate Real Termux upgrade: shell commands, voice confirmation, Hindi check-first plan, download manager, and native result receiver', async () => {
+  // 1. Virtual shell Linux utilities: cp, nano, head, tail, wc, chmod, echo
+  const proj = createStarterProject('web-app', 'Real Linux Test');
+  const cpRes = await runTerminalCommand('cp index.html backup/index.html', proj, '', []);
+  assert.ok(cpRes.nextProject);
+  assert.ok(cpRes.nextProject.nodes.some((n) => n.path === 'backup/index.html'));
+
+  const copiedNodes = copyVirtualNode(proj.nodes, 'styles.css', 'backup/styles.css');
+  assert.ok(copiedNodes.some((n) => n.path === 'backup/styles.css'));
+
+  const nanoRes = await runTerminalCommand('nano notes.txt', proj, '', []);
+  assert.equal(nanoRes.openFilePath, 'notes.txt');
+  assert.ok(nanoRes.nextProject?.nodes.some((n) => n.path === 'notes.txt'));
+
+  const wcRes = await runTerminalCommand('wc index.html', proj, '', []);
+  assert.ok(wcRes.entries[0].text.includes('index.html'));
+
+  const headRes = await runTerminalCommand('head -n 2 index.html', proj, '', []);
+  assert.ok(headRes.entries[0].text.includes('<!DOCTYPE html>'));
+
+  const chmodRes = await runTerminalCommand('chmod 755 app.js', proj, '', []);
+  assert.ok(chmodRes.entries[0].text.includes('755'));
+
+  // 2. Listen-first Voice Confirmation classifier
+  assert.equal(classifyVoiceConfirmation('Haan install karo'), 'confirm');
+  assert.equal(classifyVoiceConfirmation('Yes, proceed'), 'confirm');
+  assert.equal(classifyVoiceConfirmation('Theek hai kar do'), 'confirm');
+  assert.equal(classifyVoiceConfirmation('Nahi mat karo'), 'cancel');
+  assert.equal(classifyVoiceConfirmation('Cancel'), 'cancel');
+  assert.equal(classifyVoiceConfirmation('Create a full portfolio website with charts'), 'none');
+
+  // 3. Hindi Python & Git check-first plan
+  const pyGitPlan = buildLocalTerminalAiPlan('Termux mein Python aur Git install kar do');
+  assert.equal(pyGitPlan.action, 'install');
+  assert.equal(pyGitPlan.requiresConfirmation, true);
+  assert.ok(pyGitPlan.packages.includes('python'));
+  assert.ok(pyGitPlan.packages.includes('git'));
+  assert.ok(pyGitPlan.explanation.includes('चेक कर रहा'));
+
+  // 4. Download URL plan
+  const dlPlan = buildLocalTerminalAiPlan('Download https://example.com/sample.json');
+  assert.equal(dlPlan.action, 'download');
+  assert.equal(dlPlan.requiresConfirmation, true);
+
+  // 5. Backend endpoints & Android Java 8 native upgrades
+  const serverSource = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  const mainJava = fs.readFileSync(
+    path.resolve('android/app/src/main/java/com/myraa/mobile/MainActivity.java'),
+    'utf8',
+  );
+  const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
+  const explorerSource = fs.readFileSync(path.resolve('src/mobile/coding/FileExplorerPane.tsx'), 'utf8');
+  const pkgSource = fs.readFileSync(path.resolve('src/mobile/coding/PackagesAndBuildPane.tsx'), 'utf8');
+
+  assert.ok(serverSource.includes('/api/termux/download'));
+  assert.ok(serverSource.includes('/api/termux/jobs'));
+  assert.ok(serverSource.includes('validatePublicHttpUrl'));
+  assert.ok(mainJava.includes('ACTION_TERMUX_RESULT'));
+  assert.ok(mainJava.includes('execNativeShell'));
+  assert.ok(mainJava.includes('2600L'));
+  assert.ok(studioSource.includes('termux-exec-result'));
+  assert.ok(studioSource.includes('Resize Explorer Pane'));
+  assert.ok(studioSource.includes('Resize Preview Pane'));
+  assert.ok(explorerSource.includes('onCopyNode'));
+  assert.ok(pkgSource.includes('File Download Manager'));
+});
+
+

@@ -3,6 +3,7 @@ package com.myraa.mobile;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -57,10 +58,13 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import javax.net.ssl.HttpsURLConnection;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -85,6 +89,8 @@ public class MainActivity extends Activity {
   private static final int CODING_VOICE_INPUT_REQUEST = 83;
   private static final int CODING_EXPORT_REQUEST = 84;
   private static final int FILE_CHOOSER_REQUEST = 85;
+  private static final String ACTION_TERMUX_RESULT = "com.myraa.mobile.TERMUX_RESULT";
+  private static final AtomicInteger termuxReqSeq = new AtomicInteger(100);
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final ExecutorService visionNetwork = Executors.newCachedThreadPool();
@@ -122,6 +128,32 @@ public class MainActivity extends Activity {
   private final BroadcastReceiver autoReplyFgReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+  };
+  private final BroadcastReceiver termuxResultReceiver = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) {
+      if (intent == null) return;
+      String reqId = intent.getStringExtra("reqId");
+      if (reqId == null) reqId = "termux";
+      Bundle resultBundle = intent.getBundleExtra("result");
+      if (resultBundle == null) return;
+      String stdout = resultBundle.getString("stdout", "");
+      String stderr = resultBundle.getString("stderr", "");
+      String errmsg = resultBundle.getString("errmsg", "");
+      int exitCode = resultBundle.getInt("exitCode", -1);
+      int errCode = resultBundle.getInt("err", -1);
+      String combinedErr = stderr;
+      if (errmsg != null && !errmsg.trim().isEmpty()) {
+        combinedErr = (combinedErr == null || combinedErr.trim().isEmpty()) ? errmsg : (combinedErr + "\n" + errmsg);
+      }
+      emit(json(
+        "type", "termux-exec-result",
+        "id", reqId,
+        "ok", exitCode == 0 && errCode <= 0,
+        "exitCode", exitCode,
+        "stdout", stdout == null ? "" : stdout,
+        "stderr", combinedErr == null ? "" : combinedErr
+      ));
     }
   };
 
@@ -215,10 +247,12 @@ public class MainActivity extends Activity {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+      registerReceiver(termuxResultReceiver, new IntentFilter(ACTION_TERMUX_RESULT), Context.RECEIVER_EXPORTED);
     } else {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP));
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT));
       registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED));
+      registerReceiver(termuxResultReceiver, new IntentFilter(ACTION_TERMUX_RESULT));
     }
     createWebView();
     syncAutoReplyForegroundService();
@@ -1399,22 +1433,123 @@ public class MainActivity extends Activity {
     }
 
     @JavascriptInterface public boolean launchTermuxCommand(final String command) {
-      return runTermuxShellCommandInternal("direct", command, null);
+      return runTermuxShellCommandInternal("direct", command, null, false);
     }
 
     @JavascriptInterface public void runTermuxShellCommand(final String id, final String command, final String workdir) {
-      runTermuxShellCommandInternal(id == null ? "termux" : id, command, workdir);
+      runTermuxShellCommandInternal(id == null ? "termux" : id, command, workdir, true);
+    }
+
+    @JavascriptInterface public void execNativeShell(final String id, final String command, final String workdir) {
+      final String reqId = (id == null || id.trim().isEmpty()) ? "sh_" + termuxReqSeq.incrementAndGet() : id.trim();
+      final String rawCmd = command == null ? "" : command.trim();
+      if (rawCmd.isEmpty()) {
+        emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 1, "stdout", "", "stderr", "Command is required."));
+        return;
+      }
+      terminalNetwork.execute(() -> runBoundedNativeWorkspaceShell(reqId, rawCmd, workdir));
     }
   }
 
-  private boolean runTermuxShellCommandInternal(final String id, final String command, final String workdir) {
+  private void runBoundedNativeWorkspaceShell(final String reqId, final String rawCmd, final String workdir) {
+    try {
+      File rootDir = new File(getFilesDir(), "darkmask_workspace");
+      if (!rootDir.exists()) rootDir.mkdirs();
+      String rootCanon = rootDir.getCanonicalPath();
+      File cwdDir = rootDir;
+      if (workdir != null && !workdir.trim().isEmpty()) {
+        String cleanRel = workdir.trim().replace('\\', '/').replaceAll("^/+|/+$", "");
+        File candidate = cleanRel.isEmpty() ? rootDir : new File(rootDir, cleanRel);
+        String candCanon = candidate.getCanonicalPath();
+        if (candCanon.equals(rootCanon) || candCanon.startsWith(rootCanon + File.separator)) {
+          cwdDir = candidate;
+          if (!cwdDir.exists()) cwdDir.mkdirs();
+        }
+      }
+      ArrayList<String> tokens = new ArrayList<>();
+      StringBuilder cur = new StringBuilder();
+      char quote = 0;
+      for (int i = 0; i < rawCmd.length(); i++) {
+        char ch = rawCmd.charAt(i);
+        if (quote != 0) {
+          if (ch == quote) quote = 0;
+          else cur.append(ch);
+        } else if (ch == '"' || ch == '\'') {
+          quote = ch;
+        } else if (Character.isWhitespace(ch)) {
+          if (cur.length() > 0) {
+            tokens.add(cur.toString());
+            cur.setLength(0);
+          }
+        } else {
+          cur.append(ch);
+        }
+      }
+      if (cur.length() > 0) tokens.add(cur.toString());
+      if (tokens.isEmpty()) {
+        emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 1, "stdout", "", "stderr", "Empty command."));
+        return;
+      }
+      String bin = tokens.get(0).toLowerCase(Locale.ROOT);
+      List<String> allowed = Arrays.asList("ls", "pwd", "mkdir", "touch", "cp", "mv", "rm", "cat", "head", "tail", "wc", "find", "grep", "chmod", "uname", "whoami", "which", "echo", "stat", "du", "df");
+      if (!allowed.contains(bin)) {
+        emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 126, "stdout", "",
+          "stderr", bin + " requires full Termux (com.termux) runtime on Android."));
+        return;
+      }
+      for (int i = 1; i < tokens.size(); i++) {
+        String arg = tokens.get(i);
+        if (!arg.startsWith("-") && (arg.contains("..") || arg.startsWith("/"))) {
+          File resolved = arg.startsWith("/") ? new File(rootDir, arg.replaceFirst("^/+", "")) : new File(cwdDir, arg);
+          String rCanon = resolved.getCanonicalPath();
+          if (!rCanon.equals(rootCanon) && !rCanon.startsWith(rootCanon + File.separator)) {
+            emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 126, "stdout", "",
+              "stderr", "Blocked path outside workspace: " + arg));
+            return;
+          }
+        }
+      }
+      ProcessBuilder pb = new ProcessBuilder(tokens);
+      pb.directory(cwdDir);
+      pb.redirectErrorStream(false);
+      Process proc = pb.start();
+      StringBuilder stdout = new StringBuilder();
+      StringBuilder stderr = new StringBuilder();
+      try (BufferedReader outR = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+           BufferedReader errR = new BufferedReader(new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
+        String line;
+        while ((line = outR.readLine()) != null && stdout.length() < 64000) {
+          if (stdout.length() > 0) stdout.append('\n');
+          stdout.append(line);
+        }
+        while ((line = errR.readLine()) != null && stderr.length() < 32000) {
+          if (stderr.length() > 0) stderr.append('\n');
+          stderr.append(line);
+        }
+      }
+      int exitCode = proc.waitFor();
+      emit(json(
+        "type", "termux-exec-result",
+        "id", reqId,
+        "ok", exitCode == 0,
+        "exitCode", exitCode,
+        "stdout", stdout.toString(),
+        "stderr", stderr.toString()
+      ));
+    } catch (Exception ex) {
+      emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 1, "stdout", "",
+        "stderr", ex.getMessage() == null ? "Shell execution failed." : ex.getMessage()));
+    }
+  }
+
+  private boolean runTermuxShellCommandInternal(final String id, final String command, final String workdir, final boolean captureInBackground) {
     final String safeCmd = command == null ? "" : command.trim();
     try {
       PackageManager pm = getPackageManager();
       Intent launch = pm.getLaunchIntentForPackage("com.termux");
       if (launch == null) {
         emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", false,
-          "message", "Android Termux (com.termux) is not installed on this device."));
+          "message", "Android Termux (com.termux) is not installed on this device. Install Termux from F-Droid/GitHub and enable allow-external-apps=true for real pkg execution."));
         return false;
       }
       android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1431,11 +1566,22 @@ public class MainActivity extends Activity {
             ? "/data/data/com.termux/files/home"
             : workdir.trim();
           runIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", safeWorkdir);
-          runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false);
+          runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", captureInBackground);
+          if (captureInBackground) {
+            Intent cbIntent = new Intent(ACTION_TERMUX_RESULT);
+            cbIntent.setPackage(getPackageName());
+            cbIntent.putExtra("reqId", id);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) piFlags |= PendingIntent.FLAG_MUTABLE;
+            PendingIntent pi = PendingIntent.getBroadcast(this, termuxReqSeq.incrementAndGet(), cbIntent, piFlags);
+            runIntent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi);
+          }
           if (Build.VERSION.SDK_INT >= 26) startForegroundService(runIntent);
           else startService(runIntent);
-          emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", "RUN_COMMAND",
-            "message", "Dispatched command to Termux RunCommandService (also copied to clipboard)."));
+          emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", captureInBackground ? "RUN_COMMAND_BG" : "RUN_COMMAND_UI",
+            "message", captureInBackground
+              ? "Executing command inside Android Termux RunCommandService (awaiting output)..."
+              : "Dispatched command to Termux RunCommandService (also copied to clipboard)."));
           return true;
         } catch (SecurityException secEx) {
           emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "fallbackOpened", true,
@@ -1729,8 +1875,8 @@ public class MainActivity extends Activity {
         intent.putExtra("android.speech.extra.DICTATION_MODE", true);
       }
       if (codingMode) {
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1700L);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
       }
       speechRecognizer.startListening(intent);
     } catch (Exception e) {
@@ -2658,6 +2804,7 @@ public class MainActivity extends Activity {
     try { unregisterReceiver(stopLiveReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(autoReplyReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
+    try { unregisterReceiver(termuxResultReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();
     visionNetwork.shutdownNow();

@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FileCode2,
   FilePlus2,
@@ -30,6 +31,7 @@ interface FileExplorerPaneProps {
   onOpenFile: (path: string) => void;
   onCreateNode: (path: string, kind: 'file' | 'folder') => void;
   onRenameNode: (oldPath: string, newPath: string) => void;
+  onCopyNode?: (srcPath: string, dstPath: string) => void;
   onDeleteNode: (path: string) => void;
   onImportZip: (file: File) => void;
   onImportFiles: (files: FileList) => void;
@@ -48,6 +50,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   onOpenFile,
   onCreateNode,
   onRenameNode,
+  onCopyNode,
   onDeleteNode,
   onImportZip,
   onImportFiles,
@@ -59,6 +62,8 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [newPathInput, setNewPathInput] = useState('');
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [copyingPath, setCopyingPath] = useState<string | null>(null);
+  const [copyValue, setCopyValue] = useState('');
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [infoNodePath, setInfoNodePath] = useState<string | null>(null);
 
@@ -157,7 +162,20 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       setRenamingPath(null);
       setRenameValue('');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not rename.');
+      setErrorMsg(err?.message || 'Could not rename or move.');
+    }
+  };
+
+  const handleCopySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!copyingPath || !copyValue.trim() || !onCopyNode) return;
+    try {
+      setErrorMsg(null);
+      onCopyNode(copyingPath, copyValue.trim());
+      setCopyingPath(null);
+      setCopyValue('');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not copy path.');
     }
   };
 
@@ -495,6 +513,31 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             );
           }
 
+          if (copyingPath === node.path) {
+            return (
+              <form
+                key={`${node.id}-copy`}
+                onSubmit={handleCopySubmit}
+                style={{ paddingLeft: `${8 + depth * 12}px` }}
+                className="flex items-center gap-1 py-1 pr-1"
+              >
+                <input
+                  autoFocus
+                  value={copyValue}
+                  onChange={(e) => setCopyValue(e.target.value)}
+                  placeholder="Copy to path (e.g. backup/app.js)"
+                  className="min-w-0 flex-1 rounded border border-cyan-500/50 bg-white dark:bg-[#0d1424] px-1.5 py-0.5 text-xs font-mono outline-none"
+                />
+                <button type="submit" className="cyber-3d-btn text-[10px] font-mono text-cyan-500 cursor-pointer px-1.5 py-0.5">
+                  Copy
+                </button>
+                <button type="button" onClick={() => setCopyingPath(null)} className="text-[10px] text-slate-400 cursor-pointer px-1">
+                  Esc
+                </button>
+              </form>
+            );
+          }
+
           return (
             <div key={node.id}>
               <div
@@ -535,14 +578,28 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                   >
                     <Info size={11} />
                   </button>
+                  {onCopyNode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopyingPath(node.path);
+                        setCopyValue(`${node.path}.copy`);
+                      }}
+                      title="Copy"
+                      aria-label={`Copy ${node.name}`}
+                      className="rounded p-1 text-slate-500 hover:text-cyan-500 cursor-pointer"
+                    >
+                      <Copy size={11} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setRenamingPath(node.path);
                       setRenameValue(node.path);
                     }}
-                    title="Rename"
-                    aria-label={`Rename ${node.name}`}
+                    title="Rename or Move"
+                    aria-label={`Rename or Move ${node.name}`}
                     className="rounded p-1 text-slate-500 hover:text-cyan-500 cursor-pointer"
                   >
                     <Pencil size={11} />

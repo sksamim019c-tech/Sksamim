@@ -153,7 +153,7 @@ export interface TerminalAiPlan {
   id: string;
   rawPrompt: string;
   understoodIntent: string;
-  action: 'install' | 'search' | 'check' | 'setup' | 'update' | 'remove' | 'run' | 'explain' | 'command' | 'clarify' | 'build_code';
+  action: 'install' | 'search' | 'check' | 'setup' | 'update' | 'remove' | 'run' | 'explain' | 'command' | 'clarify' | 'build_code' | 'download' | 'fix';
   packageManager: TerminalPackageManager;
   packages: string[];
   commands: string[];
@@ -183,6 +183,10 @@ export interface TerminalDownloadItem {
   progress: number;
   status: 'queued' | 'verifying' | 'downloading' | 'installing' | 'completed' | 'failed' | 'cancelled';
   detail?: string;
+  bytes?: number;
+  destPath?: string;
+  httpStatus?: number;
+  errorMessage?: string;
   startedAt: number;
 }
 

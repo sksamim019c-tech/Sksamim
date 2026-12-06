@@ -26,7 +26,7 @@ import {
 import dns from "node:dns/promises";
 import net from "node:net";
 import os from "node:os";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { ManagedDesktopAgent, verifiedFrozenAgent, type DesktopAgentLaunch } from './agent/desktopTransport';
 import { 
@@ -1525,14 +1525,16 @@ async function startServer() {
         "Capabilities in this workspace TERMUX shell:",
         "- JavaScript/Web packages: npm install <pkg>, npm uninstall <pkg>, npm update <pkg>, npm list",
         "- Python packages: pip install <pkg>, pip uninstall <pkg>, pip list",
-        "- Termux / Linux system packages & runtimes: pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <query>, python --version, node -v, php -v, java -version, git status, uname -a, whoami, which <cmd>, ps, jobs, kill <id>",
-        "- Project utilities: check, lint, run, build, test, env, export KEY=VALUE, ls, cat <file>, mkdir <dir>, touch <file>, grep <term>, unzip <zip>",
+        "- Termux / Linux system packages & runtimes: pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <query>, apt update, python3 --version, node -v, php -v, java -version, git status, uname -a, whoami, which <cmd>, ps, jobs, kill <id>",
+        "- Real Linux workspace file & network commands: ls, pwd, cd, mkdir, touch, cat, nano <file>, cp, mv, rm, find, grep, chmod, curl, wget, unzip, zip, tar, bash <script.sh>, ssh",
+        "- Autonomous multi-file website/app building: set action='build_code' when user asks to create/build/generate a website, web app, portfolio, landing page, calculator, game, or Android UI.",
+        "- Real file downloads: set action='download' when user asks to download a file from a trusted HTTPS URL.",
         "Rules:",
-        "1. Understand clearly before running: set requiresConfirmation=true for installs, updates, removals, environment changes, or multi-step setup.",
-        "2. Ambiguity & Voice Typos: If the user asks to install an unrecognized/ambiguous name (e.g. 'Call Remix install kar', 'Kaliremix'), DO NOT invent a fake package. Return action='clarify' and ask one clear question in explanation.",
-        "3. OS Honesty: Android Termux runs ARM Linux userspace (no root, cannot boot full Windows OS natively; Linux distros require 'proot-distro' non-root container). When asked for Windows or Kali Linux, honestly explain Android/Termux limits and suggest proot-distro or SSH/VNC.",
-        "4. Respond naturally in the user's language in understoodIntent and explanation.",
-        "5. Never invent fake packages or dangerous rm -rf commands.",
+        "1. Listen carefully and check first: for package installations/updates/removals or destructive changes, set requiresConfirmation=true. Speak naturally in the user's language in understoodIntent and explanation.",
+        "2. Example Hindi/Hinglish flow: if user says 'Termux mein Python aur Git install kar do', check first and explain naturally in Hindi/Hinglish (e.g. 'ठीक है, मैं पहले चेक कर रहा हूँ कि Python और Git पहले से इंस्टॉल हैं या नहीं। अगर नहीं हैं तो इन्हें install कर दूँ?'), include commands ['which python3 git', 'pkg install -y python git', 'python3 --version && git --version'], and set requiresConfirmation=true.",
+        "3. Ambiguity & Voice Typos: If the user asks to install an unrecognized/ambiguous name (e.g. 'Call Remix install kar', 'Kaliremix'), DO NOT invent a fake package. Return action='clarify' and ask one clear question in explanation.",
+        "4. OS Honesty: Android Termux runs ARM Linux userspace (no root, cannot boot full Windows OS natively; Linux distros require 'proot-distro' non-root container). When asked for Windows or Kali Linux, honestly explain Android/Termux limits and suggest proot-distro or SSH/VNC.",
+        "5. Never invent fake packages or dangerous rm -rf / commands.",
       ].join("\n");
 
       const contentsPrompt = [
@@ -1850,6 +1852,21 @@ async function startServer() {
 
   const execFileAsync = promisify(execFile);
 
+  interface TermuxBgJob {
+    id: string;
+    projectId: string;
+    command: string;
+    pid: number | null;
+    status: "running" | "exited" | "killed";
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    startedAt: number;
+    endedAt: number | null;
+    proc: ChildProcess | null;
+  }
+  const termuxBgJobs = new Map<string, TermuxBgJob>();
+
   async function probeHostBinary(bin: string, args: string[]): Promise<{ available: boolean; version: string }> {
     try {
       const { stdout, stderr } = await execFileAsync(bin, args, { timeout: 2500 });
@@ -1876,16 +1893,125 @@ async function startServer() {
     return candidate;
   }
 
+  function isPrivateIpAddress(ip: string): boolean {
+    const clean = ip.replace(/^::ffff:/i, "");
+    if (net.isIPv4(clean)) {
+      const parts = clean.split(".").map(Number);
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+      const [a, b] = parts;
+      if (a === 10 || a === 127 || a === 0) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (net.isIPv6(clean)) {
+      const lower = clean.toLowerCase();
+      return lower === "::1" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd");
+    }
+    return true;
+  }
+
+  async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error("Invalid URL format.");
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error("Only HTTP/HTTPS download URLs are permitted.");
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || hostname === "localhost" || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
+      throw new Error("Local or private network URLs are blocked.");
+    }
+    if (net.isIP(hostname) && isPrivateIpAddress(hostname)) {
+      throw new Error("Private IP targets are blocked.");
+    }
+    const resolved = await dns.lookup(hostname, { all: true }).catch(() => []);
+    if (!resolved.length || resolved.some((entry) => isPrivateIpAddress(entry.address))) {
+      throw new Error("Target host resolves to a restricted network address.");
+    }
+    return parsed;
+  }
+
+  function snapshotSandboxFiles(root: string): Map<string, { mtimeMs: number; size: number }> {
+    const map = new Map<string, { mtimeMs: number; size: number }>();
+    const walk = (dir: string, relBase: string) => {
+      if (map.size >= 220) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (map.size >= 220) break;
+        if (ent.name === ".git" || ent.name === "node_modules" || ent.name === "__pycache__") continue;
+        const abs = path.join(dir, ent.name);
+        const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          walk(abs, rel);
+        } else if (ent.isFile()) {
+          try {
+            const st = fs.statSync(abs);
+            map.set(rel, { mtimeMs: st.mtimeMs, size: st.size });
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    };
+    walk(root, "");
+    return map;
+  }
+
+  function isLikelyTextBuffer(buf: Buffer): boolean {
+    const checkLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < checkLen; i++) {
+      if (buf[i] === 0) return false;
+    }
+    return true;
+  }
+
   app.get("/api/termux/env", async (_req, res) => {
     try {
-      const [nodeInfo, pythonInfo, gitInfo, gccInfo, phpInfo, javaInfo, sqliteInfo] = await Promise.all([
+      const [
+        nodeInfo,
+        npmInfo,
+        pythonInfo,
+        pipInfo,
+        gitInfo,
+        gccInfo,
+        phpInfo,
+        javaInfo,
+        sqliteInfo,
+        curlInfo,
+        wgetInfo,
+        unzipInfo,
+        zipInfo,
+        tarInfo,
+        bashInfo,
+        sshInfo,
+      ] = await Promise.all([
         probeHostBinary("node", ["-v"]),
+        probeHostBinary("npm", ["-v"]),
         probeHostBinary("python3", ["--version"]),
+        probeHostBinary("pip3", ["--version"]),
         probeHostBinary("git", ["--version"]),
         probeHostBinary("gcc", ["--version"]),
         probeHostBinary("php", ["-v"]),
         probeHostBinary("javac", ["-version"]),
         probeHostBinary("sqlite3", ["--version"]),
+        probeHostBinary("curl", ["--version"]),
+        probeHostBinary("wget", ["--version"]),
+        probeHostBinary("unzip", ["-v"]),
+        probeHostBinary("zip", ["-v"]),
+        probeHostBinary("tar", ["--version"]),
+        probeHostBinary("bash", ["--version"]),
+        probeHostBinary("ssh", ["-V"]),
       ]);
       res.json({
         ok: true,
@@ -1894,12 +2020,21 @@ async function startServer() {
         hostMode: "server-sandbox",
         tools: {
           node: nodeInfo,
+          npm: npmInfo,
           python3: pythonInfo,
+          pip3: pipInfo,
           git: gitInfo,
           gcc: gccInfo,
           php: phpInfo,
           javac: javaInfo,
           sqlite3: sqliteInfo,
+          curl: curlInfo,
+          wget: wgetInfo,
+          unzip: unzipInfo,
+          zip: zipInfo,
+          tar: tarInfo,
+          bash: bashInfo,
+          ssh: sshInfo,
         },
       });
     } catch (e: any) {
@@ -1907,12 +2042,114 @@ async function startServer() {
     }
   });
 
+  app.get("/api/termux/jobs", (req, res) => {
+    const projectId = String(req.query.projectId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const list = Array.from(termuxBgJobs.values())
+      .filter((j) => !projectId || j.projectId === projectId)
+      .slice(-20)
+      .map((j) => ({
+        id: j.id,
+        projectId: j.projectId,
+        command: j.command,
+        pid: j.pid,
+        status: j.status,
+        exitCode: j.exitCode,
+        stdout: j.stdout.slice(-8000),
+        stderr: j.stderr.slice(-4000),
+        startedAt: j.startedAt,
+        endedAt: j.endedAt,
+      }));
+    res.json({ ok: true, jobs: list });
+  });
+
+  app.post("/api/termux/jobs/:jobId/kill", (req, res) => {
+    const job = termuxBgJobs.get(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ ok: false, error: "Background job not found." });
+    }
+    if (job.proc && job.status === "running") {
+      try {
+        job.proc.kill("SIGTERM");
+        job.status = "killed";
+        job.endedAt = Date.now();
+      } catch {
+        /* ignore */
+      }
+    }
+    return res.json({ ok: true, id: job.id, status: job.status });
+  });
+
+  app.post("/api/termux/download", async (req, res) => {
+    try {
+      const rawUrl = String(req.body?.url || "").trim();
+      const rawProjectId = String(req.body?.projectId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
+      const rawCwd = String(req.body?.cwd || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (!rawUrl) {
+        return res.status(400).json({ ok: false, error: "Download URL is required." });
+      }
+      const parsedUrl = await validatePublicHttpUrl(rawUrl);
+      const sandboxRoot = path.resolve(os.tmpdir(), "darkmask-termux-work", rawProjectId);
+      fs.mkdirSync(sandboxRoot, { recursive: true });
+
+      const urlFileName = path.basename(parsedUrl.pathname || "") || "downloaded-file.bin";
+      const rawDest = String(req.body?.destPath || urlFileName).trim().replace(/^\/+/, "");
+      const destAbs = resolveSafeSandboxPath(sandboxRoot, rawCwd, rawDest);
+      fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+
+      const resp = await fetch(parsedUrl.toString(), {
+        headers: { "User-Agent": "DarkMaskAI-TermuxDownloader/1.0" },
+        signal: AbortSignal.timeout(20_000),
+        redirect: "manual",
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get("location") || "";
+        return res.status(400).json({ ok: false, httpStatus: resp.status, error: `Redirect to ${location || "external URL"} blocked; provide the direct HTTPS file URL.` });
+      }
+      if (!resp.ok) {
+        return res.status(resp.status).json({
+          ok: false,
+          httpStatus: resp.status,
+          error: `Remote server returned HTTP ${resp.status} ${resp.statusText || ""}`.trim(),
+        });
+      }
+
+      const maxBytes = 15 * 1024 * 1024;
+      const arrBuf = await resp.arrayBuffer();
+      if (arrBuf.byteLength > maxBytes) {
+        return res.status(413).json({ ok: false, error: "File exceeds 15 MB download limit." });
+      }
+      const buf = Buffer.from(arrBuf);
+      fs.writeFileSync(destAbs, buf);
+
+      const relSaved = path.relative(sandboxRoot, destAbs).replace(/\\/g, "/");
+      const contentType = resp.headers.get("content-type") || "application/octet-stream";
+      const updatedFiles: Array<{ path: string; content: string }> = [];
+      if (buf.length <= 512 * 1024 && isLikelyTextBuffer(buf)) {
+        updatedFiles.push({ path: relSaved, content: buf.toString("utf-8") });
+      }
+
+      return res.json({
+        ok: true,
+        httpStatus: resp.status,
+        savedPath: relSaved,
+        bytesDownloaded: buf.length,
+        contentType,
+        updatedFiles,
+      });
+    } catch (e: any) {
+      logError(`TERMUX_DOWNLOAD_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      return res.status(400).json({ ok: false, error: redactSecrets(String(e?.message || "Download failed.")) });
+    }
+  });
+
   app.post("/api/termux/exec", async (req, res) => {
     try {
-      const rawCommand = String(req.body?.command || "").trim().slice(0, 2000);
-      if (!rawCommand) {
+      const rawCommandInput = String(req.body?.command || "").trim().slice(0, 2000);
+      if (!rawCommandInput) {
         return res.status(400).json({ ok: false, error: "Command is required." });
       }
+      const runInBackground = Boolean(req.body?.background) || /\s+&\s*$/.test(rawCommandInput);
+      const rawCommand = rawCommandInput.replace(/\s+&\s*$/, "").trim();
       const rawProjectId = String(req.body?.projectId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
       const rawCwd = String(req.body?.cwd || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
       const sandboxRoot = path.resolve(os.tmpdir(), "darkmask-termux-work", rawProjectId);
@@ -1925,13 +2162,17 @@ async function startServer() {
         if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
         const abs = resolveSafeSandboxPath(sandboxRoot, "", rel);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, String(item?.content ?? ""), "utf-8");
+        if (!fs.existsSync(abs) || fs.readFileSync(abs, "utf-8") !== String(item?.content ?? "")) {
+          fs.writeFileSync(abs, String(item?.content ?? ""), "utf-8");
+        }
       }
 
       const activeDir = resolveSafeSandboxPath(sandboxRoot, "", rawCwd || ".");
       if (!fs.existsSync(activeDir)) {
         fs.mkdirSync(activeDir, { recursive: true });
       }
+
+      const beforeSnapshot = snapshotSandboxFiles(sandboxRoot);
 
       const tokens = rawCommand.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
       const args = tokens.map((t) =>
@@ -1957,12 +2198,27 @@ async function startServer() {
         ["javac", "javac"],
         ["java", "java"],
         ["sqlite3", "sqlite3"],
+        ["curl", "curl"],
+        ["wget", "wget"],
+        ["unzip", "unzip"],
+        ["zip", "zip"],
+        ["tar", "tar"],
+        ["bash", "bash"],
+        ["sh", "sh"],
+        ["ssh", "ssh"],
         ["uname", "uname"],
         ["whoami", "whoami"],
         ["which", "which"],
         ["pwd", "pwd"],
         ["ls", "ls"],
         ["cat", "cat"],
+        ["head", "head"],
+        ["tail", "tail"],
+        ["wc", "wc"],
+        ["sort", "sort"],
+        ["echo", "echo"],
+        ["cp", "cp"],
+        ["chmod", "chmod"],
         ["mkdir", "mkdir"],
         ["touch", "touch"],
         ["mv", "mv"],
@@ -1975,10 +2231,37 @@ async function startServer() {
         const dest = cmdArgs[0] || "";
         const targetDir = dest ? resolveSafeSandboxPath(sandboxRoot, rawCwd, dest) : sandboxRoot;
         if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
-          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `cd: ${dest}: No such directory`, cwd: rawCwd });
+          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `cd: ${dest}: No such directory`, cwd: rawCwd, hostExecuted: true });
         }
         const nextRel = path.relative(sandboxRoot, targetDir).replace(/\\/g, "/");
-        return res.json({ ok: true, exitCode: 0, stdout: "", stderr: "", cwd: nextRel === "." ? "" : nextRel });
+        return res.json({ ok: true, exitCode: 0, stdout: "", stderr: "", cwd: nextRel === "." ? "" : nextRel, hostExecuted: true });
+      }
+
+      if (cmd === "pwd") {
+        const displayCwd = rawCwd ? `~/${rawCwd}` : "~";
+        return res.json({ ok: true, exitCode: 0, stdout: `${displayCwd} (${activeDir})\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+      }
+
+      if (cmd === "jobs") {
+        const running = Array.from(termuxBgJobs.values()).filter((j) => j.projectId === rawProjectId);
+        const lines = running.length
+          ? running.map((j) => `[${j.id}] pid=${j.pid ?? "-"} status=${j.status} cmd="${j.command}"`)
+          : ["No background jobs running."];
+        return res.json({ ok: true, exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+      }
+
+      if (cmd === "kill") {
+        const jobId = cmdArgs[0] || "";
+        const job = termuxBgJobs.get(jobId);
+        if (!job || job.projectId !== rawProjectId) {
+          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `kill: job "${jobId}" not found.`, cwd: rawCwd, hostExecuted: true });
+        }
+        if (job.proc && job.status === "running") {
+          job.proc.kill("SIGTERM");
+          job.status = "killed";
+          job.endedAt = Date.now();
+        }
+        return res.json({ ok: true, exitCode: 0, stdout: `Stopped background job ${jobId}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
       }
 
       const resolvedBin = ALLOWED_HOST_BINS.get(cmd);
@@ -1992,20 +2275,92 @@ async function startServer() {
         });
       }
 
-      // Disallow shell metacharacter tricks or unsafe rm/git args
+      // Security validations before invoking child process (no shell: true)
       if (cmd === "rm" && cmdArgs.some((a) => a === "/" || a === "/*" || a.includes(".."))) {
         return res.status(400).json({ ok: false, exitCode: 126, stdout: "", stderr: "Blocked unsafe rm target outside project workspace.", cwd: rawCwd });
       }
+      if ((cmd === "bash" || cmd === "sh") && (cmdArgs.includes("-c") || cmdArgs.includes("-lc"))) {
+        return res.status(400).json({ ok: false, exitCode: 126, stdout: "", stderr: "Pass a workspace script file path (e.g. bash setup.sh) rather than inline -c.", cwd: rawCwd });
+      }
+      if (cmd === "curl" || cmd === "wget") {
+        for (const a of cmdArgs) {
+          if (/^https?:\/\//i.test(a)) {
+            await validatePublicHttpUrl(a);
+          }
+        }
+      }
       for (const a of cmdArgs) {
-        if (a.includes("..") && !a.startsWith("--")) {
+        if (!a.startsWith("-") && !/^https?:\/\//i.test(a) && (a.includes("..") || a.startsWith("/"))) {
           resolveSafeSandboxPath(sandboxRoot, rawCwd, a);
         }
       }
 
-      try {
-        const { stdout, stderr } = await execFileAsync(resolvedBin, cmdArgs, {
+      const finalArgs =
+        cmd === "ssh" && !cmdArgs.some((a) => a === "-V")
+          ? ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ...cmdArgs]
+          : cmdArgs;
+
+      if (runInBackground) {
+        const jobId = `bg_${Date.now().toString(36).slice(-5)}`;
+        const child = spawn(resolvedBin, finalArgs, {
           cwd: activeDir,
-          timeout: 12_000,
+          shell: false,
+          env: {
+            ...process.env,
+            HOME: sandboxRoot,
+            TERMUX_WORKSPACE: sandboxRoot,
+          },
+        });
+        const job: TermuxBgJob = {
+          id: jobId,
+          projectId: rawProjectId,
+          command: rawCommand,
+          pid: child.pid ?? null,
+          status: "running",
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          startedAt: Date.now(),
+          endedAt: null,
+          proc: child,
+        };
+        termuxBgJobs.set(jobId, job);
+        child.stdout.on("data", (chunk) => {
+          job.stdout = (job.stdout + chunk.toString("utf-8")).slice(-16000);
+        });
+        child.stderr.on("data", (chunk) => {
+          job.stderr = (job.stderr + chunk.toString("utf-8")).slice(-8000);
+        });
+        child.on("close", (code) => {
+          if (job.status === "running") job.status = "exited";
+          job.exitCode = code ?? 0;
+          job.endedAt = Date.now();
+          job.proc = null;
+        });
+        child.on("error", (err) => {
+          job.stderr = (job.stderr + `\n${err.message}`).slice(-8000);
+          job.status = "exited";
+          job.exitCode = 1;
+          job.endedAt = Date.now();
+          job.proc = null;
+        });
+        return res.json({
+          ok: true,
+          exitCode: 0,
+          background: true,
+          jobId,
+          pid: child.pid ?? null,
+          stdout: `[${jobId}] Started in background (pid=${child.pid ?? "?"}). Use "jobs" to inspect or "kill ${jobId}" to stop.\n`,
+          stderr: "",
+          cwd: rawCwd,
+          hostExecuted: true,
+        });
+      }
+
+      try {
+        const { stdout, stderr } = await execFileAsync(resolvedBin, finalArgs, {
+          cwd: activeDir,
+          timeout: 15_000,
           maxBuffer: 512 * 1024,
           env: {
             ...process.env,
@@ -2013,6 +2368,25 @@ async function startServer() {
             TERMUX_WORKSPACE: sandboxRoot,
           },
         });
+        const afterSnapshot = snapshotSandboxFiles(sandboxRoot);
+        const updatedFiles: Array<{ path: string; content: string }> = [];
+        const deletedPaths: string[] = [];
+        for (const [rel, meta] of afterSnapshot.entries()) {
+          const prev = beforeSnapshot.get(rel);
+          if (!prev || prev.mtimeMs !== meta.mtimeMs || prev.size !== meta.size) {
+            if (meta.size <= 256 * 1024) {
+              const buf = fs.readFileSync(path.join(sandboxRoot, rel));
+              if (isLikelyTextBuffer(buf)) {
+                updatedFiles.push({ path: rel, content: buf.toString("utf-8") });
+              }
+            }
+          }
+        }
+        for (const rel of beforeSnapshot.keys()) {
+          if (!afterSnapshot.has(rel)) {
+            deletedPaths.push(rel);
+          }
+        }
         return res.json({
           ok: true,
           exitCode: 0,
@@ -2020,6 +2394,8 @@ async function startServer() {
           stderr: String(stderr || ""),
           cwd: rawCwd,
           hostExecuted: true,
+          updatedFiles,
+          deletedPaths,
         });
       } catch (execErr: any) {
         if (execErr?.code === "ENOENT") {

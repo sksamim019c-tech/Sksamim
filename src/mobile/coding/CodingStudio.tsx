@@ -52,6 +52,7 @@ import { OfficeDashboardPane } from './OfficeDashboardPane';
 import { PackagesAndBuildPane } from './PackagesAndBuildPane';
 import { PreviewPane, type QuickStudioAction } from './PreviewPane';
 import {
+  copyVirtualNode,
   createStarterProject,
   deleteVirtualNode,
   loadCodingStudioState,
@@ -62,14 +63,19 @@ import {
   upsertVirtualNode,
 } from './storage';
 import {
+  classifyVoiceConfirmation,
   createTerminalEntry,
+  downloadTermuxFile,
   executeHostShellCommand,
+  executeNativeBridgeShell,
   fetchTermuxEnvironmentStatus,
   looksLikeNaturalLanguageTerminalPrompt,
   requestTerminalAiPlan,
   requestTerminalErrorExplanation,
   runTerminalCommand,
+  type TerminalCommandResult,
 } from './terminalEngine';
+import { requestCodingAssistant as requestAiCodingRepair } from './aiProtocol';
 import { TerminalPane } from './TerminalPane';
 import type {
   CodeDiagnostic,
@@ -215,11 +221,42 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [showAssistantDesktop, setShowAssistantDesktop] = useState(true);
   const [showPreviewSplitDesktop, setShowPreviewSplitDesktop] = useState(true);
   const [showTerminalDesktop, setShowTerminalDesktop] = useState(false);
+  const [explorerWidth, setExplorerWidth] = useState(240);
+  const [previewWidthPct, setPreviewWidthPct] = useState(38);
+  const [terminalHeight, setTerminalHeight] = useState(224);
   const [splitEditorPath, setSplitEditorPath] = useState<string | null>(null);
   const [browserWindowOpen, setBrowserWindowOpen] = useState(false);
   const [browserViewportMode, setBrowserViewportMode] = useState<'desktop' | 'mobile'>('desktop');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
+
+  const startDesktopDrag = useCallback(
+    (axis: 'explorer' | 'preview' | 'terminal', e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startExplorer = explorerWidth;
+      const startPreview = previewWidthPct;
+      const startTerminal = terminalHeight;
+      const onMove = (ev: MouseEvent) => {
+        if (axis === 'explorer') {
+          setExplorerWidth(Math.max(180, Math.min(420, startExplorer + (ev.clientX - startX))));
+        } else if (axis === 'preview') {
+          const deltaPct = ((startX - ev.clientX) / Math.max(640, window.innerWidth)) * 100;
+          setPreviewWidthPct(Math.max(24, Math.min(62, Math.round(startPreview + deltaPct))));
+        } else {
+          setTerminalHeight(Math.max(150, Math.min(480, startTerminal + (startY - ev.clientY))));
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [explorerWidth, previewWidthPct, terminalHeight],
+  );
 
   // Runtime Preview Logs (shared across Preview, Debugger, and AI context)
   const [runtimeLogs, setRuntimeLogs] = useState<PreviewConsoleLine[]>([]);
@@ -1084,6 +1121,39 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return;
       }
 
+      const activeSess =
+        termuxSessionsRef.current.find((s) => s.id === activeTermuxIdRef.current) ||
+        termuxSessionsRef.current[0];
+
+      // Listen-First Voice Confirmation Flow when an AI Termux plan is awaiting user approval
+      if (activeSess?.pendingPlan) {
+        const decision = classifyVoiceConfirmation(cleaned);
+        if (decision === 'confirm') {
+          terminalVoiceTargetRef.current = false;
+          setTerminalMicActive(false);
+          setVoicePhase('idle');
+          void approveTerminalPlanRef.current(activeSess.pendingPlan);
+          return;
+        }
+        if (decision === 'cancel') {
+          terminalVoiceTargetRef.current = false;
+          setTerminalMicActive(false);
+          setVoicePhase('idle');
+          updateTermuxSession(activeSess.id, (s) => ({
+            ...s,
+            pendingPlan: null,
+            entries: [
+              ...s.entries,
+              createTerminalEntry('info', `Cancelled plan "${activeSess.pendingPlan?.understoodIntent || ''}" by voice.`),
+            ],
+          }));
+          if (stateRef.current.settings.voice.speakReplies) {
+            speakCodingAnswer('Cancelled. Plan was not executed.');
+          }
+          return;
+        }
+      }
+
       if (terminalVoiceTargetRef.current) {
         terminalVoiceTargetRef.current = false;
         setTerminalMicActive(false);
@@ -1424,6 +1494,35 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         showToast(msg);
         return;
       }
+      if (event.type === 'termux-exec-result') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('darkmask:termux-result', { detail: event }));
+        }
+        const evId = String(event.id || '');
+        if (!evId.startsWith('nat_')) {
+          const sid = activeTermuxIdRef.current;
+          const outText = String(event.stdout || '').trimEnd();
+          const errText = String(event.stderr || event.errmsg || '').trimEnd();
+          const exitCode = Number(event.exitCode ?? (event.ok ? 0 : 1));
+          const newEntries: TerminalEntry[] = [];
+          if (outText) newEntries.push(createTerminalEntry('stdout', outText));
+          if (errText) newEntries.push(createTerminalEntry('stderr', errText));
+          if (!newEntries.length) {
+            newEntries.push(
+              createTerminalEntry(
+                event.ok ? 'success' : 'stderr',
+                `Termux command finished with exit code ${exitCode}.`,
+              ),
+            );
+          }
+          updateTermuxSession(sid, (s) => ({
+            ...s,
+            running: false,
+            entries: [...s.entries, ...newEntries],
+          }));
+        }
+        return;
+      }
       if (event.type === 'coding-export-result') {
         showToast(String(event.message || (event.ok ? 'Exported file.' : 'Export failed.')));
       }
@@ -1482,6 +1581,93 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     );
   }, [activeProject.nodes, splitEditorPath]);
 
+  const handleDownloadFile = useCallback(
+    async (rawUrl: string, destPath?: string, targetSessionId?: string): Promise<boolean> => {
+      const cleanUrl = rawUrl.trim();
+      if (!cleanUrl) return false;
+      const dlId = makeNodeId();
+      const label = destPath?.trim() || cleanUrl.split('/').pop() || 'download';
+      const sid = targetSessionId || activeTermuxIdRef.current;
+      const sessionSnap =
+        termuxSessionsRef.current.find((s) => s.id === sid) || termuxSessionsRef.current[0];
+      const project =
+        stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+        stateRef.current.projects[0];
+
+      setTerminalDownloads((prev) => [
+        {
+          id: dlId,
+          label,
+          source: cleanUrl,
+          progress: 28,
+          status: 'downloading',
+          destPath: destPath?.trim() || undefined,
+          startedAt: Date.now(),
+        },
+        ...prev,
+      ]);
+
+      const outcome = await downloadTermuxFile(cleanUrl, project, sessionSnap?.cwd || '', destPath);
+      if (outcome.ok) {
+        if (outcome.nextProject) {
+          updateProject(project.id, () => outcome.nextProject!);
+        }
+        setTerminalDownloads((prev) =>
+          prev.map((d) =>
+            d.id === dlId
+              ? {
+                  ...d,
+                  progress: 100,
+                  status: 'completed',
+                  bytes: outcome.bytesDownloaded,
+                  destPath: outcome.savedPath,
+                  httpStatus: outcome.httpStatus,
+                  detail: `${outcome.bytesDownloaded ?? 0} bytes -> ${outcome.savedPath}`,
+                }
+              : d,
+          ),
+        );
+        updateTermuxSession(sid, (s) => ({
+          ...s,
+          entries: [
+            ...s.entries,
+            createTerminalEntry(
+              'success',
+              `Downloaded ${outcome.bytesDownloaded ?? 0} bytes (HTTP ${outcome.httpStatus ?? 200}) -> ${outcome.savedPath}`,
+            ),
+          ],
+        }));
+        showToast(`Downloaded ${outcome.savedPath} (${outcome.bytesDownloaded ?? 0} B)`);
+        return true;
+      }
+
+      setTerminalDownloads((prev) =>
+        prev.map((d) =>
+          d.id === dlId
+            ? {
+                ...d,
+                progress: 100,
+                status: 'failed',
+                httpStatus: outcome.httpStatus,
+                errorMessage: outcome.error || 'Download failed',
+                detail: outcome.error || 'Download failed',
+              }
+            : d,
+        ),
+      );
+      updateTermuxSession(sid, (s) => ({
+        ...s,
+        entries: [
+          ...s.entries,
+          createTerminalEntry('stderr', `Download failed: ${outcome.error || 'Unknown error'}`, sessionSnap?.cwd || '', `download ${cleanUrl}`),
+        ],
+      }));
+      showToast(outcome.error || 'Download failed.');
+      return false;
+    },
+    [showToast, updateProject, updateTermuxSession],
+  );
+
   // Multi-Session TERMUX Execution Helper (Host Shell + AI Natural Language + Package Verification)
   const executeRawTerminalCommand = useCallback(
     async (cmd: string, targetSessionId?: string): Promise<boolean> => {
@@ -1508,18 +1694,48 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }));
 
       try {
+        const dlMatch = cmd.match(/^download\s+(https:\/\/[^\s]+)(?:\s+([^\s]+))?$/i);
+        if (dlMatch) {
+          return await handleDownloadFile(dlMatch[1], dlMatch[2], sessionId);
+        }
+
         const hostRes = await executeHostShellCommand(cmd, project, sessionCwd);
-        const res =
+        const cmdWord = (cmd.trim().split(/\s+/)[0] || '').toLowerCase();
+        const nativeRes =
+          !hostRes &&
+          bridge?.execNativeShell &&
+          new Set(['sh', 'id', 'uname', 'whoami', 'df', 'date', 'pwd']).has(cmdWord)
+            ? await executeNativeBridgeShell(cmd, sessionCwd)
+            : null;
+        const res: TerminalCommandResult =
           hostRes ||
-          (await runTerminalCommand(
-            cmd,
-            project,
-            sessionCwd,
-            sessionSnap?.commandHistory || [],
-            (abortFn) => {
-              workerAbortMapRef.current[sessionId] = abortFn;
-            },
-          ));
+          (nativeRes
+            ? {
+                nextCwd: sessionCwd,
+                entries: [
+                  ...(nativeRes.stdout.trim()
+                    ? [{ kind: 'stdout' as const, text: nativeRes.stdout.trimEnd() }]
+                    : []),
+                  ...(nativeRes.stderr.trim()
+                    ? [
+                        {
+                          kind: 'stderr' as const,
+                          text: nativeRes.stderr.trimEnd(),
+                          failedCommand: nativeRes.exitCode !== 0 ? cmd : undefined,
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : await runTerminalCommand(
+                cmd,
+                project,
+                sessionCwd,
+                sessionSnap?.commandHistory || [],
+                (abortFn) => {
+                  workerAbortMapRef.current[sessionId] = abortFn;
+                },
+              ));
         updateTermuxSession(sessionId, (s) => ({
           ...s,
           cwd: res.nextCwd,
@@ -1535,6 +1751,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }));
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
+        }
+        if (res.openFilePath) {
+          setActiveSection('ide');
+          setMaximizedPane('none');
+          setMobilePane('editor');
+          showToast(`Opened ${res.openFilePath} in Code Editor.`);
         }
         const lastOut = res.entries[res.entries.length - 1];
         if (
@@ -1554,7 +1776,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         updateTermuxSession(sessionId, (s) => ({ ...s, running: false }));
       }
     },
-    [showToast, updateProject, updateTermuxSession],
+    [handleDownloadFile, showToast, updateProject, updateTermuxSession],
   );
 
   const handleRunTerminalCommand = useCallback(
@@ -1735,6 +1957,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         );
       }
 
+      if (plan.action === 'download' && plan.packages[0]?.startsWith('https://')) {
+        const dlOk = await handleDownloadFile(plan.packages[0], undefined, sessionId);
+        if (stateRef.current.settings.voice.speakReplies) {
+          speakCodingAnswer(dlOk ? 'File download completed cleanly.' : 'File download failed.');
+        }
+        return;
+      }
+
       let failed = false;
       for (const cmdLine of plan.commands) {
         try {
@@ -1786,8 +2016,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         );
       }
     },
-    [executeRawTerminalCommand, speakCodingAnswer, updateTermuxSession],
+    [executeRawTerminalCommand, handleDownloadFile, speakCodingAnswer, updateTermuxSession],
   );
+
+  const approveTerminalPlanRef = useRef(handleApproveTerminalPlan);
+  approveTerminalPlanRef.current = handleApproveTerminalPlan;
 
   const handleExplainTerminalError = useCallback(
     async (entry: TerminalEntry) => {
@@ -1809,8 +2042,66 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         ...s,
         entries: [...s.entries, createTerminalEntry('info', lines.join('\n'))],
       }));
+
+      // Locate affected workspace file if referenced in stderr or failed command
+      const targetNode = project.nodes.find(
+        (n) =>
+          n.kind === 'file' &&
+          (entry.text.includes(n.path) ||
+            entry.text.includes(n.name) ||
+            (entry.failedCommand || '').includes(n.path) ||
+            (entry.failedCommand || '').includes(n.name)),
+      );
+      if (targetNode) {
+        updateTermuxSession(sessionId, (s) => ({
+          ...s,
+          entries: [
+            ...s.entries,
+            createTerminalEntry('info', `Located affected file: ${targetNode.path} — applying AI repair...`),
+          ],
+        }));
+        try {
+          const repair = await requestAiCodingRepair({
+            id: `rep_${makeNodeId()}`,
+            prompt: `Fix this exact execution error in ${targetNode.path}:\nCommand: ${entry.failedCommand || 'shell'}\nError: ${entry.text}\nReturn only corrected complete FILE: block(s).`,
+            history: [],
+            context: buildWorkspaceContext(project, targetNode.content || '', [entry.text], []),
+            model: stateRef.current.settings.aiModel,
+            language: stateRef.current.settings.voice.language,
+            speakReply: false,
+          });
+          const ops = extractWorkspaceOperations(repair.text, targetNode.path);
+          if (ops.patches.length > 0) {
+            const patchedProject = applyWorkspaceOperations(project, ops);
+            updateProject(project.id, () => patchedProject);
+            updateTermuxSession(sessionId, (s) => ({
+              ...s,
+              entries: [
+                ...s.entries,
+                createTerminalEntry(
+                  'success',
+                  `Auto-repaired ${ops.patches.map((p) => p.path).join(', ')}. Re-running ${entry.failedCommand || 'check'}...`,
+                ),
+              ],
+            }));
+            if (stateRef.current.settings.voice.speakReplies) {
+              speakCodingAnswer(`Fixed ${targetNode.path} and verifying your command now.`);
+            }
+            if (entry.failedCommand) {
+              await executeRawTerminalCommand(entry.failedCommand, sessionId);
+            }
+            return;
+          }
+        } catch {
+          /* keep deterministic diagnosis output visible */
+        }
+      }
+
+      if (stateRef.current.settings.voice.speakReplies) {
+        speakCodingAnswer(diag.explanation);
+      }
     },
-    [updateTermuxSession],
+    [executeRawTerminalCommand, speakCodingAnswer, updateProject, updateTermuxSession],
   );
 
   const handleLaunchTermux = useCallback(
@@ -2215,6 +2506,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           activePath: prev.activePath === oldPath ? newPath : prev.activePath,
           updatedAt: Date.now(),
         }));
+      }}
+      onCopyNode={(srcPath, dstPath) => {
+        updateProject(activeProject.id, (prev) => ({
+          ...prev,
+          nodes: copyVirtualNode(prev.nodes, srcPath, dstPath),
+          updatedAt: Date.now(),
+        }));
+        showToast(`Copied ${srcPath} -> ${dstPath}`);
       }}
       onDeleteNode={(path) => {
         updateProject(activeProject.id, (prev) => {
@@ -2881,7 +3180,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             <PackagesAndBuildPane
               project={activeProject}
               terminalRunning={terminalRunning}
+              downloads={terminalDownloads}
               onRunTerminalCommand={(cmd) => void handleRunTerminalCommand(cmd)}
+              onDownloadUrl={(url, dest) => void handleDownloadFile(url, dest)}
               onExportZip={handleExportZip}
               onExportDistHtml={handleExportDistHtml}
             />
@@ -2891,7 +3192,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
           {activeSection === 'ide' && (
             <>
-              {/* Desktop Multi-Pane IDE Workspace */}
+              {/* Desktop Multi-Pane PC-Style Resizable IDE Workspace */}
               <div className="hidden lg:flex flex-1 min-h-0 overflow-hidden">
                 {maximizedPane !== 'none' ? (
                   <div className="flex-1 min-h-0 min-w-0">
@@ -2903,9 +3204,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 ) : (
                   <>
                     {showExplorerDesktop && (
-                      <aside className="w-60 shrink-0 border-r border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                        {explorerNode}
-                      </aside>
+                      <>
+                        <aside
+                          style={{ width: `${explorerWidth}px` }}
+                          className="shrink-0 border-r border-slate-200 dark:border-white/10 min-h-0 overflow-hidden"
+                        >
+                          {explorerNode}
+                        </aside>
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label="Resize Explorer Pane"
+                          onMouseDown={(e) => startDesktopDrag('explorer', e)}
+                          className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-cyan-500/50 transition-colors"
+                        />
+                      </>
                     )}
 
                     <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
@@ -2914,16 +3227,40 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                           {editorNode}
                         </div>
                         {showPreviewSplitDesktop && (
-                          <div className="w-[38%] max-w-[520px] min-w-[260px] border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                            {previewNode}
-                          </div>
+                          <>
+                            <div
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Resize Preview Pane"
+                              onMouseDown={(e) => startDesktopDrag('preview', e)}
+                              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-cyan-500/50 transition-colors"
+                            />
+                            <div
+                              style={{ width: `${previewWidthPct}%` }}
+                              className="max-w-[680px] min-w-[240px] border-l border-slate-200 dark:border-white/10 min-h-0 overflow-hidden"
+                            >
+                              {previewNode}
+                            </div>
+                          </>
                         )}
                       </div>
 
                       {showTerminalDesktop && (
-                        <div className="h-52 shrink-0 border-t border-slate-200 dark:border-white/10 min-h-0 overflow-hidden">
-                          {terminalNode}
-                        </div>
+                        <>
+                          <div
+                            role="separator"
+                            aria-orientation="horizontal"
+                            aria-label="Resize TERMUX Pane"
+                            onMouseDown={(e) => startDesktopDrag('terminal', e)}
+                            className="h-1.5 shrink-0 cursor-row-resize bg-slate-200/60 dark:bg-white/5 hover:bg-cyan-500/50 transition-colors"
+                          />
+                          <div
+                            style={{ height: `${terminalHeight}px` }}
+                            className="shrink-0 border-t border-slate-200 dark:border-white/10 min-h-0 overflow-hidden"
+                          >
+                            {terminalNode}
+                          </div>
+                        </>
                       )}
                     </div>
 
