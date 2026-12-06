@@ -221,14 +221,14 @@ export const VoiceCallPane: React.FC<VoiceCallPaneProps> = ({
               {bars.map((pct, idx) => (
                 <div
                   key={idx}
-                  className={`w-1.5 rounded-sm transition-all duration-75 ${
+                  className={`cyber-wave-bar h-full w-1.5 rounded-sm ${
                     callState === 'speaking'
                       ? 'bg-emerald-400'
                       : callState === 'listening'
                         ? 'bg-cyan-400'
                         : 'bg-slate-400/50 dark:bg-slate-700'
                   }`}
-                  style={{ height: `${pct}%` }}
+                  style={{ transform: `scaleY(${Math.max(0.08, pct / 100).toFixed(2)})` }}
                 />
               ))}
             </div>

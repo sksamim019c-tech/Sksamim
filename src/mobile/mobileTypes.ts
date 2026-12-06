@@ -214,6 +214,7 @@ export interface MobileBridge {
   terminalAiPlan?(id: string, payloadJson: string): void;
   terminalDiscoverPackage?(id: string, manager: string, query: string, packageName: string): void;
   launchTermuxCommand?(command: string): boolean;
+  runTermuxShellCommand?(id: string, command: string, workdir: string): void;
 }
 
 export interface MobileExtendedSettings {

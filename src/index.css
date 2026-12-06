@@ -319,4 +319,157 @@ html.dark, html.dark body, html.dark #root {
     inset 0 1px 0 rgba(34, 211, 238, 0.22);
 }
 
+/* Deep-Black Cyber Glass Workstation & 3D Animated Microphone System (Compositor-Only) */
+.cyber-glass-workstation {
+  background:
+    radial-gradient(ellipse at 50% -10%, rgba(34, 211, 238, 0.14), transparent 52%),
+    radial-gradient(ellipse at 85% 20%, rgba(139, 92, 246, 0.1), transparent 44%),
+    linear-gradient(180deg, #02050c 0%, #040813 55%, #02040a 100%);
+}
+
+.cyber-glass-card {
+  background: linear-gradient(180deg, rgba(10, 17, 32, 0.88) 0%, rgba(5, 9, 19, 0.94) 100%);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(34, 211, 238, 0.16);
+}
+
+@keyframes cyber-mic-orbit {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.04); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+
+@keyframes cyber-mic-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.72; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+@keyframes cyber-mic-ring-expand {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  100% { transform: scale(1.42); opacity: 0; }
+}
+
+@keyframes cyber-progress-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.cyber-mic-orb-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+.cyber-mic-orb-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    rgba(34, 211, 238, 0.85),
+    rgba(59, 130, 246, 0.45),
+    rgba(139, 92, 246, 0.85),
+    rgba(34, 211, 238, 0.85)
+  );
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+  animation: cyber-mic-orbit 6s linear infinite;
+  pointer-events: none;
+}
+
+.cyber-mic-orb-ring--active {
+  background: conic-gradient(
+    from 0deg,
+    rgba(244, 63, 94, 0.95),
+    rgba(34, 211, 238, 0.9),
+    rgba(168, 85, 247, 0.95),
+    rgba(244, 63, 94, 0.95)
+  );
+  animation-duration: 1.8s;
+}
+
+.cyber-mic-ripple {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(34, 211, 238, 0.55);
+  animation: cyber-mic-ring-expand 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  pointer-events: none;
+}
+
+.cyber-mic-core-btn {
+  position: relative;
+  z-index: 2;
+  background: radial-gradient(circle at 32% 28%, rgba(34, 211, 238, 0.34), rgba(15, 23, 42, 0.95) 68%, #02050c 100%);
+  box-shadow:
+    0 6px 20px rgba(6, 182, 212, 0.28),
+    inset 0 1px 0 rgba(165, 243, 252, 0.42),
+    inset 0 -4px 10px rgba(2, 6, 23, 0.8);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease, box-shadow 0.2s ease;
+}
+
+.cyber-mic-core-btn:hover {
+  transform: translateY(-1px) scale(1.03);
+  filter: brightness(1.08);
+}
+
+.cyber-mic-core-btn:active {
+  transform: translateY(1px) scale(0.96);
+}
+
+.cyber-mic-core-btn--listening {
+  background: radial-gradient(circle at 35% 28%, rgba(244, 63, 94, 0.48), rgba(59, 7, 100, 0.72) 58%, #090312 100%);
+  box-shadow:
+    0 0 28px rgba(244, 63, 94, 0.48),
+    0 0 44px rgba(139, 92, 246, 0.28),
+    inset 0 1px 0 rgba(254, 205, 211, 0.5);
+}
+
+.cyber-wave-bar {
+  transform-origin: bottom center;
+  will-change: transform;
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.cyber-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 20px;
+  border-radius: 9999px;
+  padding: 2px;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.cyber-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+  will-change: transform;
+}
+
+.cyber-progress-bar-fill {
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cyber-progress-indeterminate {
+  animation: cyber-progress-sweep 1.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cyber-mic-orb-ring,
+  .cyber-mic-ripple,
+  .cyber-progress-indeterminate {
+    animation: none !important;
+  }
+}
 

@@ -40,6 +40,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -83,6 +84,7 @@ public class MainActivity extends Activity {
   private static final int CAMERA_AND_MIC_REQUEST = 82;
   private static final int CODING_VOICE_INPUT_REQUEST = 83;
   private static final int CODING_EXPORT_REQUEST = 84;
+  private static final int FILE_CHOOSER_REQUEST = 85;
 
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final ExecutorService visionNetwork = Executors.newCachedThreadPool();
@@ -99,6 +101,7 @@ public class MainActivity extends Activity {
   private boolean allowBackgroundLive;
   private byte[] pendingCodingExportBytes;
   private String pendingCodingExportName;
+  private ValueCallback<Uri[]> filePathCallback;
 
   private final BroadcastReceiver stopLiveReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
@@ -246,7 +249,7 @@ public class MainActivity extends Activity {
     settings.setUseWideViewPort(true);
     settings.setLoadWithOverviewMode(true);
     settings.setAllowFileAccess(false);
-    settings.setAllowContentAccess(false);
+    settings.setAllowContentAccess(true);
     settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     settings.setMediaPlaybackRequiresUserGesture(false);
     settings.setSupportMultipleWindows(false);
@@ -335,6 +338,52 @@ public class MainActivity extends Activity {
           if (!granted.isEmpty()) request.grant(granted.toArray(new String[0]));
           else request.deny();
         });
+      }
+      @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams fileChooserParams) {
+        if (filePathCallback != null) {
+          filePathCallback.onReceiveValue(null);
+          filePathCallback = null;
+        }
+        filePathCallback = callback;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        boolean allowMultiple = fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
+        String[] rawTypes = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+        ArrayList<String> validMimes = new ArrayList<>();
+        if (rawTypes != null) {
+          for (String t : rawTypes) {
+            if (t == null) continue;
+            String clean = t.trim();
+            if (!clean.isEmpty() && clean.contains("/") && !clean.equals("*/*")) {
+              validMimes.add(clean);
+            }
+          }
+        }
+        if (validMimes.size() == 1 && "image/*".equals(validMimes.get(0))) {
+          intent.setType("image/*");
+        } else if (!validMimes.isEmpty()) {
+          ArrayList<String> broadMimes = new ArrayList<>(validMimes);
+          broadMimes.add("application/zip");
+          broadMimes.add("text/*");
+          broadMimes.add("application/json");
+          broadMimes.add("application/xml");
+          broadMimes.add("application/octet-stream");
+          intent.putExtra(Intent.EXTRA_MIME_TYPES, broadMimes.toArray(new String[0]));
+        }
+        try {
+          pendingPermissionCode = FILE_CHOOSER_REQUEST;
+          startActivityForResult(Intent.createChooser(intent, "Select file or screenshot"), FILE_CHOOSER_REQUEST);
+          return true;
+        } catch (Exception ex) {
+          if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+          }
+          pendingPermissionCode = 0;
+          return false;
+        }
       }
     });
     FrameLayout rootContainer = new FrameLayout(this);
@@ -1350,20 +1399,59 @@ public class MainActivity extends Activity {
     }
 
     @JavascriptInterface public boolean launchTermuxCommand(final String command) {
-      try {
-        PackageManager pm = getPackageManager();
-        Intent launch = pm.getLaunchIntentForPackage("com.termux");
-        if (launch == null) return false;
-        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null && command != null && !command.trim().isEmpty()) {
-          cm.setPrimaryClip(android.content.ClipData.newPlainText("DARK MASK AI Termux Command", command.trim()));
-        }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(launch);
-        return true;
-      } catch (Exception ignored) {
+      return runTermuxShellCommandInternal("direct", command, null);
+    }
+
+    @JavascriptInterface public void runTermuxShellCommand(final String id, final String command, final String workdir) {
+      runTermuxShellCommandInternal(id == null ? "termux" : id, command, workdir);
+    }
+  }
+
+  private boolean runTermuxShellCommandInternal(final String id, final String command, final String workdir) {
+    final String safeCmd = command == null ? "" : command.trim();
+    try {
+      PackageManager pm = getPackageManager();
+      Intent launch = pm.getLaunchIntentForPackage("com.termux");
+      if (launch == null) {
+        emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", false,
+          "message", "Android Termux (com.termux) is not installed on this device."));
         return false;
       }
+      android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+      if (cm != null && !safeCmd.isEmpty()) {
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("DARK MASK AI Termux Command", safeCmd));
+      }
+      if (!safeCmd.isEmpty()) {
+        try {
+          Intent runIntent = new Intent("com.termux.RUN_COMMAND");
+          runIntent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
+          runIntent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+          runIntent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"-lc", safeCmd});
+          String safeWorkdir = (workdir == null || workdir.trim().isEmpty())
+            ? "/data/data/com.termux/files/home"
+            : workdir.trim();
+          runIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", safeWorkdir);
+          runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false);
+          if (Build.VERSION.SDK_INT >= 26) startForegroundService(runIntent);
+          else startService(runIntent);
+          emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", "RUN_COMMAND",
+            "message", "Dispatched command to Termux RunCommandService (also copied to clipboard)."));
+          return true;
+        } catch (SecurityException secEx) {
+          emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "fallbackOpened", true,
+            "message", "Termux blocked direct RUN_COMMAND (enable allow-external-apps=true in ~/.termux/termux.properties). Command copied to clipboard and Termux opened."));
+        } catch (Exception runEx) {
+          emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "fallbackOpened", true,
+            "message", "Termux RunCommandService unavailable; command copied to clipboard and Termux opened."));
+        }
+      }
+      launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      startActivity(launch);
+      return true;
+    } catch (Exception ignored) {
+      emit(json("type", "termux-exec-status", "id", id, "ok", false,
+        "message", "Could not launch Termux on this device."));
+      return false;
     }
   }
 
@@ -2480,6 +2568,28 @@ public class MainActivity extends Activity {
         }
       }
       emit(json("type", "coding-export-result", "ok", false, "filename", name, "message", "Export cancelled."));
+      return;
+    }
+    if (requestCode == FILE_CHOOSER_REQUEST) {
+      pendingPermissionCode = 0;
+      ValueCallback<Uri[]> callback = filePathCallback;
+      filePathCallback = null;
+      if (callback == null) return;
+      Uri[] results = null;
+      if (resultCode == RESULT_OK && data != null) {
+        if (data.getClipData() != null) {
+          int count = data.getClipData().getItemCount();
+          ArrayList<Uri> picked = new ArrayList<>();
+          for (int i = 0; i < count; i++) {
+            Uri u = data.getClipData().getItemAt(i).getUri();
+            if (u != null) picked.add(u);
+          }
+          if (!picked.isEmpty()) results = picked.toArray(new Uri[0]);
+        } else if (data.getData() != null) {
+          results = new Uri[]{ data.getData() };
+        }
+      }
+      callback.onReceiveValue(results);
     }
   }
 
@@ -2489,7 +2599,7 @@ public class MainActivity extends Activity {
     speechDictationActive = false;
     codingSpeechDictationActive = false;
     stopNativeSpeechRecognizer();
-    boolean permissionShowing = pendingPermissionCode != 0 || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
+    boolean permissionShowing = pendingPermissionCode != 0 || filePathCallback != null || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
     boolean keep = allowBackgroundLive || permissionShowing;
     if (web != null) {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);

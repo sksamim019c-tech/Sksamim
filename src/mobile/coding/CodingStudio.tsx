@@ -63,6 +63,8 @@ import {
 } from './storage';
 import {
   createTerminalEntry,
+  executeHostShellCommand,
+  fetchTermuxEnvironmentStatus,
   looksLikeNaturalLanguageTerminalPrompt,
   requestTerminalAiPlan,
   requestTerminalErrorExplanation,
@@ -73,6 +75,7 @@ import type {
   CodeDiagnostic,
   CodingMessage,
   CodingStudioPersistedState,
+  HostToolchainStatus,
   LanguageId,
   OfficeOperationLog,
   OfficeSectionId,
@@ -261,6 +264,20 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [terminalDownloads, setTerminalDownloads] = useState<TerminalDownloadItem[]>([]);
   const [terminalInstallHistory, setTerminalInstallHistory] = useState<TerminalInstallRecord[]>([]);
   const [terminalMicActive, setTerminalMicActive] = useState(false);
+  const [hostEnv, setHostEnv] = useState<HostToolchainStatus | null>(null);
+  const speakTerminalResultRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchTermuxEnvironmentStatus().then((status) => {
+      if (active && status) {
+        setHostEnv(status);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Multimodal upload & duplicate overwrite confirmation state
   const [referenceImages, setReferenceImages] = useState<ReferenceImageItem[]>([]);
@@ -1071,6 +1088,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         terminalVoiceTargetRef.current = false;
         setTerminalMicActive(false);
         setVoicePhase('idle');
+        speakTerminalResultRef.current = true;
         void runTerminalRef.current(cleaned);
         return;
       }
@@ -1393,6 +1411,19 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }
         return;
       }
+      if (event.type === 'termux-exec-status') {
+        const msg = String(event.message || 'Dispatched command to Termux.');
+        const sid = activeTermuxIdRef.current;
+        updateTermuxSession(sid, (s) => ({
+          ...s,
+          entries: [
+            ...s.entries,
+            createTerminalEntry(event.ok ? 'info' : 'stderr', msg),
+          ],
+        }));
+        showToast(msg);
+        return;
+      }
       if (event.type === 'coding-export-result') {
         showToast(String(event.message || (event.ok ? 'Exported file.' : 'Export failed.')));
       }
@@ -1423,6 +1454,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     speakCodingAnswer,
     stopBrowserMic,
     stopCodingSpeech,
+    updateTermuxSession,
   ]);
 
   const openTabs = useMemo(() => {
@@ -1450,9 +1482,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     );
   }, [activeProject.nodes, splitEditorPath]);
 
-  // Multi-Session TERMUX Execution Helper (AI Natural Language + Direct Shell + Package Verification)
+  // Multi-Session TERMUX Execution Helper (Host Shell + AI Natural Language + Package Verification)
   const executeRawTerminalCommand = useCallback(
-    async (cmd: string, targetSessionId?: string) => {
+    async (cmd: string, targetSessionId?: string): Promise<boolean> => {
       const sessionId = targetSessionId || activeTermuxIdRef.current;
       const sessionSnap =
         termuxSessionsRef.current.find((s) => s.id === sessionId) || termuxSessionsRef.current[0];
@@ -1476,15 +1508,18 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }));
 
       try {
-        const res = await runTerminalCommand(
-          cmd,
-          project,
-          sessionCwd,
-          sessionSnap?.commandHistory || [],
-          (abortFn) => {
-            workerAbortMapRef.current[sessionId] = abortFn;
-          },
-        );
+        const hostRes = await executeHostShellCommand(cmd, project, sessionCwd);
+        const res =
+          hostRes ||
+          (await runTerminalCommand(
+            cmd,
+            project,
+            sessionCwd,
+            sessionSnap?.commandHistory || [],
+            (abortFn) => {
+              workerAbortMapRef.current[sessionId] = abortFn;
+            },
+          ));
         updateTermuxSession(sessionId, (s) => ({
           ...s,
           cwd: res.nextCwd,
@@ -1513,6 +1548,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         ) {
           showToast(lastOut.text.split('\n')[0].slice(0, 90));
         }
+        return !res.entries.some((e) => e.kind === 'stderr');
       } finally {
         workerAbortMapRef.current[sessionId] = null;
         updateTermuxSession(sessionId, (s) => ({ ...s, running: false }));
@@ -1525,6 +1561,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     async (cmd: string, targetSessionId?: string) => {
       const trimmed = cmd.trim();
       if (!trimmed) return;
+      const shouldSpeak = speakTerminalResultRef.current;
+      speakTerminalResultRef.current = false;
+
       const sessionId = targetSessionId || activeTermuxIdRef.current;
       const sessionSnap =
         termuxSessionsRef.current.find((s) => s.id === sessionId) || termuxSessionsRef.current[0];
@@ -1568,6 +1607,25 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           );
           updateTermuxSession(sessionId, (s) => ({ ...s, planning: false }));
 
+          if (plan.action === 'build_code') {
+            updateTermuxSession(sessionId, (s) => ({
+              ...s,
+              entries: [
+                ...s.entries,
+                createTerminalEntry(
+                  'info',
+                  `AI Developer → ${plan.understoodIntent} (generating files into Code Editor + Live Preview)`,
+                ),
+              ],
+            }));
+            setActiveSection('ide');
+            setShowAssistantDesktop(true);
+            setShowPreviewSplitDesktop(true);
+            setMobilePane('assistant');
+            void sendPromptRef.current(trimmed, shouldSpeak ? 'voice' : 'text');
+            return;
+          }
+
           if (plan.requiresConfirmation || plan.action === 'search' || plan.action === 'clarify') {
             updateTermuxSession(sessionId, (s) => ({
               ...s,
@@ -1580,6 +1638,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 ),
               ],
             }));
+            if (shouldSpeak && plan.explanation) {
+              speakCodingAnswer(plan.explanation);
+            }
             return;
           }
 
@@ -1591,8 +1652,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 createTerminalEntry('info', `AI Assistant → ${plan.understoodIntent}`),
               ],
             }));
+            let allOk = true;
             for (const subCmd of plan.commands) {
-              await executeRawTerminalCommand(subCmd, sessionId);
+              const ok = await executeRawTerminalCommand(subCmd, sessionId);
+              if (!ok) allOk = false;
+            }
+            if (shouldSpeak) {
+              speakCodingAnswer(
+                allOk
+                  ? `${plan.understoodIntent} completed in TERMUX.`
+                  : `${plan.understoodIntent} finished with errors in TERMUX.`,
+              );
             }
             return;
           }
@@ -1614,9 +1684,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }
       }
 
-      await executeRawTerminalCommand(trimmed, sessionId);
+      const ok = await executeRawTerminalCommand(trimmed, sessionId);
+      if (shouldSpeak) {
+        speakCodingAnswer(ok ? `Executed ${trimmed} in TERMUX.` : `Command ${trimmed} reported errors.`);
+      }
     },
-    [declaredTermuxPackages, executeRawTerminalCommand, updateTermuxSession],
+    [declaredTermuxPackages, executeRawTerminalCommand, speakCodingAnswer, updateTermuxSession],
   );
 
   const runTerminalRef = useRef(handleRunTerminalCommand);
@@ -1665,7 +1738,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       let failed = false;
       for (const cmdLine of plan.commands) {
         try {
-          await executeRawTerminalCommand(cmdLine, sessionId);
+          const ok = await executeRawTerminalCommand(cmdLine, sessionId);
+          if (!ok) failed = true;
         } catch {
           failed = true;
         }
@@ -1701,8 +1775,18 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           ].slice(0, 40),
         );
       }
+
+      if (stateRef.current.settings.voice.speakReplies) {
+        speakCodingAnswer(
+          failed
+            ? 'Command finished with errors. Check TERMUX output.'
+            : pkgs.length
+              ? `Completed ${pkgs.join(', ')} setup in TERMUX.`
+              : 'TERMUX execution finished.',
+        );
+      }
     },
-    [executeRawTerminalCommand, updateTermuxSession],
+    [executeRawTerminalCommand, speakCodingAnswer, updateTermuxSession],
   );
 
   const handleExplainTerminalError = useCallback(
@@ -1732,6 +1816,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const handleLaunchTermux = useCallback(
     (command: string) => {
       const sessionId = activeTermuxIdRef.current;
+      if (bridge?.runTermuxShellCommand) {
+        const reqId = `tx_${makeNodeId()}`;
+        bridge.runTermuxShellCommand(reqId, command, '');
+        showToast('Sending command to Android Termux...');
+        return;
+      }
       if (bridge?.launchTermuxCommand) {
         bridge.launchTermuxCommand(command);
         showToast('Launching native Termux session...');
@@ -2347,7 +2437,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       installHistory={terminalInstallHistory}
       declaredTermuxPackages={declaredTermuxPackages}
       terminalMicActive={terminalMicActive}
+      voiceLevel={voiceLevel}
+      voicePartial={voicePartial}
+      voiceSpeaking={voiceSpeaking}
       onToggleTerminalVoice={() => void toggleCodingMic(false, 'terminal')}
+      callState={callState}
+      callSeconds={callSeconds}
+      onToggleVoiceCall={() => {
+        if (callState === 'disconnected') {
+          void startOfficeVoiceCall();
+        } else {
+          endOfficeVoiceCall();
+        }
+      }}
+      onTriggerFileUpload={(files) => void handleImportFiles(files, true)}
+      hostEnv={hostEnv}
       onExplainError={(entry) => void handleExplainTerminalError(entry)}
       onLaunchTermux={handleLaunchTermux}
       sessions={termuxSessions}
@@ -2488,6 +2592,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 { id: 'editor', label: 'Code' },
                 { id: 'split', label: 'Split' },
                 { id: 'preview', label: 'Preview' },
+                { id: 'terminal', label: 'TERMUX' },
                 { id: 'files', label: 'Files' },
               ] as const
             ).map((pane) => {

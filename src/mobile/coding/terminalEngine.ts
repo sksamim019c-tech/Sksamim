@@ -10,6 +10,7 @@ import {
 } from './storage';
 import { getMobileBridge } from '../mobileTypes';
 import type {
+  HostToolchainStatus,
   StudioNode,
   StudioProject,
   TerminalAiPlan,
@@ -1435,6 +1436,28 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
     };
   }
 
+  // Detect natural-language coding / website / dashboard creation instructions
+  if (
+    /\b(?:create|build|make|design|write|generate|bana\s*do|banao|baniye|likh\s*do)\b.*\b(?:website|web\s*app|portfolio|dashboard|login|page|html|app|game|script|program|form|calculator|api)\b/i.test(
+      lower,
+    ) ||
+    /\b(?:website|portfolio|dashboard|login\s*page)\s*(?:bana\s*do|banao|create|build)\b/i.test(lower)
+  ) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `Build complete project code in Coding Studio & update Live Preview: "${trimmed}"`,
+      action: 'build_code',
+      packageManager: 'shell',
+      packages: [],
+      commands: [],
+      explanation:
+        'Autonomous AI Developer will write full files in the Code Editor, validate syntax, auto-fix errors, and open Live Preview.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
   return {
     id,
     rawPrompt: trimmed,
@@ -1653,3 +1676,90 @@ export async function requestTerminalErrorExplanation(
     steps: ['Check command syntax with "help"', 'Switch to AI + Shell mode and describe your goal in plain language'],
   };
 }
+
+export async function fetchTermuxEnvironmentStatus(): Promise<HostToolchainStatus | null> {
+  if (getMobileBridge()?.launchTermuxCommand || typeof fetch !== 'function') {
+    return null;
+  }
+  try {
+    const resp = await fetch('/api/termux/env', { method: 'GET' });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data?.ok ? (data as HostToolchainStatus) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function executeHostShellCommand(
+  command: string,
+  project: StudioProject,
+  cwd: string,
+): Promise<TerminalCommandResult | null> {
+  if (getMobileBridge()?.launchTermuxCommand || typeof fetch !== 'function') {
+    return null;
+  }
+  const trimmed = command.trim();
+  const cmdWord = (trimmed.split(/\s+/)[0] || '').toLowerCase();
+  const HOST_EXECUTABLE = new Set([
+    'python', 'python3', 'gcc', 'g++', 'php', 'java', 'javac', 'sqlite3', 'git',
+  ]);
+  const isHostVersionCheck =
+    (cmdWord === 'node' || cmdWord === 'npm') &&
+    (trimmed.includes('--version') || trimmed.endsWith(' -v'));
+  if (!HOST_EXECUTABLE.has(cmdWord) && !isHostVersionCheck) {
+    return null;
+  }
+  // Keep workspace `git status` handled cleanly inside workspace engine if no real repo exists
+  if (cmdWord === 'git' && !trimmed.includes('--version') && !trimmed.includes('-v')) {
+    return null;
+  }
+  try {
+    const files = project.nodes
+      .filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'))
+      .slice(0, 120)
+      .map((n) => ({ path: n.path, content: n.content || '' }));
+    const resp = await fetch('/api/termux/exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        command: trimmed,
+        projectId: project.id,
+        cwd,
+        files,
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const outEntries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>> = [];
+    if (typeof data.stdout === 'string' && data.stdout.trim()) {
+      outEntries.push({
+        kind: data.ok ? 'stdout' : 'info',
+        text: data.stdout.trimEnd(),
+      });
+    }
+    if (typeof data.stderr === 'string' && data.stderr.trim()) {
+      outEntries.push({
+        kind: 'stderr',
+        text: data.stderr.trimEnd(),
+        failedCommand: data.ok ? undefined : trimmed,
+      });
+    }
+    if (!outEntries.length) {
+      outEntries.push({
+        kind: data.ok ? 'success' : 'stderr',
+        text: data.ok
+          ? `Host command exited with code 0.`
+          : `Host command exited with code ${data.exitCode ?? 1}.`,
+        failedCommand: data.ok ? undefined : trimmed,
+      });
+    }
+    return {
+      entries: outEntries,
+      nextCwd: typeof data.cwd === 'string' ? data.cwd : cwd,
+    };
+  } catch {
+    return null;
+  }
+}
+

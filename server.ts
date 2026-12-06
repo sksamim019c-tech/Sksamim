@@ -25,7 +25,9 @@ import {
 } from './shared/conversation';
 import dns from "node:dns/promises";
 import net from "node:net";
-import { execFileSync } from "node:child_process";
+import os from "node:os";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { ManagedDesktopAgent, verifiedFrozenAgent, type DesktopAgentLaunch } from './agent/desktopTransport';
 import { 
   loadMemories, 
@@ -1843,6 +1845,206 @@ async function startServer() {
     } catch (e: any) {
       logError(`TERMINAL_EXPLAIN_ERROR: ${redactSecrets(String(e?.message || e))}`);
       res.status(502).json({ error: redactSecrets(String(e?.message || "Could not analyze terminal error.")) });
+    }
+  });
+
+  const execFileAsync = promisify(execFile);
+
+  async function probeHostBinary(bin: string, args: string[]): Promise<{ available: boolean; version: string }> {
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, args, { timeout: 2500 });
+      const raw = (stdout || stderr || "").trim().split("\n")[0] || "installed";
+      return { available: true, version: raw.slice(0, 80) };
+    } catch (err: any) {
+      if (err && err.code !== "ENOENT" && (err.stdout || err.stderr)) {
+        const raw = String(err.stdout || err.stderr).trim().split("\n")[0] || "";
+        if (raw) return { available: true, version: raw.slice(0, 80) };
+      }
+      return { available: false, version: "" };
+    }
+  }
+
+  function resolveSafeSandboxPath(root: string, cwdRel: string, targetRel: string): string {
+    const base = cwdRel ? path.resolve(root, cwdRel) : root;
+    const candidate = targetRel.startsWith("/")
+      ? path.resolve(root, targetRel.replace(/^\/+/, ""))
+      : path.resolve(base, targetRel);
+    const normalizedRoot = root.endsWith(path.sep) ? root : root + path.sep;
+    if (candidate !== root && !candidate.startsWith(normalizedRoot)) {
+      throw new Error(`Path escapes workspace sandbox: ${targetRel}`);
+    }
+    return candidate;
+  }
+
+  app.get("/api/termux/env", async (_req, res) => {
+    try {
+      const [nodeInfo, pythonInfo, gitInfo, gccInfo, phpInfo, javaInfo, sqliteInfo] = await Promise.all([
+        probeHostBinary("node", ["-v"]),
+        probeHostBinary("python3", ["--version"]),
+        probeHostBinary("git", ["--version"]),
+        probeHostBinary("gcc", ["--version"]),
+        probeHostBinary("php", ["-v"]),
+        probeHostBinary("javac", ["-version"]),
+        probeHostBinary("sqlite3", ["--version"]),
+      ]);
+      res.json({
+        ok: true,
+        platform: process.platform,
+        arch: process.arch,
+        hostMode: "server-sandbox",
+        tools: {
+          node: nodeInfo,
+          python3: pythonInfo,
+          git: gitInfo,
+          gcc: gccInfo,
+          php: phpInfo,
+          javac: javaInfo,
+          sqlite3: sqliteInfo,
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ ok: false, error: e?.message || "Failed to inspect host environment." });
+    }
+  });
+
+  app.post("/api/termux/exec", async (req, res) => {
+    try {
+      const rawCommand = String(req.body?.command || "").trim().slice(0, 2000);
+      if (!rawCommand) {
+        return res.status(400).json({ ok: false, error: "Command is required." });
+      }
+      const rawProjectId = String(req.body?.projectId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
+      const rawCwd = String(req.body?.cwd || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const sandboxRoot = path.resolve(os.tmpdir(), "darkmask-termux-work", rawProjectId);
+      fs.mkdirSync(sandboxRoot, { recursive: true });
+
+      // Sync project virtual files safely into the sandbox directory
+      const filesInput = Array.isArray(req.body?.files) ? req.body.files.slice(0, 200) : [];
+      for (const item of filesInput) {
+        const rel = String(item?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+        const abs = resolveSafeSandboxPath(sandboxRoot, "", rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, String(item?.content ?? ""), "utf-8");
+      }
+
+      const activeDir = resolveSafeSandboxPath(sandboxRoot, "", rawCwd || ".");
+      if (!fs.existsSync(activeDir)) {
+        fs.mkdirSync(activeDir, { recursive: true });
+      }
+
+      const tokens = rawCommand.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+      const args = tokens.map((t) =>
+        (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))
+          ? t.slice(1, -1)
+          : t,
+      );
+      const binRaw = (args[0] || "").trim();
+      const cmd = binRaw.toLowerCase();
+      const cmdArgs = args.slice(1);
+
+      const ALLOWED_HOST_BINS = new Map<string, string>([
+        ["python", "python3"],
+        ["python3", "python3"],
+        ["pip", "pip3"],
+        ["pip3", "pip3"],
+        ["node", "node"],
+        ["npm", "npm"],
+        ["git", "git"],
+        ["gcc", "gcc"],
+        ["g++", "g++"],
+        ["php", "php"],
+        ["javac", "javac"],
+        ["java", "java"],
+        ["sqlite3", "sqlite3"],
+        ["uname", "uname"],
+        ["whoami", "whoami"],
+        ["which", "which"],
+        ["pwd", "pwd"],
+        ["ls", "ls"],
+        ["cat", "cat"],
+        ["mkdir", "mkdir"],
+        ["touch", "touch"],
+        ["mv", "mv"],
+        ["rm", "rm"],
+        ["grep", "grep"],
+        ["find", "find"],
+      ]);
+
+      if (cmd === "cd") {
+        const dest = cmdArgs[0] || "";
+        const targetDir = dest ? resolveSafeSandboxPath(sandboxRoot, rawCwd, dest) : sandboxRoot;
+        if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `cd: ${dest}: No such directory`, cwd: rawCwd });
+        }
+        const nextRel = path.relative(sandboxRoot, targetDir).replace(/\\/g, "/");
+        return res.json({ ok: true, exitCode: 0, stdout: "", stderr: "", cwd: nextRel === "." ? "" : nextRel });
+      }
+
+      const resolvedBin = ALLOWED_HOST_BINS.get(cmd);
+      if (!resolvedBin) {
+        return res.status(400).json({
+          ok: false,
+          exitCode: 126,
+          stdout: "",
+          stderr: `Command "${binRaw}" is not permitted in the host TERMUX sandbox.`,
+          cwd: rawCwd,
+        });
+      }
+
+      // Disallow shell metacharacter tricks or unsafe rm/git args
+      if (cmd === "rm" && cmdArgs.some((a) => a === "/" || a === "/*" || a.includes(".."))) {
+        return res.status(400).json({ ok: false, exitCode: 126, stdout: "", stderr: "Blocked unsafe rm target outside project workspace.", cwd: rawCwd });
+      }
+      for (const a of cmdArgs) {
+        if (a.includes("..") && !a.startsWith("--")) {
+          resolveSafeSandboxPath(sandboxRoot, rawCwd, a);
+        }
+      }
+
+      try {
+        const { stdout, stderr } = await execFileAsync(resolvedBin, cmdArgs, {
+          cwd: activeDir,
+          timeout: 12_000,
+          maxBuffer: 512 * 1024,
+          env: {
+            ...process.env,
+            HOME: sandboxRoot,
+            TERMUX_WORKSPACE: sandboxRoot,
+          },
+        });
+        return res.json({
+          ok: true,
+          exitCode: 0,
+          stdout: String(stdout || ""),
+          stderr: String(stderr || ""),
+          cwd: rawCwd,
+          hostExecuted: true,
+        });
+      } catch (execErr: any) {
+        if (execErr?.code === "ENOENT") {
+          const pkgHint = resolvedBin === "php" ? "php" : resolvedBin === "javac" || resolvedBin === "java" ? "openjdk-17" : resolvedBin;
+          return res.json({
+            ok: false,
+            exitCode: 127,
+            stdout: "",
+            stderr: `${binRaw}: binary not installed on this server host. Inside Android Termux run: pkg install ${pkgHint}`,
+            cwd: rawCwd,
+            hostExecuted: true,
+          });
+        }
+        return res.json({
+          ok: false,
+          exitCode: typeof execErr?.code === "number" ? execErr.code : 1,
+          stdout: String(execErr?.stdout || ""),
+          stderr: String(execErr?.stderr || execErr?.message || "Command failed."),
+          cwd: rawCwd,
+          hostExecuted: true,
+        });
+      }
+    } catch (e: any) {
+      logError(`TERMUX_EXEC_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(400).json({ ok: false, exitCode: 1, stdout: "", stderr: String(e?.message || "Invalid TERMUX execution request.") });
     }
   });
 

@@ -141,11 +141,19 @@ export interface TerminalDiscoveryResult {
   items: TerminalDiscoveryItem[];
 }
 
+export interface HostToolchainStatus {
+  ok: boolean;
+  platform: string;
+  arch: string;
+  hostMode: string;
+  tools: Record<string, { available: boolean; version: string }>;
+}
+
 export interface TerminalAiPlan {
   id: string;
   rawPrompt: string;
   understoodIntent: string;
-  action: 'install' | 'search' | 'check' | 'setup' | 'update' | 'remove' | 'run' | 'explain' | 'command' | 'clarify';
+  action: 'install' | 'search' | 'check' | 'setup' | 'update' | 'remove' | 'run' | 'explain' | 'command' | 'clarify' | 'build_code';
   packageManager: TerminalPackageManager;
   packages: string[];
   commands: string[];

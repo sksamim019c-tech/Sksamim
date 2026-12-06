@@ -155,4 +155,49 @@ test('UI components use TERMUX branding, Compare mode without allow-same-origin,
   assert.ok(serverSource.includes('/api/audio/transcribe'));
   assert.ok(serverSource.includes('/api/coding/nlu-action'));
   assert.ok(serverSource.includes('proot-distro'));
+  assert.ok(serverSource.includes('/api/termux/env'));
+  assert.ok(serverSource.includes('/api/termux/exec'));
 });
+
+test('Total redesign & real Termux + WebView file upload integrations pass invariants', () => {
+  const mainJava = fs.readFileSync(
+    path.resolve('android/app/src/main/java/com/myraa/mobile/MainActivity.java'),
+    'utf8',
+  );
+  const manifestXml = fs.readFileSync(
+    path.resolve('android/app/src/main/AndroidManifest.xml'),
+    'utf8',
+  );
+  const terminalSource = fs.readFileSync(path.resolve('src/mobile/coding/TerminalPane.tsx'), 'utf8');
+  const cssSource = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
+
+  // Native Android WebView file chooser + Termux RUN_COMMAND bridge
+  assert.ok(manifestXml.includes('com.termux.permission.RUN_COMMAND'));
+  assert.ok(mainJava.includes('FILE_CHOOSER_REQUEST'));
+  assert.ok(mainJava.includes('onShowFileChooser'));
+  assert.ok(mainJava.includes('setAllowContentAccess(true)'));
+  assert.ok(mainJava.includes('runTermuxShellCommand'));
+  assert.ok(mainJava.includes('com.termux.RUN_COMMAND'));
+
+  // Unified cyber TERMUX workstation controls & compositor-safe animations
+  assert.ok(terminalSource.includes('cyber-mic-core-btn'));
+  assert.ok(terminalSource.includes('CALL AI'));
+  assert.ok(terminalSource.includes('onTriggerFileUpload'));
+  assert.ok(terminalSource.includes('role="switch"'));
+  assert.ok(terminalSource.includes('cyber-progress-bar-fill'));
+  assert.ok(terminalSource.includes('scaleY('));
+  assert.ok(terminalSource.includes('scaleX('));
+  assert.ok(cssSource.includes('cyber-glass-workstation'));
+  assert.ok(cssSource.includes('cyber-wave-bar'));
+
+  // Studio wiring for host execution + Termux status events
+  assert.ok(studioSource.includes('fetchTermuxEnvironmentStatus'));
+  assert.ok(studioSource.includes('executeHostShellCommand'));
+  assert.ok(studioSource.includes('termux-exec-status'));
+
+  // Natural language autonomous website build detection
+  const buildPlan = buildLocalTerminalAiPlan('Mere liye ek professional website bana do');
+  assert.equal(buildPlan.action, 'build_code');
+});
+
