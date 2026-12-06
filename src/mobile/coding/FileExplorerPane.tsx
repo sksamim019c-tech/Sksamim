@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { analyzeCodeDiagnostics } from './diagnostics';
+import { analyzeCodeDiagnostics, inspectFileMetadata } from './diagnostics';
 import type { ProjectTemplateId, StudioNode, StudioProject } from './types';
 
 interface FileExplorerPaneProps {
@@ -65,6 +65,8 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjName, setNewProjName] = useState('');
   const [newProjTemplate, setNewProjTemplate] = useState<ProjectTemplateId>('web-app');
+  const [renamingProject, setRenamingProject] = useState(false);
+  const [projectRenameValue, setProjectRenameValue] = useState('');
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -101,18 +103,23 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       return {
         bytes: 0,
         lines: 0,
+        words: 0,
+        encoding: 'Directory',
+        lineEnding: 'None',
         errors: 0,
         warnings: 0,
         childCount: children.length,
       };
     }
     const text = infoNode.content || '';
-    const bytes = new Blob([text]).size;
-    const lines = text ? text.split('\n').length : 0;
+    const meta = inspectFileMetadata(text);
     const diags = analyzeCodeDiagnostics(text, infoNode.language || 'text');
     return {
-      bytes,
-      lines,
+      bytes: meta.byteCount,
+      lines: meta.lineCount,
+      words: meta.wordCount,
+      encoding: meta.encoding,
+      lineEnding: meta.lineEnding,
       errors: diags.filter((d) => d.severity === 'error').length,
       warnings: diags.filter((d) => d.severity === 'warning').length,
       childCount: 0,
@@ -191,8 +198,8 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           <button
             type="button"
             onClick={() => {
-              const nextName = window.prompt('Rename project:', activeProject.name);
-              if (nextName && nextName.trim()) onRenameProject(activeProject.id, nextName.trim());
+              setProjectRenameValue(activeProject.name);
+              setRenamingProject((v) => !v);
             }}
             title="Rename Project"
             aria-label="Rename Project"
@@ -212,6 +219,40 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             </button>
           )}
         </div>
+
+        {renamingProject && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (projectRenameValue.trim()) {
+                onRenameProject(activeProject.id, projectRenameValue.trim());
+                setRenamingProject(false);
+              }
+            }}
+            className="cyber-panel-enter flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-white dark:bg-[#0d1424] p-1.5"
+          >
+            <input
+              autoFocus
+              value={projectRenameValue}
+              onChange={(e) => setProjectRenameValue(e.target.value)}
+              placeholder="Project name..."
+              className="min-w-0 flex-1 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 px-2 py-1 text-xs outline-none"
+            />
+            <button
+              type="submit"
+              className="cyber-3d-btn cyber-3d-cyan-active rounded border border-cyan-500/45 bg-cyan-500/20 px-2 py-1 text-[10px] font-semibold text-cyan-700 dark:text-cyan-200 cursor-pointer"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenamingProject(false)}
+              className="cyber-3d-btn rounded px-1.5 py-1 text-[10px] text-slate-500 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
 
         {showNewProject && (
           <form
@@ -375,6 +416,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         ref={filesInputRef}
         type="file"
         multiple
+        accept="image/*,.xml,.txt,.html,.htm,.css,.js,.mjs,.jsx,.ts,.tsx,.java,.kt,.kts,.py,.sql,.json,.md,.zip"
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) onImportFiles(e.target.files);
@@ -570,7 +612,10 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             ) : (
               <>
                 <div>
-                  Lang: {(infoNode.language || 'text').toUpperCase()} · {infoStats.lines} lines · {infoStats.bytes} B ({(infoStats.bytes / 1024).toFixed(2)} KB)
+                  Lang: {(infoNode.language || 'text').toUpperCase()} · {infoStats.lines} lines · {infoStats.words} words · {infoStats.bytes} B ({(infoStats.bytes / 1024).toFixed(2)} KB)
+                </div>
+                <div>
+                  Encoding: {infoStats.encoding} · Line endings: {infoStats.lineEnding}
                 </div>
                 <div>
                   Diagnostics: {infoStats.errors} error(s) · {infoStats.warnings} warning(s)

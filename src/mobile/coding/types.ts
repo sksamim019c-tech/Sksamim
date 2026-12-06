@@ -76,6 +76,14 @@ export interface StudioProject {
   updatedAt: number;
 }
 
+export interface ReferenceImageItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  addedAt: number;
+}
+
 export interface ProposedFilePatch {
   path: string;
   language: LanguageId;
@@ -91,6 +99,7 @@ export interface CodingMessage {
   error?: boolean;
   clarificationNeeded?: boolean;
   proposedFiles?: ProposedFilePatch[];
+  images?: Array<{ name: string; dataUrl: string }>;
 }
 
 export interface TerminalEntry {
@@ -146,6 +155,19 @@ export interface TerminalAiPlan {
   discovery?: TerminalDiscoveryResult | null;
 }
 
+export interface TermuxSession {
+  id: string;
+  title: string;
+  cwd: string;
+  entries: TerminalEntry[];
+  commandHistory: string[];
+  running: boolean;
+  planning: boolean;
+  pendingPlan: TerminalAiPlan | null;
+  aiMode: 'natural' | 'shell';
+  createdAt: number;
+}
+
 export interface TerminalDownloadItem {
   id: string;
   label: string;
@@ -179,6 +201,8 @@ export interface CodeDiagnostic {
 
 export interface StudioVoiceSettings {
   continuousLoop: boolean;
+  voiceInputMode?: 'push-to-talk' | 'continuous';
+  reviewBeforeSend?: boolean;
   speakReplies: boolean;
   language: 'en-US' | 'en-IN' | 'hi-IN' | 'bn-IN' | 'auto';
   noiseSuppression: boolean;
@@ -241,6 +265,8 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   aiModel: 'auto',
   voice: {
     continuousLoop: false,
+    voiceInputMode: 'push-to-talk',
+    reviewBeforeSend: false,
     speakReplies: true,
     language: 'en-US',
     noiseSuppression: true,

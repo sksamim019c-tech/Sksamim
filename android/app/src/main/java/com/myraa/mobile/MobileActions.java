@@ -230,11 +230,12 @@ public final class MobileActions {
         return;
       }
       if ("whatsapp_message".equals(action)) { message(id, args.optString("recipient"), args.optString("message")); return; }
+      if ("dial_call".equals(action)) { dialNumber(id, args.optString("recipient", args.optString("phone", ""))); return; }
       if ("device_status".equals(action)) { reportDeviceStatus(id, args.optString("target", "all")); return; }
       if ("set_alarm".equals(action)) { setAlarmOrTimer(id, args); return; }
       if ("open_settings".equals(action)) { openSettingsPanel(id, args.optString("panel", "main")); return; }
       if ("open_url".equals(action)) { openOfficialUrl(id, args); return; }
-      finish(id, "unsupported", "Supported actions: open an app, open official links, search YouTube or web, check device status, set alarm/timer, open Android settings, and prepare WhatsApp drafts.");
+      finish(id, "unsupported", "Supported actions: open an app, open official links, search YouTube or web, dial a call, check device status, set alarm/timer, open Android settings, and prepare WhatsApp drafts.");
     } catch (IllegalArgumentException e) {
       finish(id, "invalid", e.getMessage());
     } catch (Exception e) {
@@ -357,6 +358,61 @@ public final class MobileActions {
     }
     finish(id, opened ? "opened" : "unavailable",
       opened ? "Opened " + label + " settings." : "Android could not open " + label + " settings.");
+  }
+
+  private void dialNumber(String id, String recipientInput) {
+    String clean = recipientInput == null ? "" : recipientInput.trim();
+    if (clean.isEmpty()) {
+      boolean opened = launcher.open(new Intent(Intent.ACTION_DIAL));
+      finish(id, opened ? "opened" : "unavailable",
+        opened ? "Opened the Phone dialer." : "No phone dialer app is available on this device.");
+      return;
+    }
+    if (clean.length() > 100) {
+      finish(id, "invalid", "Specify a valid phone number or contact name to call.");
+      return;
+    }
+    if (clean.matches("\\+?[0-9 ()*#-]{3,32}")) {
+      String tel = clean.replaceAll("[ ()-]", "");
+      boolean opened = launcher.open(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(tel))));
+      finish(id, opened ? "opened" : "unavailable",
+        opened ? "Dialer opened for " + tel + ". Confirm and tap Call to start." : "No dialer app available.");
+      return;
+    }
+    if (contacts.needsPermission() && activity.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+      if (pending != null) { finish(id, "busy", "Finish the current contact selection first."); return; }
+      pendingId = id;
+      pending = () -> dialNumber(id, clean);
+      activity.requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, CONTACTS_REQUEST);
+      return;
+    }
+    List<Recipient> matches = contacts.find(clean);
+    if (matches.isEmpty()) {
+      finish(id, "not_found", "No saved contact matched \"" + clean + "\". Provide a phone number or exact contact name.");
+      return;
+    }
+    if (matches.size() == 1) {
+      Recipient r = matches.get(0);
+      boolean opened = launcher.open(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("+" + r.phone))));
+      finish(id, opened ? "opened" : "unavailable",
+        opened ? "Dialer opened for " + r.name + " (+" + r.phone + ")." : "No dialer app available.");
+      return;
+    }
+    if (chooser != null) { finish(id, "busy", "Choose the contact from the current list first."); return; }
+    String[] labels = new String[matches.size()];
+    for (int i = 0; i < labels.length; i++) labels[i] = matches.get(i).name + " · +" + matches.get(i).phone;
+    chooserId = id;
+    chooser = new AlertDialog.Builder(activity).setTitle("Call which " + clean + "?")
+      .setItems(labels, (d, index) -> {
+        chooser = null;
+        Recipient chosen = matches.get(index);
+        boolean opened = launcher.open(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("+" + chosen.phone))));
+        finish(id, opened ? "opened" : "unavailable",
+          opened ? "Dialer opened for " + chosen.name + " (+" + chosen.phone + ")." : "No dialer app available.");
+      })
+      .setNegativeButton("Cancel", (d, w) -> { chooser = null; finish(id, "cancelled", "Call cancelled."); })
+      .setOnCancelListener(d -> { chooser = null; finish(id, "cancelled", "Call cancelled."); })
+      .show();
   }
 
   private void openOfficialUrl(String id, JSONObject args) {

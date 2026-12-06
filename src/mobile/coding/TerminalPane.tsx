@@ -12,6 +12,7 @@ import {
   Minimize2,
   Package,
   Play,
+  Plus,
   ShieldCheck,
   Sparkles,
   Square,
@@ -51,6 +52,11 @@ interface TerminalPaneProps {
   onToggleTerminalVoice?: () => void;
   onExplainError?: (entry: TerminalEntry) => void;
   onLaunchTermux?: (command: string) => void;
+  sessions?: Array<{ id: string; title: string; running?: boolean; planning?: boolean }>;
+  activeSessionId?: string;
+  onSelectSession?: (id: string) => void;
+  onNewSession?: () => void;
+  onCloseSession?: (id: string) => void;
 }
 
 type TerminalSubTab = 'shell' | 'history' | 'toolchains';
@@ -80,6 +86,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onToggleTerminalVoice,
   onExplainError,
   onLaunchTermux,
+  sessions = [],
+  activeSessionId = '',
+  onSelectSession,
+  onNewSession,
+  onCloseSession,
 }) => {
   const [input, setInput] = useState('');
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
@@ -131,11 +142,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-950 text-slate-100 font-mono">
-      {/* Terminal Header */}
+      {/* TERMUX Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 bg-[#050811] px-3 py-1.5 shrink-0">
         <div className="flex items-center gap-2 text-xs min-w-0">
           <Terminal size={13} className="text-cyan-400 shrink-0" />
-          <span className="font-semibold text-slate-200 whitespace-nowrap">AI Termux</span>
+          <span className="font-bold tracking-wider text-cyan-200 whitespace-nowrap">TERMUX</span>
           <span className="text-[11px] text-slate-400 truncate max-w-[140px]">
             ~/{slug}/{cwd}
           </span>
@@ -181,8 +192,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <button
             type="button"
             onClick={onClearTerminal}
-            title="Clear Terminal"
-            aria-label="Clear Terminal"
+            title="Clear TERMUX"
+            aria-label="Clear TERMUX"
             className="cyber-3d-btn rounded-lg border border-white/10 bg-[#0c1322] p-1 text-slate-400 hover:text-white cursor-pointer"
           >
             <Trash2 size={12} />
@@ -191,7 +202,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               type="button"
               onClick={onToggleMaximize}
-              title={isMaximized ? 'Restore terminal' : 'Maximize terminal'}
+              title={isMaximized ? 'Restore TERMUX' : 'Maximize TERMUX'}
               className="cyber-3d-btn rounded-lg border border-white/10 bg-[#0c1322] p-1 text-slate-400 hover:text-white cursor-pointer"
             >
               {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
@@ -201,7 +212,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               type="button"
               onClick={onMinimize}
-              title="Minimize terminal panel"
+              title="Minimize TERMUX panel"
               className="cyber-3d-btn rounded-lg border border-white/10 bg-[#0c1322] px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-white cursor-pointer"
             >
               Hide
@@ -209,6 +220,63 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           )}
         </div>
       </div>
+
+      {/* Multi-Session TERMUX Tabs */}
+      {sessions.length > 0 && (
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-white/10 bg-[#04070f] px-2.5 py-1 text-[10px] shrink-0">
+          {sessions.map((s) => {
+            const isActive = s.id === activeSessionId;
+            return (
+              <div
+                key={s.id}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 shrink-0 ${
+                  isActive
+                    ? 'border-cyan-500/55 bg-cyan-500/18 text-cyan-200'
+                    : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectSession?.(s.id)}
+                  className="inline-flex items-center gap-1 cursor-pointer font-semibold"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      s.running || s.planning
+                        ? 'bg-amber-400 animate-pulse'
+                        : isActive
+                          ? 'bg-cyan-400'
+                          : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>{s.title}</span>
+                </button>
+                {sessions.length > 1 && onCloseSession && (
+                  <button
+                    type="button"
+                    onClick={() => onCloseSession(s.id)}
+                    aria-label={`Close ${s.title}`}
+                    className="text-slate-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {onNewSession && (
+            <button
+              type="button"
+              onClick={onNewSession}
+              title="Open another TERMUX session"
+              className="cyber-3d-btn inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 cursor-pointer shrink-0"
+            >
+              <Plus size={10} />
+              <span>New Termux</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Sub-navigation Strip */}
       <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#070b15] px-3 py-1 text-[10px] shrink-0">
@@ -393,7 +461,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 text-xs leading-relaxed space-y-1.5">
           {entries.length === 0 ? (
             <div className="text-slate-400 space-y-1">
-              <p>DARK MASK AI Termux Ready. Speak or type naturally (e.g. &ldquo;Install chart.js&rdquo;, &ldquo;Install Python&rdquo;, &ldquo;Fix syntax errors&rdquo;) or run shell commands.</p>
+              <p>DARK MASK AI TERMUX Ready. Speak or type naturally (e.g. &ldquo;Install chart.js&rdquo;, &ldquo;Install Python&rdquo;, &ldquo;Fix syntax errors&rdquo;) or run shell commands.</p>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {['install chart.js', 'install python', 'search state management', 'lint'].map((ex) => (
                   <button

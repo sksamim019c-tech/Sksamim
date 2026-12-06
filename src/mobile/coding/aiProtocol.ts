@@ -535,6 +535,12 @@ export function buildSpokenCodingSummary(replyText: string): string {
   return withoutBlocks.slice(0, 1400);
 }
 
+export interface CodingImageInput {
+  name?: string;
+  mimeType?: string;
+  dataUrl: string;
+}
+
 export async function requestCodingAssistant(params: {
   id: string;
   prompt: string;
@@ -543,6 +549,7 @@ export async function requestCodingAssistant(params: {
   model: string;
   language: string;
   speakReply: boolean;
+  images?: CodingImageInput[];
   onChunk?: (partial: string) => void;
 }): Promise<{ text: string; viaNative: boolean }> {
   const bridge = getMobileBridge();
@@ -563,6 +570,7 @@ export async function requestCodingAssistant(params: {
       context: params.context,
       model: params.model,
       language: params.language,
+      images: (params.images || []).slice(0, 4),
     }),
   });
 
@@ -574,4 +582,125 @@ export async function requestCodingAssistant(params: {
     text: String(payload.text || '').trim(),
     viaNative: false,
   };
+}
+
+export interface NluWorkspaceAction {
+  action:
+    | 'open_terminal_window'
+    | 'show_split_files'
+    | 'open_file'
+    | 'open_preview'
+    | 'open_browser_preview'
+    | 'run_code'
+    | 'fix_error'
+    | 'build_project'
+    | 'export_zip'
+    | 'create_project'
+    | 'open_project'
+    | 'open_voice_call'
+    | 'clarify'
+    | 'chat_or_code';
+  targetPath?: string;
+  secondaryPath?: string;
+  projectName?: string;
+  template?: string;
+  clarificationQuestion?: string;
+  explanation: string;
+}
+
+/**
+ * Deterministic instant NLU matching for workspace orchestration phrases (English, Hindi, Hinglish, Bengali)
+ * with server AI classification fallback for free-form workspace commands.
+ */
+export async function resolveNaturalLanguageWorkspaceAction(
+  rawPrompt: string,
+  project: StudioProject,
+  projects: StudioProject[],
+): Promise<NluWorkspaceAction> {
+  const q = rawPrompt.trim();
+  const lower = q.toLowerCase();
+  const files = project.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'));
+
+  if (/open\s+(?:another|new|second|extra)\s+(?:terminal|termux)(?:\s+(?:window|tab|session))?|naya\s+(?:terminal|termux)|new\s+termux/i.test(lower)) {
+    return {
+      action: 'open_terminal_window',
+      explanation: 'Opening a fresh TERMUX session tab with independent shell state.',
+    };
+  }
+
+  if (/(?:show|open|view|compare)\s+(?:two|2)\s+files?\s+side\s+by\s+side|split\s+(?:editor|files?)|do\s+files?\s+side\s+by\s+side/i.test(lower)) {
+    const primary = project.activePath || files[0]?.path;
+    const secondary = files.find((f) => f.path !== primary)?.path || primary;
+    return {
+      action: 'show_split_files',
+      targetPath: primary,
+      secondaryPath: secondary,
+      explanation: `Opening dual side-by-side editor (${primary || 'primary'} | ${secondary || 'secondary'}).`,
+    };
+  }
+
+  if (/open\s+browser\s+preview|browser\s+me\s+preview|detached\s+preview/i.test(lower)) {
+    return {
+      action: 'open_browser_preview',
+      explanation: 'Expanding sandboxed Browser Preview window.',
+    };
+  }
+
+  if (/^(?:please\s+)?(?:open|show)\s+(?:the\s+)?(?:project\s+)?preview(?:\s+window)?$|^preview\s+(?:dikhao|kholo)$/i.test(lower)) {
+    return {
+      action: 'open_preview',
+      explanation: 'Opening Live Project Preview.',
+    };
+  }
+
+  if (/^(?:please\s+)?(?:run|execute)\s+(?:this|the|my)?\s*(?:code|project|app)$|^code\s+(?:chalao|run\s+karo)$/i.test(lower)) {
+    return {
+      action: 'run_code',
+      explanation: 'Running workspace execution checks and live preview.',
+    };
+  }
+
+  if (/^(?:please\s+)?build\s+(?:the|my)?\s*project$|^project\s+build\s+karo$/i.test(lower)) {
+    return {
+      action: 'build_project',
+      explanation: 'Bundling deployable workspace artifacts into dist/.',
+    };
+  }
+
+  if (/^(?:export|download)\s+(?:project|zip)$/i.test(lower)) {
+    return {
+      action: 'export_zip',
+      explanation: 'Exporting workspace ZIP bundle.',
+    };
+  }
+
+  // Only invoke server classifier when prompt looks like a short workspace/window command
+  const looksLikeNavCommand =
+    q.length <= 90 &&
+    /\b(?:open|show|switch|close|run|build|export|split|termux|terminal|preview|project|file|kholo|dikhao|chalao)\b/i.test(lower) &&
+    !/\b(?:create\s+(?:a|an)\s+(?:website|app|game|dashboard|login|page)|write|generate|refactor|add\s+a\s+button|change\s+color)\b/i.test(lower);
+
+  if (!looksLikeNavCommand || getMobileBridge()?.codingChat) {
+    return { action: 'chat_or_code', explanation: '' };
+  }
+
+  try {
+    const res = await fetch('/api/coding/nlu-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: q,
+        files: files.map((f) => f.path),
+        projects: projects.map((p) => p.name),
+      }),
+    });
+    if (!res.ok) return { action: 'chat_or_code', explanation: '' };
+    const payload = await res.json().catch(() => null);
+    if (payload?.ok && payload.result?.action) {
+      return payload.result as NluWorkspaceAction;
+    }
+  } catch {
+    /* ignore NLU classification fallback errors and proceed with regular chat */
+  }
+  return { action: 'chat_or_code', explanation: '' };
 }

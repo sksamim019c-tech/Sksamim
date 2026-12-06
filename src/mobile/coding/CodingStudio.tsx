@@ -38,6 +38,7 @@ import {
   executeOfficeWorkspaceAction,
   extractWorkspaceOperations,
   requestCodingAssistant,
+  resolveNaturalLanguageWorkspaceAction,
   type OfficeToolExecutionHooks,
   type WorkspaceOperations,
 } from './aiProtocol';
@@ -78,6 +79,7 @@ import type {
   PreviewConsoleLine,
   ProjectTemplateId,
   ProposedFilePatch,
+  ReferenceImageItem,
   StudioProject,
   StudioSettings,
   StudioVoiceSettings,
@@ -85,6 +87,7 @@ import type {
   TerminalDownloadItem,
   TerminalEntry,
   TerminalInstallRecord,
+  TermuxSession,
   VoiceConversationPhase,
 } from './types';
 import {
@@ -94,10 +97,10 @@ import {
 } from './voiceController';
 import { VoiceCallPane } from './VoiceCallPane';
 import {
+  buildPreviewHtmlFromProject,
   exportProjectAsZip,
   exportSingleProjectFile,
   exportStandaloneHtmlBundle,
-  importLocalFilesIntoProject,
   importZipToProject,
   parsePackageDependencies,
 } from './zipService';
@@ -128,6 +131,52 @@ function formatCallDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function createTermuxSession(index = 1): TermuxSession {
+  return {
+    id: `termux_${makeNodeId()}`,
+    title: `Termux ${index}`,
+    cwd: '',
+    entries: [
+      createTerminalEntry(
+        'info',
+        `DARK MASK AI TERMUX Session ${index} initialized. Type "help" for commands or ask in natural language.`,
+      ),
+    ],
+    commandHistory: [],
+    running: false,
+    planning: false,
+    pendingPlan: null,
+    aiMode: 'natural',
+    createdAt: Date.now(),
+  };
+}
+
+function readImageFileToReferenceItem(file: File): Promise<ReferenceImageItem | null> {
+  return new Promise((resolve) => {
+    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type) || file.size > 8 * 1024 * 1024) {
+      resolve(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl.startsWith('data:image/')) {
+        resolve(null);
+        return;
+      }
+      resolve({
+        id: makeNodeId(),
+        name: file.name || 'reference.png',
+        mimeType: file.type || 'image/png',
+        dataUrl,
+        addedAt: Date.now(),
+      });
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
 }
 
 export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
@@ -163,6 +212,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [showAssistantDesktop, setShowAssistantDesktop] = useState(true);
   const [showPreviewSplitDesktop, setShowPreviewSplitDesktop] = useState(true);
   const [showTerminalDesktop, setShowTerminalDesktop] = useState(false);
+  const [splitEditorPath, setSplitEditorPath] = useState<string | null>(null);
+  const [browserWindowOpen, setBrowserWindowOpen] = useState(false);
+  const [browserViewportMode, setBrowserViewportMode] = useState<'desktop' | 'mobile'>('desktop');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
 
@@ -171,27 +223,59 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const runtimeLogsRef = useRef(runtimeLogs);
   runtimeLogsRef.current = runtimeLogs;
 
-  // Editor & Terminal runtime state
+  // Editor & Multi-Session TERMUX runtime state
   const [selectedCode, setSelectedCode] = useState('');
-  const [cwd, setCwd] = useState('');
-  const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([
-    createTerminalEntry(
-      'info',
-      'DARK MASK AI Developer Terminal initialized. Type "help" for commands.',
-    ),
+  const [termuxSessions, setTermuxSessions] = useState<TermuxSession[]>(() => [
+    createTermuxSession(1),
   ]);
-  const [terminalRunning, setTerminalRunning] = useState(false);
+  const [activeTermuxId, setActiveTermuxId] = useState<string>('');
+  const termuxSessionsRef = useRef(termuxSessions);
+  termuxSessionsRef.current = termuxSessions;
+  const activeTermuxSession = useMemo<TermuxSession>(() => {
+    return (
+      termuxSessions.find((s) => s.id === activeTermuxId) ||
+      termuxSessions[0]
+    );
+  }, [termuxSessions, activeTermuxId]);
+  const activeTermuxIdRef = useRef(activeTermuxSession.id);
+  activeTermuxIdRef.current = activeTermuxSession.id;
+  const cwd = activeTermuxSession.cwd;
+  const terminalEntries = activeTermuxSession.entries;
+  const terminalRunning = activeTermuxSession.running;
+  const terminalAiMode = activeTermuxSession.aiMode === 'natural';
+  const terminalPlanning = activeTermuxSession.planning;
+  const pendingTerminalPlan = activeTermuxSession.pendingPlan;
+
+  const updateTermuxSession = useCallback(
+    (sessionId: string, updater: (prev: TermuxSession) => TermuxSession) => {
+      setTermuxSessions((prev) => prev.map((s) => (s.id === sessionId ? updater(s) : s)));
+    },
+    [],
+  );
+
+  const workerAbortMapRef = useRef<Record<string, (() => void) | null>>({});
   const workerAbortRef = useRef<(() => void) | null>(null);
-  const [terminalAiMode, setTerminalAiMode] = useState(true);
-  const [terminalPlanning, setTerminalPlanning] = useState(false);
-  const [pendingTerminalPlan, setPendingTerminalPlan] = useState<TerminalAiPlan | null>(null);
+  workerAbortRef.current = () => {
+    workerAbortMapRef.current[activeTermuxIdRef.current]?.();
+  };
   const [terminalDownloads, setTerminalDownloads] = useState<TerminalDownloadItem[]>([]);
   const [terminalInstallHistory, setTerminalInstallHistory] = useState<TerminalInstallRecord[]>([]);
   const [terminalMicActive, setTerminalMicActive] = useState(false);
 
+  // Multimodal upload & duplicate overwrite confirmation state
+  const [referenceImages, setReferenceImages] = useState<ReferenceImageItem[]>([]);
+  const referenceImagesRef = useRef(referenceImages);
+  referenceImagesRef.current = referenceImages;
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    files: Array<{ path: string; content: string }>;
+    duplicates: string[];
+    inspectWithAi: boolean;
+  } | null>(null);
+
   // Independent AI Chat & Speech Turn state
   const [aiBusy, setAiBusy] = useState(false);
   const [streamingReply, setStreamingReply] = useState('');
+  const [draftVoiceText, setDraftVoiceText] = useState<string | null>(null);
   const activeReqIdRef = useRef<string | null>(null);
   const speakOnReplyRef = useRef(false);
   const autoFixAttemptedRef = useRef(false);
@@ -206,13 +290,19 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [clarificationPrompt, setClarificationPrompt] = useState<string | null>(null);
 
   const browserRecRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const browserVadRef = useRef<BrowserMicMonitor | null>(null);
   const terminalVoiceTargetRef = useRef(false);
   const ttsTailUntilRef = useRef(0);
   const speechGuardLockRef = useRef(false);
   const lastVoiceTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
-  const continuousLoopRef = useRef(studioState.settings.voice.continuousLoop);
-  continuousLoopRef.current = studioState.settings.voice.continuousLoop;
+  const continuousLoopRef = useRef(
+    studioState.settings.voice.continuousLoop ||
+      studioState.settings.voice.voiceInputMode === 'continuous',
+  );
+  continuousLoopRef.current =
+    studioState.settings.voice.continuousLoop ||
+    studioState.settings.voice.voiceInputMode === 'continuous';
 
   // Live Duplex AI Voice Call Session state (persists across Office section tabs)
   const audioSessionRef = useRef<MyraaAudioSession | null>(null);
@@ -622,7 +712,32 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     [showToast, updateProject],
   );
 
-  // Send AI Coding prompt (native bridge OR Express /api/coding-studio/chat)
+  const handleNewTermuxSession = useCallback(() => {
+    const nextIdx = termuxSessionsRef.current.length + 1;
+    const created = createTermuxSession(nextIdx);
+    setTermuxSessions((prev) => [...prev, created]);
+    setActiveTermuxId(created.id);
+    setActiveSection('ide');
+    setMaximizedPane('none');
+    setShowTerminalDesktop(true);
+    setMobilePane('terminal');
+    showToast(`Opened ${created.title}`);
+    return created;
+  }, [showToast]);
+
+  const handleCloseTermuxSession = useCallback((id: string) => {
+    workerAbortMapRef.current[id]?.();
+    setTermuxSessions((prev) => {
+      if (prev.length <= 1) return prev;
+      const remaining = prev.filter((s) => s.id !== id);
+      if (activeTermuxIdRef.current === id && remaining.length > 0) {
+        setActiveTermuxId(remaining[0].id);
+      }
+      return remaining;
+    });
+  }, []);
+
+  // Send AI Coding prompt (native bridge OR Express /api/coding-studio/chat) + NLU Workspace Actions
   const handleSendCodingPrompt = useCallback(
     async (rawText: string, source: 'text' | 'voice' = 'text', isAutoFixPass = false) => {
       const prompt = rawText.trim();
@@ -637,6 +752,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
         stateRef.current.projects[0];
       const historySnapshot = stateRef.current.chatsByProject[project.id] || [];
+      const attachedImages = isAutoFixPass ? [] : [...referenceImagesRef.current];
 
       const userMsg: CodingMessage = {
         id: makeNodeId(),
@@ -644,10 +760,148 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         text: prompt,
         at: Date.now(),
         source,
+        images: attachedImages.length
+          ? attachedImages.map((img) => ({ name: img.name, dataUrl: img.dataUrl }))
+          : undefined,
       };
       appendChatMessages(project.id, userMsg);
       if (source === 'voice') {
         appendCallTranscriptChunk('user', prompt);
+      }
+
+      // Check bounded Android dialer action + Natural Language Workspace Action Engine first
+      if (!isAutoFixPass && attachedImages.length === 0) {
+        const callMatch = prompt.match(/^(?:call|dial|phone)\s+([a-zA-Z0-9+\-\s().]{2,36})$/i);
+        if (callMatch && bridge?.mobileAction) {
+          const recipient = callMatch[1].trim();
+          bridge.mobileAction(
+            `dial_${makeNodeId()}`,
+            'mobile_action',
+            JSON.stringify({ action: 'dial_call', recipient }),
+          );
+          const reply = `Opening Android phone dialer for "${recipient}".`;
+          appendChatMessages(project.id, {
+            id: makeNodeId(),
+            role: 'model',
+            text: reply,
+            at: Date.now(),
+          });
+          setVoicePhase('idle');
+          if (source === 'voice' || stateRef.current.settings.voice.speakReplies) {
+            speakCodingAnswer(reply);
+          }
+          return;
+        }
+
+        const nlu = await resolveNaturalLanguageWorkspaceAction(
+          prompt,
+          project,
+          stateRef.current.projects,
+        );
+
+        if (nlu.action !== 'chat_or_code') {
+          let actionReply = nlu.explanation || 'Completed workspace action.';
+          if (nlu.action === 'open_terminal_window') {
+            const created = handleNewTermuxSession();
+            actionReply = `${nlu.explanation || 'Opened new TERMUX tab:'} (${created.title})`;
+          } else if (nlu.action === 'show_split_files') {
+            const files = project.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'));
+            const primary = nlu.targetPath || project.activePath || files[0]?.path || null;
+            const secondary =
+              nlu.secondaryPath && nlu.secondaryPath !== primary
+                ? nlu.secondaryPath
+                : files.find((f) => f.path !== primary)?.path || primary;
+            if (primary) {
+              updateProject(project.id, (prev) => ({
+                ...prev,
+                openPaths: prev.openPaths.includes(primary) ? prev.openPaths : [...prev.openPaths, primary],
+                activePath: primary,
+              }));
+            }
+            if (secondary) {
+              setSplitEditorPath(secondary);
+            }
+            setActiveSection('ide');
+            setMaximizedPane('none');
+            setMobilePane('editor');
+            actionReply = `Opened dual side-by-side editor (${primary || 'primary'} | ${secondary || 'secondary'}).`;
+          } else if (nlu.action === 'open_file' && nlu.targetPath) {
+            const matched = project.nodes.find(
+              (n) =>
+                n.kind === 'file' &&
+                (n.path === nlu.targetPath ||
+                  n.name.toLowerCase() === nlu.targetPath!.toLowerCase()),
+            );
+            if (matched) {
+              updateProject(project.id, (prev) => ({
+                ...prev,
+                openPaths: prev.openPaths.includes(matched.path)
+                  ? prev.openPaths
+                  : [...prev.openPaths, matched.path],
+                activePath: matched.path,
+              }));
+              setActiveSection('ide');
+              setMobilePane('editor');
+              actionReply = `Opened ${matched.path} in the code editor.`;
+            } else {
+              actionReply = `Could not find "${nlu.targetPath}" in this project. Available files: ${project.nodes
+                .filter((n) => n.kind === 'file')
+                .slice(0, 6)
+                .map((n) => n.path)
+                .join(', ')}`;
+            }
+          } else if (nlu.action === 'open_preview') {
+            setActiveSection('ide');
+            setMaximizedPane('none');
+            setShowPreviewSplitDesktop(true);
+            setMobilePane('preview');
+          } else if (nlu.action === 'open_browser_preview') {
+            setBrowserWindowOpen(true);
+          } else if (nlu.action === 'open_voice_call') {
+            setActiveSection('voice-call');
+          } else if (nlu.action === 'open_project' && nlu.projectName) {
+            const foundProj = stateRef.current.projects.find((p) =>
+              p.name.toLowerCase().includes(nlu.projectName!.toLowerCase()),
+            );
+            if (foundProj) {
+              setStudioState((prev) => ({
+                ...prev,
+                activeProjectId: foundProj.id,
+                recentProjectIds: [
+                  foundProj.id,
+                  ...prev.recentProjectIds.filter((id) => id !== foundProj.id),
+                ].slice(0, 8),
+              }));
+              actionReply = `Switched active workspace to "${foundProj.name}".`;
+            } else {
+              actionReply = `No saved project matched "${nlu.projectName}".`;
+            }
+          } else if (nlu.action === 'run_code') {
+            quickActionRef.current('run');
+          } else if (nlu.action === 'build_project') {
+            quickActionRef.current('build');
+          } else if (nlu.action === 'export_zip') {
+            void exportProjectAsZip(project).then((res) => showToast(res.message));
+          } else if (nlu.action === 'clarify') {
+            actionReply =
+              nlu.clarificationQuestion ||
+              'Could you clarify which file, command, or screen you want me to work on?';
+            setClarificationPrompt(actionReply);
+          }
+
+          appendChatMessages(project.id, {
+            id: makeNodeId(),
+            role: 'model',
+            text: actionReply,
+            at: Date.now(),
+            clarificationNeeded: nlu.action === 'clarify',
+          });
+          setVoicePhase('idle');
+          if (source === 'voice' || stateRef.current.settings.voice.speakReplies) {
+            speakCodingAnswer(actionReply);
+          }
+          return;
+        }
       }
 
       const reqId = `code_${makeNodeId()}`;
@@ -663,7 +917,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       const context = buildWorkspaceContext(
         project,
         selectedCode,
-        terminalEntries.slice(-8).map((e) => e.text),
+        activeTermuxSession.entries.slice(-8).map((e) => e.text),
         runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
       );
 
@@ -676,6 +930,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             model: stateRef.current.settings.aiModel,
             language: stateRef.current.settings.voice.language,
             speakReply: false,
+            images: attachedImages.slice(0, 4).map((img) => ({
+              name: img.name,
+              mimeType: img.mimeType,
+              dataUrl: img.dataUrl,
+            })),
             history: historySnapshot
               .filter((m) => m.role === 'user' || m.role === 'model')
               .slice(-14)
@@ -694,6 +953,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           model: stateRef.current.settings.aiModel,
           language: stateRef.current.settings.voice.language,
           speakReply: speakOnReplyRef.current,
+          images: attachedImages.slice(0, 4).map((img) => ({
+            name: img.name,
+            mimeType: img.mimeType,
+            dataUrl: img.dataUrl,
+          })),
         });
         if (activeReqIdRef.current !== reqId) return;
         activeReqIdRef.current = null;
@@ -730,21 +994,24 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }
     },
     [
+      activeTermuxSession.entries,
       aiBusy,
       appendCallTranscriptChunk,
       appendChatMessages,
       applyAiResponseAndVerify,
       bridge,
+      handleNewTermuxSession,
       selectedCode,
+      showToast,
       speakCodingAnswer,
-      terminalEntries,
+      updateProject,
     ],
   );
 
   const sendPromptRef = useRef(handleSendCodingPrompt);
   sendPromptRef.current = handleSendCodingPrompt;
 
-  // Voice Input Starter (supports both Native Android SpeechRecognizer & Browser AEC+NS+VAD+WebSpeech)
+  // Voice Input Starter (supports Native Android SpeechRecognizer, Web Speech API, & Audio Transcribe fallback)
   const stopBrowserMic = useCallback(() => {
     try {
       browserRecRef.current?.stop();
@@ -752,6 +1019,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       /* ignore */
     }
     browserRecRef.current = null;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    mediaRecorderRef.current = null;
     browserVadRef.current?.stop();
     browserVadRef.current = null;
     setVoiceListening(false);
@@ -792,7 +1067,6 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return;
       }
 
-      setVoicePhase('understanding');
       if (terminalVoiceTargetRef.current) {
         terminalVoiceTargetRef.current = false;
         setTerminalMicActive(false);
@@ -800,9 +1074,22 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         void runTerminalRef.current(cleaned);
         return;
       }
+
+      // Optional Review-Before-Send mode puts transcript into Assistant input for inspection
+      if (stateRef.current.settings.voice.reviewBeforeSend) {
+        setDraftVoiceText(cleaned);
+        setVoicePhase('idle');
+        setActiveSection('ide');
+        setShowAssistantDesktop(true);
+        setMobilePane('assistant');
+        showToast('Voice transcript loaded into composer — review and press Send.');
+        return;
+      }
+
+      setVoicePhase('understanding');
       void sendPromptRef.current(cleaned, 'voice');
     },
-    [speakCodingAnswer],
+    [showToast, speakCodingAnswer],
   );
 
   const toggleCodingMic = useCallback(
@@ -812,6 +1099,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           bridge.stopCodingVoiceInput();
         }
         terminalVoiceTargetRef.current = false;
+        // If MediaRecorder fallback is actively recording, stopping triggers onstop transcription
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.stop();
+          return;
+        }
         stopBrowserMic();
         return;
       }
@@ -858,11 +1150,70 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       };
       const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!Ctor) {
+        // Fallback to MediaRecorder + /api/audio/transcribe when browser SpeechRecognition is missing
+        if (typeof MediaRecorder !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+          try {
+            const recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const chunks: Blob[] = [];
+            const mr = new MediaRecorder(recStream);
+            mr.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+            };
+            mr.onstop = async () => {
+              recStream.getTracks().forEach((t) => t.stop());
+              mediaRecorderRef.current = null;
+              monitor.stop();
+              browserVadRef.current = null;
+              setVoiceListening(false);
+              setVoicePartial('');
+              setVoiceLevel(0);
+              const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+              if (blob.size < 256) {
+                setVoicePhase('idle');
+                return;
+              }
+              setVoicePhase('processing');
+              try {
+                const reader = new FileReader();
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                  reader.onload = () => resolve(String(reader.result || ''));
+                  reader.onerror = () => reject(new Error('Audio read failed'));
+                  reader.readAsDataURL(blob);
+                });
+                const [, base64 = ''] = dataUrl.split(',');
+                const res = await fetch('/api/audio/transcribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    audioBase64: base64,
+                    mimeType: blob.type || 'audio/webm',
+                    language: stateRef.current.settings.voice.language,
+                  }),
+                });
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok || !payload?.text) {
+                  throw new Error(payload?.error || 'Could not transcribe audio.');
+                }
+                handleVoiceTranscript(String(payload.text), 0.9);
+              } catch (err: any) {
+                setVoicePhase('idle');
+                setVoiceError(err?.message || 'Audio transcription failed.');
+              }
+            };
+            mediaRecorderRef.current = mr;
+            mr.start();
+            setVoiceListening(true);
+            setVoicePartial('Recording audio... tap Stop when finished');
+            return;
+          } catch {
+            /* fall through to friendly message */
+          }
+        }
         terminalVoiceTargetRef.current = false;
         setTerminalMicActive(false);
         setVoicePhase('idle');
         setVoiceError(
-          'Push-to-talk speech recognition uses native Android SpeechRecognizer in the APK or Chrome/Edge Web Speech API.',
+          'Voice capture requires native Android SpeechRecognizer in the APK or a browser supporting Web Speech / MediaRecorder.',
         );
         monitor.stop();
         browserVadRef.current = null;
@@ -1092,14 +1443,30 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     return analyzeCodeDiagnostics(activeFile.content || '', activeFile.language || 'text');
   }, [activeFile]);
 
-  // Terminal Execution Helper (AI Natural Language + Direct Shell + Package Verification)
+  const splitSecondaryFile = useMemo(() => {
+    if (!splitEditorPath) return null;
+    return (
+      activeProject.nodes.find((n) => n.path === splitEditorPath && n.kind === 'file') || null
+    );
+  }, [activeProject.nodes, splitEditorPath]);
+
+  // Multi-Session TERMUX Execution Helper (AI Natural Language + Direct Shell + Package Verification)
   const executeRawTerminalCommand = useCallback(
-    async (cmd: string) => {
+    async (cmd: string, targetSessionId?: string) => {
+      const sessionId = targetSessionId || activeTermuxIdRef.current;
+      const sessionSnap =
+        termuxSessionsRef.current.find((s) => s.id === sessionId) || termuxSessionsRef.current[0];
+      const sessionCwd = sessionSnap?.cwd || '';
       const project =
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
         stateRef.current.projects[0];
 
-      setTerminalEntries((prev) => [...prev, createTerminalEntry('input', cmd, cwd)]);
+      updateTermuxSession(sessionId, (s) => ({
+        ...s,
+        entries: [...s.entries, createTerminalEntry('input', cmd, sessionCwd)],
+        commandHistory: [...s.commandHistory.slice(-49), cmd],
+        running: true,
+      }));
       setStudioState((prev) => ({
         ...prev,
         terminalHistoryByProject: {
@@ -1108,26 +1475,29 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         },
       }));
 
-      setTerminalRunning(true);
       try {
         const res = await runTerminalCommand(
           cmd,
           project,
-          cwd,
-          stateRef.current.terminalHistoryByProject[project.id] || [],
+          sessionCwd,
+          sessionSnap?.commandHistory || [],
           (abortFn) => {
-            workerAbortRef.current = abortFn;
+            workerAbortMapRef.current[sessionId] = abortFn;
           },
         );
-        setCwd(res.nextCwd);
-        if (res.clearTerminal) {
-          setTerminalEntries([]);
-        } else if (res.entries.length) {
-          setTerminalEntries((prev) => [
-            ...prev,
-            ...res.entries.map((e) => createTerminalEntry(e.kind, e.text, cwd, e.failedCommand)),
-          ]);
-        }
+        updateTermuxSession(sessionId, (s) => ({
+          ...s,
+          cwd: res.nextCwd,
+          entries: res.clearTerminal
+            ? []
+            : [
+                ...s.entries,
+                ...res.entries.map((e) =>
+                  createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand),
+                ),
+              ],
+          running: false,
+        }));
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
         }
@@ -1144,24 +1514,34 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           showToast(lastOut.text.split('\n')[0].slice(0, 90));
         }
       } finally {
-        workerAbortRef.current = null;
-        setTerminalRunning(false);
+        workerAbortMapRef.current[sessionId] = null;
+        updateTermuxSession(sessionId, (s) => ({ ...s, running: false }));
       }
     },
-    [cwd, showToast, updateProject],
+    [showToast, updateProject, updateTermuxSession],
   );
 
   const handleRunTerminalCommand = useCallback(
-    async (cmd: string) => {
+    async (cmd: string, targetSessionId?: string) => {
       const trimmed = cmd.trim();
       if (!trimmed) return;
+      const sessionId = targetSessionId || activeTermuxIdRef.current;
+      const sessionSnap =
+        termuxSessionsRef.current.find((s) => s.id === sessionId) || termuxSessionsRef.current[0];
+      const sessionCwd = sessionSnap?.cwd || '';
+      const useAi = sessionSnap ? sessionSnap.aiMode === 'natural' : true;
 
-      if (terminalAiMode && looksLikeNaturalLanguageTerminalPrompt(trimmed)) {
+      if (useAi && looksLikeNaturalLanguageTerminalPrompt(trimmed)) {
         const project =
           stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
           stateRef.current.projects[0];
 
-        setTerminalEntries((prev) => [...prev, createTerminalEntry('input', trimmed, cwd)]);
+        updateTermuxSession(sessionId, (s) => ({
+          ...s,
+          entries: [...s.entries, createTerminalEntry('input', trimmed, sessionCwd)],
+          commandHistory: [...s.commandHistory.slice(-49), trimmed],
+          planning: true,
+        }));
         setStudioState((prev) => ({
           ...prev,
           terminalHistoryByProject: {
@@ -1179,7 +1559,6 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         const termuxInstalled = declaredTermuxPackages.map((p) => p.name);
         const allInstalled = [...npmInstalled, ...pipInstalled, ...termuxInstalled];
 
-        setTerminalPlanning(true);
         try {
           const plan = await requestTerminalAiPlan(
             trimmed,
@@ -1187,43 +1566,57 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             allInstalled,
             stateRef.current.settings.aiModel,
           );
-          setTerminalPlanning(false);
+          updateTermuxSession(sessionId, (s) => ({ ...s, planning: false }));
 
           if (plan.requiresConfirmation || plan.action === 'search' || plan.action === 'clarify') {
-            setPendingTerminalPlan(plan);
-            setTerminalEntries((prev) => [
-              ...prev,
-              createTerminalEntry(
-                'info',
-                `AI Plan: ${plan.understoodIntent}${plan.commands.length ? ` → [awaiting confirmation: ${plan.commands.join(' && ')}]` : ''}`,
-              ),
-            ]);
+            updateTermuxSession(sessionId, (s) => ({
+              ...s,
+              pendingPlan: plan,
+              entries: [
+                ...s.entries,
+                createTerminalEntry(
+                  'info',
+                  `AI Plan: ${plan.understoodIntent}${plan.commands.length ? ` → [awaiting confirmation: ${plan.commands.join(' && ')}]` : ''}`,
+                ),
+              ],
+            }));
             return;
           }
 
           if (plan.commands.length > 0) {
-            setTerminalEntries((prev) => [
-              ...prev,
-              createTerminalEntry('info', `AI Assistant → ${plan.understoodIntent}`),
-            ]);
+            updateTermuxSession(sessionId, (s) => ({
+              ...s,
+              entries: [
+                ...s.entries,
+                createTerminalEntry('info', `AI Assistant → ${plan.understoodIntent}`),
+              ],
+            }));
             for (const subCmd of plan.commands) {
-              await executeRawTerminalCommand(subCmd);
+              await executeRawTerminalCommand(subCmd, sessionId);
             }
             return;
           }
         } catch (err: any) {
-          setTerminalPlanning(false);
-          setTerminalEntries((prev) => [
-            ...prev,
-            createTerminalEntry('stderr', err?.message || 'Could not plan AI terminal command.', cwd, trimmed),
-          ]);
+          updateTermuxSession(sessionId, (s) => ({
+            ...s,
+            planning: false,
+            entries: [
+              ...s.entries,
+              createTerminalEntry(
+                'stderr',
+                err?.message || 'Could not plan AI terminal command.',
+                sessionCwd,
+                trimmed,
+              ),
+            ],
+          }));
           return;
         }
       }
 
-      await executeRawTerminalCommand(trimmed);
+      await executeRawTerminalCommand(trimmed, sessionId);
     },
-    [cwd, declaredTermuxPackages, executeRawTerminalCommand, terminalAiMode],
+    [declaredTermuxPackages, executeRawTerminalCommand, updateTermuxSession],
   );
 
   const runTerminalRef = useRef(handleRunTerminalCommand);
@@ -1231,7 +1624,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
   const handleApproveTerminalPlan = useCallback(
     async (plan: TerminalAiPlan) => {
-      setPendingTerminalPlan(null);
+      const sessionId = activeTermuxIdRef.current;
+      updateTermuxSession(sessionId, (s) => ({ ...s, pendingPlan: null }));
       const pkgs = plan.packages.length ? plan.packages : [];
       const downloadIds = pkgs.map(() => makeNodeId());
 
@@ -1271,7 +1665,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       let failed = false;
       for (const cmdLine of plan.commands) {
         try {
-          await executeRawTerminalCommand(cmdLine);
+          await executeRawTerminalCommand(cmdLine, sessionId);
         } catch {
           failed = true;
         }
@@ -1281,32 +1675,39 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setTerminalDownloads((prev) =>
           prev.map((d) =>
             downloadIds.includes(d.id)
-              ? { ...d, progress: 100, status: failed ? 'failed' : 'installed' }
+              ? { ...d, progress: 100, status: failed ? 'failed' : 'completed' }
               : d,
           ),
         );
       }
 
       if (pkgs.length > 0) {
-        setTerminalInstallHistory((prev) => [
-          ...pkgs.map((pkg) => ({
-            id: makeNodeId(),
-            packageName: pkg,
-            manager: plan.packageManager,
-            action: (plan.action === 'remove' ? 'remove' : 'install') as 'install' | 'remove',
-            status: (failed ? 'failed' : 'success') as 'success' | 'failed',
-            at: Date.now(),
-            detail: plan.commands.join(' && '),
-          })),
-          ...prev,
-        ].slice(0, 40));
+        setTerminalInstallHistory((prev) =>
+          [
+            ...pkgs.map((pkg) => ({
+              id: makeNodeId(),
+              packageName: pkg,
+              manager: plan.packageManager,
+              action: (plan.action === 'remove' ? 'remove' : 'install') as 'install' | 'remove',
+              status: (failed ? 'failed' : plan.action === 'remove' ? 'removed' : 'installed') as
+                | 'installed'
+                | 'removed'
+                | 'failed',
+              at: Date.now(),
+              command: plan.commands.join(' && '),
+              note: plan.understoodIntent,
+            })),
+            ...prev,
+          ].slice(0, 40),
+        );
       }
     },
-    [executeRawTerminalCommand],
+    [executeRawTerminalCommand, updateTermuxSession],
   );
 
   const handleExplainTerminalError = useCallback(
     async (entry: TerminalEntry) => {
+      const sessionId = activeTermuxIdRef.current;
       const project =
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
         stateRef.current.projects[0];
@@ -1320,28 +1721,35 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         ...(diag.steps.length ? diag.steps.map((s, idx) => `  ${idx + 1}. ${s}`) : []),
         ...(diag.fixCommand ? [`Suggested command: ${diag.fixCommand}`] : []),
       ];
-      setTerminalEntries((prev) => [...prev, createTerminalEntry('info', lines.join('\n'))]);
+      updateTermuxSession(sessionId, (s) => ({
+        ...s,
+        entries: [...s.entries, createTerminalEntry('info', lines.join('\n'))],
+      }));
     },
-    [],
+    [updateTermuxSession],
   );
 
   const handleLaunchTermux = useCallback(
     (command: string) => {
+      const sessionId = activeTermuxIdRef.current;
       if (bridge?.launchTermuxCommand) {
         bridge.launchTermuxCommand(command);
         showToast('Launching native Termux session...');
         return;
       }
-      setTerminalEntries((prev) => [
-        ...prev,
-        createTerminalEntry(
-          'info',
-          `Native Termux launcher requires Android APK + com.termux installed. Prepared command:\n$ ${command}`,
-        ),
-      ]);
+      updateTermuxSession(sessionId, (s) => ({
+        ...s,
+        entries: [
+          ...s.entries,
+          createTerminalEntry(
+            'info',
+            `Native Termux launcher requires Android APK + com.termux installed. Prepared command:\n$ ${command}`,
+          ),
+        ],
+      }));
       showToast('Native Termux launch runs inside Android APK.');
     },
-    [bridge, showToast],
+    [bridge, showToast, updateTermuxSession],
   );
 
   // Project Controls
@@ -1388,25 +1796,112 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     }
   };
 
+  const commitUploadedTextFiles = useCallback(
+    (entries: Array<{ path: string; content: string }>, overwriteDuplicates: boolean, inspectWithAi: boolean) => {
+      if (!entries.length) return;
+      let importedCount = 0;
+      let firstImported: string | null = null;
+      updateProject(activeProject.id, (prev) => {
+        let nextNodes = [...prev.nodes];
+        let nextOpen = [...prev.openPaths];
+        for (const item of entries) {
+          const exists = nextNodes.some((n) => n.path === item.path);
+          if (exists && !overwriteDuplicates) continue;
+          nextNodes = upsertVirtualNode(nextNodes, item.path, 'file', item.content);
+          importedCount += 1;
+          if (!firstImported) firstImported = item.path;
+          if (!nextOpen.includes(item.path)) nextOpen.push(item.path);
+        }
+        return {
+          ...prev,
+          nodes: nextNodes,
+          openPaths: nextOpen,
+          activePath: firstImported || prev.activePath,
+          updatedAt: Date.now(),
+        };
+      });
+      if (importedCount > 0) {
+        showToast(`Imported ${importedCount} file(s) into "${activeProject.name}".`);
+        setActiveSection('ide');
+        setMobilePane('editor');
+        if (inspectWithAi) {
+          setShowAssistantDesktop(true);
+          setMobilePane('assistant');
+          setTimeout(() => {
+            void sendPromptRef.current(
+              `Inspect the ${importedCount} uploaded file(s) inside "${activeProject.name}", identify any bugs, encoding/XML/syntax issues or improvements, and return fixed FILE: updates.`,
+              'text',
+            );
+          }, 120);
+        }
+      } else {
+        showToast('Skipped duplicate files — existing project files kept unchanged.');
+      }
+    },
+    [activeProject.id, activeProject.name, showToast, updateProject],
+  );
+
   const handleImportFiles = async (files: FileList, inspectWithAi = false) => {
     try {
-      const nextProj = await importLocalFilesIntoProject(activeProject, files);
-      updateProject(activeProject.id, () => nextProj);
-      showToast(`Imported ${files.length} file(s) into "${activeProject.name}".`);
-      setActiveSection('ide');
-      setMobilePane('editor');
-      if (inspectWithAi) {
-        setShowAssistantDesktop(true);
-        setMobilePane('assistant');
-        setTimeout(() => {
-          void sendPromptRef.current(
-            `Inspect the ${files.length} uploaded file(s) inside "${activeProject.name}", identify any bugs or improvements, and return fixed FILE: updates.`,
-            'text',
+      const all = Array.from(files);
+      const imageFiles = all.filter((f) => /^image\/(png|jpe?g|webp|gif)$/i.test(f.type));
+      const zipFiles = all.filter((f) => f.name.toLowerCase().endsWith('.zip'));
+      const textFiles = all.filter(
+        (f) => !imageFiles.includes(f) && !zipFiles.includes(f),
+      );
+
+      if (imageFiles.length > 0) {
+        const converted = (
+          await Promise.all(imageFiles.slice(0, 4).map(readImageFileToReferenceItem))
+        ).filter((x): x is ReferenceImageItem => Boolean(x));
+        if (converted.length > 0) {
+          setReferenceImages((prev) => [...prev, ...converted].slice(0, 4));
+          showToast(
+            `Attached ${converted.length} reference image(s) for AI Visual Cloning & Preview Compare.`,
           );
-        }, 120);
+          if (inspectWithAi) {
+            setActiveSection('ide');
+            setShowAssistantDesktop(true);
+            setMobilePane('assistant');
+          }
+        }
+      }
+
+      if (zipFiles.length > 0) {
+        await handleImportZip(zipFiles[0], inspectWithAi);
+      }
+
+      if (textFiles.length > 0) {
+        const parsedEntries: Array<{ path: string; content: string }> = [];
+        for (const f of textFiles) {
+          const rawRel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          let clean = '';
+          try {
+            clean = normalizeVirtualPath(rawRel);
+          } catch {
+            continue;
+          }
+          if (!clean) continue;
+          const content = await f.text();
+          if (content.length > 512_000) continue;
+          parsedEntries.push({ path: clean, content });
+        }
+
+        const existingPaths = new Set(
+          activeProject.nodes.filter((n) => n.kind === 'file').map((n) => n.path),
+        );
+        const duplicates = parsedEntries
+          .filter((e) => existingPaths.has(e.path))
+          .map((e) => e.path);
+
+        if (duplicates.length > 0) {
+          setPendingOverwrite({ files: parsedEntries, duplicates, inspectWithAi });
+          return;
+        }
+        commitUploadedTextFiles(parsedEntries, true, inspectWithAi);
       }
     } catch (err: any) {
-      showToast(err?.message || 'Could not import files.');
+      showToast(err?.message || 'Could not import selected files.');
     }
   };
 
@@ -1542,6 +2037,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     }
   };
 
+  const quickActionRef = useRef(handleQuickStudioAction);
+  quickActionRef.current = handleQuickStudioAction;
+
   const isDark = studioState.settings.themeMode === 'dark';
 
   const explorerNode = (
@@ -1555,7 +2053,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           activeProjectId: projectId,
           recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
         }));
-        setCwd('');
+        const fresh = createTermuxSession(1);
+        setTermuxSessions([fresh]);
+        setActiveTermuxId(fresh.id);
+        setSplitEditorPath(null);
         setRuntimeLogs([]);
       }}
       onCreateProject={(name, template: ProjectTemplateId) => {
@@ -1567,7 +2068,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           recentProjectIds: [proj.id, ...prev.recentProjectIds].slice(0, 8),
           chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
         }));
-        setCwd('');
+        const fresh = createTermuxSession(1);
+        setTermuxSessions([fresh]);
+        setActiveTermuxId(fresh.id);
+        setSplitEditorPath(null);
         setRuntimeLogs([]);
         showToast(`Created project "${proj.name}".`);
       }}
@@ -1647,7 +2151,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     />
   );
 
-  const editorNode = (
+  const workspaceFilesList = useMemo(
+    () => activeProject.nodes.filter((n) => n.kind === 'file' && !n.path.startsWith('dist/')),
+    [activeProject.nodes],
+  );
+
+  const primaryEditorNode = (
     <CodeEditorPane
       openTabs={openTabs}
       activeFile={activeFile}
@@ -1703,10 +2212,92 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     />
   );
 
+  const editorNode =
+    splitEditorPath && splitSecondaryFile ? (
+      <div className="flex h-full min-h-0 flex-col md:flex-row overflow-hidden">
+        <div className="flex-1 min-w-0 min-h-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-cyan-500/25 overflow-hidden">
+          {primaryEditorNode}
+        </div>
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#080d1a] px-2.5 py-1 text-[11px] font-mono shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <SplitSquareHorizontal size={12} className="text-cyan-500 shrink-0" />
+              <span className="font-bold text-cyan-700 dark:text-cyan-300 shrink-0">SIDE 2:</span>
+              <select
+                aria-label="Secondary split editor file"
+                value={splitSecondaryFile.path}
+                onChange={(e) => setSplitEditorPath(e.target.value)}
+                className="rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0b1222] px-1.5 py-0.5 text-[11px] font-mono text-slate-800 dark:text-slate-100 outline-none max-w-[190px]"
+              >
+                {workspaceFilesList.map((f) => (
+                  <option key={f.id} value={f.path}>
+                    {f.path}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSplitEditorPath(null)}
+              title="Close secondary split editor"
+              className="rounded border border-slate-300 dark:border-white/15 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300 hover:border-rose-500/50 cursor-pointer"
+            >
+              Close Split
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <CodeEditorPane
+              openTabs={[splitSecondaryFile]}
+              activeFile={splitSecondaryFile}
+              settings={studioState.settings}
+              jumpRequest={null}
+              aiBusy={aiBusy}
+              onSelectTab={(path) => setSplitEditorPath(path)}
+              onCloseTab={() => setSplitEditorPath(null)}
+              onChangeContent={(path, nextContent) =>
+                updateProject(activeProject.id, (prev) => ({
+                  ...prev,
+                  nodes: prev.nodes.map((n) =>
+                    n.path === path ? { ...n, content: nextContent, updatedAt: Date.now() } : n,
+                  ),
+                  updatedAt: Date.now(),
+                }))
+              }
+              onChangeLanguage={(path, lang: LanguageId) =>
+                updateProject(activeProject.id, (prev) => ({
+                  ...prev,
+                  nodes: prev.nodes.map((n) => (n.path === path ? { ...n, language: lang } : n)),
+                }))
+              }
+              onUpdateSettings={(patch: Partial<StudioSettings>) =>
+                setStudioState((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, ...patch },
+                }))
+              }
+              onSelectionChange={setSelectedCode}
+              onDownloadFile={async (node) => {
+                const res = await exportSingleProjectFile(node);
+                showToast(res.message);
+              }}
+              onSaveProject={handleSaveProject}
+              onAskAiFix={handleAskAiFix}
+              onQuickAiPrompt={(promptText) => void handleSendCodingPrompt(promptText, 'text')}
+            />
+          </div>
+        </div>
+      </div>
+    ) : (
+      primaryEditorNode
+    );
+
   const previewNode = (
     <PreviewPane
       project={activeProject}
       isMaximized={maximizedPane === 'preview'}
+      referenceImages={referenceImages}
+      onAttachReferenceImage={(files) => void handleImportFiles(files, false)}
+      onOpenBrowserWindow={() => setBrowserWindowOpen(true)}
       onToggleMaximize={() =>
         setMaximizedPane((m) => (m === 'preview' ? 'none' : 'preview'))
       }
@@ -1721,7 +2312,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       projectName={activeProject.name}
       cwd={cwd}
       entries={terminalEntries}
-      commandHistory={activeTerminalCmdHistory}
+      commandHistory={activeTermuxSession.commandHistory.length ? activeTermuxSession.commandHistory : activeTerminalCmdHistory}
       running={terminalRunning}
       isMaximized={maximizedPane === 'terminal'}
       onToggleMaximize={() =>
@@ -1731,18 +2322,27 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setMaximizedPane('none');
         setShowTerminalDesktop(false);
       }}
-      onRunCommand={handleRunTerminalCommand}
+      onRunCommand={(cmd) => void handleRunTerminalCommand(cmd, activeTermuxSession.id)}
       onStopExecution={() => {
-        workerAbortRef.current?.();
-        setTerminalPlanning(false);
+        workerAbortMapRef.current[activeTermuxSession.id]?.();
+        updateTermuxSession(activeTermuxSession.id, (s) => ({ ...s, planning: false }));
       }}
-      onClearTerminal={() => setTerminalEntries([])}
+      onClearTerminal={() =>
+        updateTermuxSession(activeTermuxSession.id, (s) => ({ ...s, entries: [] }))
+      }
       aiMode={terminalAiMode}
-      onToggleAiMode={() => setTerminalAiMode((v) => !v)}
+      onToggleAiMode={() =>
+        updateTermuxSession(activeTermuxSession.id, (s) => ({
+          ...s,
+          aiMode: s.aiMode === 'natural' ? 'shell' : 'natural',
+        }))
+      }
       planning={terminalPlanning}
       pendingPlan={pendingTerminalPlan}
       onApprovePlan={(plan) => void handleApproveTerminalPlan(plan)}
-      onCancelPlan={() => setPendingTerminalPlan(null)}
+      onCancelPlan={() =>
+        updateTermuxSession(activeTermuxSession.id, (s) => ({ ...s, pendingPlan: null }))
+      }
       downloads={terminalDownloads}
       installHistory={terminalInstallHistory}
       declaredTermuxPackages={declaredTermuxPackages}
@@ -1750,6 +2350,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       onToggleTerminalVoice={() => void toggleCodingMic(false, 'terminal')}
       onExplainError={(entry) => void handleExplainTerminalError(entry)}
       onLaunchTermux={handleLaunchTermux}
+      sessions={termuxSessions}
+      activeSessionId={activeTermuxSession.id}
+      onSelectSession={(id) => setActiveTermuxId(id)}
+      onNewSession={() => void handleNewTermuxSession()}
+      onCloseSession={handleCloseTermuxSession}
     />
   );
 
@@ -1770,6 +2375,13 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       hasSelection={Boolean(selectedCode.trim())}
       hasDiagnostics={activeDiagnostics.length > 0}
       isMaximized={maximizedPane === 'assistant'}
+      referenceImages={referenceImages}
+      draftVoiceText={draftVoiceText}
+      onConsumeDraftVoiceText={() => setDraftVoiceText(null)}
+      onAttachUploadFiles={(files) => void handleImportFiles(files, false)}
+      onRemoveReferenceImage={(id) =>
+        setReferenceImages((prev) => prev.filter((img) => img.id !== id))
+      }
       onToggleMaximize={() =>
         setMaximizedPane((m) => (m === 'assistant' ? 'none' : 'assistant'))
       }
@@ -1795,7 +2407,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           ...prev,
           settings: {
             ...prev.settings,
-            voice: { ...prev.settings.voice, ...patch },
+            voice: {
+              ...prev.settings.voice,
+              ...patch,
+              ...(patch.continuousLoop !== undefined
+                ? { voiceInputMode: patch.continuousLoop ? 'continuous' : 'push-to-talk' }
+                : {}),
+              ...(patch.voiceInputMode !== undefined
+                ? { continuousLoop: patch.voiceInputMode === 'continuous' }
+                : {}),
+            },
           },
         }))
       }
@@ -1808,6 +2429,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       onDismissClarification={() => setClarificationPrompt(null)}
       onRunQuickFix={() => handleAskAiFix(activeDiagnostics)}
     />
+  );
+
+  const browserBundle = useMemo(
+    () => (browserWindowOpen ? buildPreviewHtmlFromProject(activeProject) : null),
+    [activeProject, browserWindowOpen],
   );
 
   const handleCloseOffice = () => {
@@ -2054,7 +2680,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                   activeProjectId: projectId,
                   recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
                 }));
-                setCwd('');
+                const fresh = createTermuxSession(1);
+                setTermuxSessions([fresh]);
+                setActiveTermuxId(fresh.id);
+                setSplitEditorPath(null);
                 setRuntimeLogs([]);
               }}
               onCreateProject={(name, template) => {
@@ -2066,7 +2695,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                   recentProjectIds: [proj.id, ...prev.recentProjectIds].slice(0, 8),
                   chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
                 }));
-                setCwd('');
+                const fresh = createTermuxSession(1);
+                setTermuxSessions([fresh]);
+                setActiveTermuxId(fresh.id);
+                setSplitEditorPath(null);
                 setRuntimeLogs([]);
                 showToast(`Created "${proj.name}".`);
               }}
@@ -2358,7 +2990,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
             >
               <TerminalIcon size={13} className="text-emerald-500" />
-              <span>TERMINAL</span>
+              <span>TERMUX</span>
             </button>
             <button
               type="button"
@@ -2385,6 +3017,30 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             >
               <SplitSquareHorizontal size={13} className="text-cyan-500" />
               <span>SPLIT VIEW</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(false);
+                if (splitEditorPath) {
+                  setSplitEditorPath(null);
+                } else {
+                  const files = activeProject.nodes.filter(
+                    (n) => n.kind === 'file' && !n.path.startsWith('dist/'),
+                  );
+                  const secondary =
+                    files.find((f) => f.path !== activeProject.activePath)?.path ||
+                    files[0]?.path ||
+                    null;
+                  setSplitEditorPath(secondary);
+                  setActiveSection('ide');
+                  setMobilePane('editor');
+                }
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0d1526] px-2 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
+            >
+              <SplitSquareHorizontal size={13} className="text-emerald-500" />
+              <span>{splitEditorPath ? 'SINGLE FILE' : '2 FILES'}</span>
             </button>
             <button
               type="button"
@@ -2513,6 +3169,122 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           </button>
         </div>
       </footer>
+
+      {/* Detached In-App Browser Preview Window Modal */}
+      {browserWindowOpen && browserBundle && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="In-App Browser Preview Window"
+          className="fixed inset-0 z-[95] flex flex-col bg-slate-950/95 backdrop-blur-md"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/30 bg-[#050914] px-3 py-2 text-xs font-mono text-slate-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <Globe size={15} className="text-cyan-400 shrink-0" />
+              <span className="font-bold text-cyan-300 truncate">
+                BROWSER PREVIEW · {activeProject.name} ({browserBundle.entryPath || 'index.html'})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBrowserViewportMode('mobile')}
+                className={`rounded border px-2 py-1 text-[11px] font-mono cursor-pointer ${
+                  browserViewportMode === 'mobile'
+                    ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                    : 'border-white/15 text-slate-300'
+                }`}
+              >
+                Mobile
+              </button>
+              <button
+                type="button"
+                onClick={() => setBrowserViewportMode('desktop')}
+                className={`rounded border px-2 py-1 text-[11px] font-mono cursor-pointer ${
+                  browserViewportMode === 'desktop'
+                    ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                    : 'border-white/15 text-slate-300'
+                }`}
+              >
+                Full
+              </button>
+              <button
+                type="button"
+                onClick={() => setBrowserWindowOpen(false)}
+                className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-200 cursor-pointer"
+              >
+                <X size={13} />
+                <span>Close</span>
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 flex items-stretch justify-center p-2 sm:p-4 overflow-auto">
+            <iframe
+              title="Expanded Browser Preview"
+              sandbox="allow-scripts allow-modals"
+              srcDoc={browserBundle.html}
+              className={`h-full bg-white rounded-xl border border-cyan-500/30 shadow-2xl ${
+                browserViewportMode === 'mobile' ? 'w-[390px] max-w-full' : 'w-full'
+              }`}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate File Overwrite Confirmation Modal (No native window.confirm) */}
+      {pendingOverwrite && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm file overwrite"
+          className="fixed inset-0 z-[96] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/45 bg-[#080d1a] p-4 text-slate-100 shadow-2xl space-y-3">
+            <div className="text-sm font-mono font-bold text-amber-300">
+              {pendingOverwrite.duplicates.length} existing file(s) already exist
+            </div>
+            <p className="text-xs text-slate-300">
+              Choose whether to overwrite existing workspace files or keep your originals unchanged:
+            </p>
+            <ul className="max-h-28 overflow-auto rounded-lg border border-white/10 bg-black/40 p-2 text-[11px] font-mono text-amber-200 space-y-0.5">
+              {pendingOverwrite.duplicates.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingOverwrite(null)}
+                className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-mono text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const snap = pendingOverwrite;
+                  setPendingOverwrite(null);
+                  commitUploadedTextFiles(snap.files, false, snap.inspectWithAi);
+                }}
+                className="rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-mono font-semibold text-cyan-200 cursor-pointer"
+              >
+                Skip Existing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const snap = pendingOverwrite;
+                  setPendingOverwrite(null);
+                  commitUploadedTextFiles(snap.files, true, snap.inspectWithAi);
+                }}
+                className="rounded-lg border border-amber-500/60 bg-amber-500/25 px-3 py-1.5 text-xs font-mono font-bold text-amber-100 cursor-pointer"
+              >
+                Overwrite ({pendingOverwrite.duplicates.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

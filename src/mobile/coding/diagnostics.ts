@@ -128,13 +128,88 @@ function checkBalancedDelimiters(text: string, languageLabel: string): CodeDiagn
   return diags;
 }
 
+export interface FileMetadataInspection {
+  encoding: 'UTF-8' | 'UTF-8 BOM' | 'ASCII' | 'Binary/Control';
+  lineEnding: 'LF' | 'CRLF' | 'Mixed' | 'Single-line';
+  lineCount: number;
+  wordCount: number;
+  charCount: number;
+  byteCount: number;
+  controlCharCount: number;
+}
+
+export function inspectFileMetadata(text: string): FileMetadataInspection {
+  const safe = String(text || '');
+  const hasBom = safe.charCodeAt(0) === 0xfeff;
+  const hasCrlf = /\r\n/.test(safe);
+  const strippedCrlf = safe.replace(/\r\n/g, '');
+  const hasBareLf = /\n/.test(strippedCrlf);
+  const lineEnding: FileMetadataInspection['lineEnding'] =
+    hasCrlf && hasBareLf
+      ? 'Mixed'
+      : hasCrlf
+        ? 'CRLF'
+        : safe.includes('\n')
+          ? 'LF'
+          : 'Single-line';
+
+  let controlCharCount = 0;
+  let nonAscii = false;
+  for (let i = 0; i < safe.length; i++) {
+    const code = safe.charCodeAt(i);
+    if (code > 127) nonAscii = true;
+    if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127) {
+      controlCharCount += 1;
+    }
+  }
+  const encoding: FileMetadataInspection['encoding'] = controlCharCount > 0
+    ? 'Binary/Control'
+    : hasBom
+      ? 'UTF-8 BOM'
+      : nonAscii
+        ? 'UTF-8'
+        : 'ASCII';
+
+  const lines = safe.length ? safe.split('\n') : [];
+  const words = safe.trim() ? safe.trim().split(/\s+/).length : 0;
+  const byteCount = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(safe).length : safe.length;
+
+  return {
+    encoding,
+    lineEnding,
+    lineCount: lines.length,
+    wordCount: words,
+    charCount: safe.length,
+    byteCount,
+    controlCharCount,
+  };
+}
+
 export function analyzeCodeDiagnostics(text: string, language: LanguageId): CodeDiagnostic[] {
   if (!text.trim()) return [];
 
   if (language === 'json') {
     try {
-      JSON.parse(text);
-      return [];
+      const parsed = JSON.parse(text);
+      const diags: CodeDiagnostic[] = [];
+      if (parsed && typeof parsed === 'object' && ('dependencies' in parsed || 'devDependencies' in parsed || 'scripts' in parsed)) {
+        const deps = parsed.dependencies;
+        if (deps && typeof deps === 'object') {
+          for (const [k, v] of Object.entries(deps)) {
+            if (typeof v !== 'string' || !v.trim()) {
+              diags.push({
+                from: 0,
+                to: Math.min(text.length, 40),
+                line: 1,
+                col: 1,
+                severity: 'warning',
+                message: `Dependency "${k}" in package.json should specify a valid version string.`,
+              });
+            }
+          }
+        }
+      }
+      return diags;
     } catch (err: any) {
       const msg = String(err?.message || 'Invalid JSON syntax');
       return [
@@ -181,14 +256,49 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
     const isHtml = language === 'html';
     const diags: CodeDiagnostic[] = [];
     const stack: Array<{ tag: string; offset: number; line: number }> = [];
-    const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9:_-]*)\b[^>]*>/g;
+    const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9:_-]*)([^>]*)>/g;
     let match: RegExpExecArray | null;
     while ((match = tagRegex.exec(text)) !== null) {
       const raw = match[0];
       const tag = isHtml ? match[1].toLowerCase() : match[1];
+      const attrChunk = match[2] || '';
       const offset = match.index;
       const line = text.slice(0, offset).split('\n').length;
-      if (raw.startsWith('<!') || raw.startsWith('<?') || (isHtml && voidTags.has(tag)) || raw.endsWith('/>')) continue;
+      if (raw.startsWith('<!') || raw.startsWith('<?')) continue;
+
+      if (!raw.startsWith('</') && !isHtml) {
+        // Strict XML attribute validation: catch unquoted attributes & duplicate attribute names
+        const seenAttrs = new Set<string>();
+        const cleanedAttrs = attrChunk.replace(/\/$/, '').trim();
+        const attrPairRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"[^"]*"|'[^']*'|([^\s"'=<>`]+))/g;
+        let aMatch: RegExpExecArray | null;
+        while ((aMatch = attrPairRe.exec(cleanedAttrs)) !== null) {
+          const attrName = aMatch[1];
+          if (seenAttrs.has(attrName)) {
+            const range = lineColToOffset(text, line, 1);
+            diags.push({
+              ...range,
+              line,
+              col: 1,
+              severity: 'error',
+              message: `Duplicate XML attribute "${attrName}" on <${tag}>.`,
+            });
+          }
+          seenAttrs.add(attrName);
+          if (aMatch[2] !== undefined) {
+            const range = lineColToOffset(text, line, 1);
+            diags.push({
+              ...range,
+              line,
+              col: 1,
+              severity: 'error',
+              message: `Unquoted XML attribute value for "${attrName}" on <${tag}>.`,
+            });
+          }
+        }
+      }
+
+      if ((isHtml && voidTags.has(tag)) || raw.endsWith('/>')) continue;
       if (raw.startsWith('</')) {
         const top = stack[stack.length - 1];
         if (!top || top.tag !== tag) {
@@ -213,7 +323,7 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
         to: Math.min(text.length, open.offset + open.tag.length + 2),
         line: open.line,
         col: 1,
-        severity: 'warning',
+        severity: isHtml ? 'warning' : 'error',
         message: `Unclosed <${open.tag}> tag from line ${open.line}.`,
       });
     }
@@ -305,6 +415,47 @@ export function analyzeCodeDiagnostics(text: string, language: LanguageId): Code
         severity: 'warning',
         message: 'SQL statement may be missing a trailing ";".',
       });
+    }
+    return diags;
+  }
+
+  if (language === 'text' || language === 'markdown') {
+    const meta = inspectFileMetadata(text);
+    const diags: CodeDiagnostic[] = [];
+    if (meta.controlCharCount > 0) {
+      diags.push({
+        from: 0,
+        to: Math.min(text.length, 40),
+        line: 1,
+        col: 1,
+        severity: 'warning',
+        message: `Detected ${meta.controlCharCount} invisible/control character(s) (${meta.encoding}).`,
+      });
+    }
+    if (meta.lineEnding === 'Mixed') {
+      diags.push({
+        from: 0,
+        to: Math.min(text.length, 40),
+        line: 1,
+        col: 1,
+        severity: 'info',
+        message: 'Mixed LF and CRLF line endings detected.',
+      });
+    }
+    const lines = text.split('\n');
+    let logHits = 0;
+    for (let i = 0; i < lines.length && logHits < 5; i++) {
+      if (/\b(?:FATAL|ERROR|Unhandled|Traceback|Exception)\b/.test(lines[i])) {
+        const range = lineColToOffset(text, i + 1, 1);
+        diags.push({
+          ...range,
+          line: i + 1,
+          col: 1,
+          severity: 'info',
+          message: `Log alert on line ${i + 1}: ${lines[i].trim().slice(0, 90)}`,
+        });
+        logHits += 1;
+      }
     }
     return diags;
   }

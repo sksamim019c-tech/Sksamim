@@ -1,27 +1,34 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Columns2,
   Download,
+  ExternalLink,
   Globe,
   Hammer,
+  ImagePlus,
   Maximize2,
   Minimize2,
   Monitor,
   Pencil,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Smartphone,
   TerminalSquare,
   TestTube2,
   Wrench,
 } from 'lucide-react';
 import { buildPreviewHtmlFromProject } from './zipService';
-import type { PreviewConsoleLine, StudioProject } from './types';
+import type { PreviewConsoleLine, ReferenceImageItem, StudioProject } from './types';
 
 export type QuickStudioAction = 'test' | 'run' | 'edit' | 'fix' | 'build' | 'download';
 
 interface PreviewPaneProps {
   project: StudioProject;
   isMaximized?: boolean;
+  referenceImages?: ReferenceImageItem[];
+  onAttachReferenceImage?: (files: FileList) => void;
+  onOpenBrowserWindow?: () => void;
   onToggleMaximize?: () => void;
   onConsoleEvent?: (entry: PreviewConsoleLine) => void;
   onClearConsole?: () => void;
@@ -31,6 +38,9 @@ interface PreviewPaneProps {
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   project,
   isMaximized,
+  referenceImages = [],
+  onAttachReferenceImage,
+  onOpenBrowserWindow,
   onToggleMaximize,
   onConsoleEvent,
   onClearConsole,
@@ -40,11 +50,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [refreshTick, setRefreshTick] = useState(0);
   const [consoleLines, setConsoleLines] = useState<PreviewConsoleLine[]>([]);
   const [showConsole, setShowConsole] = useState(false);
+  const [compareMode, setCompareMode] = useState<'off' | 'side-by-side' | 'overlay'>('off');
+  const [selectedRefIdx, setSelectedRefIdx] = useState(0);
+  const [sliderPct, setSliderPct] = useState(50);
+  const imgUploadRef = useRef<HTMLInputElement | null>(null);
 
   const bundle = useMemo(() => {
     void refreshTick;
     return buildPreviewHtmlFromProject(project);
   }, [project, refreshTick]);
+
+  const activeReference = referenceImages[Math.min(selectedRefIdx, Math.max(0, referenceImages.length - 1))] || null;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -71,7 +87,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setViewportMode('mobile')}
@@ -98,6 +114,61 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           >
             <Monitor size={14} />
           </button>
+
+          {onAttachReferenceImage && (
+            <>
+              <input
+                ref={imgUploadRef}
+                type="file"
+                multiple
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    onAttachReferenceImage(e.target.files);
+                    setCompareMode((curr) => (curr === 'off' ? 'side-by-side' : curr));
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => imgUploadRef.current?.click()}
+                title="Upload Reference Screenshot for Visual Comparison"
+                className="cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 px-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-cyan-500/40 cursor-pointer"
+              >
+                <ImagePlus size={12} />
+                <span className="hidden sm:inline">Ref Image</span>
+              </button>
+            </>
+          )}
+
+          {activeReference && (
+            <button
+              type="button"
+              onClick={() =>
+                setCompareMode((m) =>
+                  m === 'off' ? 'side-by-side' : m === 'side-by-side' ? 'overlay' : 'off',
+                )
+              }
+              title="Toggle Visual Design Comparison (Side-by-Side / Split Slider)"
+              className={`cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-mono cursor-pointer ${
+                compareMode !== 'off'
+                  ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {compareMode === 'overlay' ? <SlidersHorizontal size={12} /> : <Columns2 size={12} />}
+              <span>
+                {compareMode === 'off'
+                  ? 'Compare'
+                  : compareMode === 'side-by-side'
+                    ? 'Side-by-Side'
+                    : 'Split Overlay'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -125,6 +196,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <TerminalSquare size={12} />
             <span>{consoleLines.length}</span>
           </button>
+          {onOpenBrowserWindow && (
+            <button
+              type="button"
+              onClick={onOpenBrowserWindow}
+              title="Open Expanded Browser Preview Window"
+              aria-label="Open Expanded Browser Preview Window"
+              className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
+            >
+              <ExternalLink size={13} />
+            </button>
+          )}
           {onToggleMaximize && (
             <button
               type="button"
@@ -191,24 +273,117 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       )}
 
+      {/* Visual Compare Control Strip */}
+      {compareMode !== 'off' && activeReference && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/25 bg-[#081224] px-3 py-1.5 text-[10px] text-cyan-200 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono font-bold uppercase">Visual Compare:</span>
+            {referenceImages.length > 1 && (
+              <select
+                value={selectedRefIdx}
+                onChange={(e) => setSelectedRefIdx(Number(e.target.value))}
+                className="rounded border border-cyan-500/40 bg-[#040914] px-1.5 py-0.5 text-[10px] font-mono"
+              >
+                {referenceImages.map((img, i) => (
+                  <option key={img.id} value={i}>
+                    {img.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <span className="text-slate-400 truncate">
+              Honest fidelity: layout &amp; styling reconstructed from visual inspection; proprietary fonts/stock photos approximated locally.
+            </span>
+          </div>
+          {compareMode === 'overlay' && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono">Split {sliderPct}%</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={sliderPct}
+                onChange={(e) => setSliderPct(Number(e.target.value))}
+                aria-label="Visual comparison split slider"
+                className="w-28 accent-cyan-400"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Sandboxed Viewport */}
       <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto p-2 bg-slate-200/70 dark:bg-[#04070e]">
-        <div
-          className={`h-full bg-white shadow-xl overflow-hidden transition-all ${
-            viewportMode === 'mobile'
-              ? 'w-[375px] max-w-full rounded-2xl border-4 border-slate-800'
-              : 'w-full rounded-lg border border-slate-300 dark:border-white/10'
-          }`}
-        >
-          <iframe
-            key={refreshTick}
-            title="Live Website Preview"
-            sandbox="allow-scripts allow-modals"
-            referrerPolicy="no-referrer"
-            srcDoc={bundle.html}
-            className="h-full w-full border-0 bg-white"
-          />
-        </div>
+        {compareMode === 'side-by-side' && activeReference ? (
+          <div className="grid h-full w-full grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="flex flex-col min-h-0 rounded-lg border border-cyan-500/35 bg-[#060b16] overflow-hidden">
+              <div className="border-b border-white/10 px-2.5 py-1 text-[10px] font-mono text-cyan-300">
+                Reference: {activeReference.name}
+              </div>
+              <div className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-2 bg-black/40">
+                <img
+                  src={activeReference.dataUrl}
+                  alt={activeReference.name}
+                  className="max-h-full max-w-full object-contain rounded"
+                />
+              </div>
+            </div>
+            <div className="flex flex-col min-h-0 rounded-lg border border-slate-300 dark:border-white/10 bg-white overflow-hidden">
+              <div className="border-b border-slate-200 bg-slate-900 px-2.5 py-1 text-[10px] font-mono text-emerald-300">
+                Live Rendered Preview
+              </div>
+              <iframe
+                key={refreshTick}
+                title="Live Website Preview"
+                sandbox="allow-scripts allow-modals"
+                referrerPolicy="no-referrer"
+                srcDoc={bundle.html}
+                className="h-full w-full border-0 bg-white flex-1"
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`relative h-full bg-white shadow-xl overflow-hidden transition-all ${
+              viewportMode === 'mobile'
+                ? 'w-[375px] max-w-full rounded-2xl border-4 border-slate-800'
+                : 'w-full rounded-lg border border-slate-300 dark:border-white/10'
+            }`}
+          >
+            {compareMode === 'overlay' && activeReference && (
+              <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-slate-950/90 flex items-center justify-center">
+                <img
+                  src={activeReference.dataUrl}
+                  alt={activeReference.name}
+                  className="h-full w-full object-contain opacity-90"
+                />
+              </div>
+            )}
+            <div
+              className="relative z-20 h-full w-full"
+              style={
+                compareMode === 'overlay' && activeReference
+                  ? { clipPath: `inset(0 ${100 - sliderPct}% 0 0)` }
+                  : undefined
+              }
+            >
+              <iframe
+                key={refreshTick}
+                title="Live Website Preview"
+                sandbox="allow-scripts allow-modals"
+                referrerPolicy="no-referrer"
+                srcDoc={bundle.html}
+                className="h-full w-full border-0 bg-white"
+              />
+            </div>
+            {compareMode === 'overlay' && activeReference && (
+              <div
+                className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.9)]"
+                style={{ left: `${sliderPct}%` }}
+              />
+            )}
+          </div>
+        )}
       </div>
 
       {/* Live Preview Console */}

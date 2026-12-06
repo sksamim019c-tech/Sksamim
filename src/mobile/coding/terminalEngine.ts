@@ -247,9 +247,86 @@ export async function runTerminalCommand(
             '  run / node <file.js>  Execute JS inside isolated sandbox worker',
             '  build / clean / test  Validate, generate dist/, clean, or run *.test.js',
             '  history / clear       Show recent commands or clear terminal output',
+            '  uname / whoami / which  Inspect runtime environment & declared tools',
+            '  ps / jobs / kill      Inspect or abort active sandbox tasks',
           ].join('\n'),
         },
       ],
+    };
+  }
+
+  if (cmd === 'uname') {
+    const flag = rest.join(' ');
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: 'stdout',
+          text: flag.includes('-a')
+            ? 'Linux android-aarch64 Termux-Workspace DARK-MASK-AI (WebView JS Worker; native ELF binaries execute inside Android Termux app)'
+            : 'Linux (TERMUX Workspace)',
+        },
+      ],
+    };
+  }
+
+  if (cmd === 'whoami') {
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'stdout', text: 'darkmask-dev (uid=1000 sandboxed non-root)' }],
+    };
+  }
+
+  if (cmd === 'which') {
+    const tool = (rest[0] || '').trim().toLowerCase();
+    if (!tool) {
+      return { nextCwd: cwd, entries: [{ kind: 'stderr', text: 'Usage: which <command>', failedCommand: trimmed }] };
+    }
+    const pkgFile = project.nodes.find((n) => n.kind === 'file' && n.path === '.termux-packages.json');
+    let declared = false;
+    if (pkgFile?.content) {
+      try {
+        const parsed = JSON.parse(pkgFile.content);
+        declared = Boolean(parsed?.packages?.[tool]);
+      } catch { /* ignore */ }
+    }
+    if (['ls', 'cd', 'pwd', 'cat', 'touch', 'mkdir', 'mv', 'rm', 'find', 'grep', 'check', 'lint', 'run', 'build', 'test', 'npm', 'pip', 'pkg'].includes(tool)) {
+      return {
+        nextCwd: cwd,
+        entries: [{ kind: 'stdout', text: `/usr/local/termux-workspace/bin/${tool} (built-in workspace shell)` }],
+      };
+    }
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: declared ? 'info' : 'stderr',
+          text: declared
+            ? `${tool} is declared in .termux-packages.json (executes natively in Android Termux /data/data/com.termux/files/usr/bin/${tool}).`
+            : `which: no ${tool} in workspace PATH. Search or install via "pkg search ${tool}".`,
+          failedCommand: declared ? undefined : trimmed,
+        },
+      ],
+    };
+  }
+
+  if (cmd === 'ps' || cmd === 'jobs') {
+    return {
+      nextCwd: cwd,
+      entries: [
+        {
+          kind: 'stdout',
+          text: `PID   SESSION          STATE\n101   darkmask-termux  active (workspace shell)\nUse Stop button if a JS worker run is active.`,
+        },
+      ],
+    };
+  }
+
+  if (cmd === 'kill') {
+    onSpawnWorkerAbort?.(null);
+    return {
+      nextCwd: cwd,
+      entries: [{ kind: 'info', text: 'Signalled active sandbox worker termination (if running).' }],
     };
   }
 
@@ -1135,6 +1212,7 @@ const KNOWN_SHELL_COMMANDS = new Set([
   'check', 'lint', 'debug', 'run', 'node', 'build', 'clean', 'test', 'history',
   'clear', 'cls', 'help', 'npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get', 'git',
   'env', 'export', 'python', 'python3', 'php', 'java', 'javac', 'gcc', 'g++',
+  'uname', 'whoami', 'which', 'ps', 'jobs', 'kill',
 ]);
 
 const PACKAGE_MANAGER_CLI = new Set(['npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get']);
@@ -1165,6 +1243,55 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
   const lower = trimmed.toLowerCase();
   const id = makeNodeId();
 
+  // Honest OS / Hardware limitation checks
+  if (/\b(?:windows\s*(?:10|11|os)?|boot\s+windows|install\s+windows)\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: 'Requested full Windows OS runtime on Android TERMUX',
+      action: 'explain',
+      packageManager: 'none',
+      packages: [],
+      commands: ['uname -a'],
+      explanation:
+        'Android ARM hardware and Termux non-root sandbox cannot natively boot or run full Windows OS. For Windows apps, connect to a remote Windows host over OpenSSH/VNC, or install Linux CLI tools via proot-distro.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
+  if (/\b(?:kali\s*linux|ubuntu|debian|proot-distro)\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: 'Set up non-root Linux container (proot-distro) inside Android Termux',
+      action: 'setup',
+      packageManager: 'pkg',
+      packages: ['proot-distro'],
+      commands: ['pkg install proot-distro'],
+      explanation:
+        'Android cannot boot full native kernels without root. Inside Android Termux, non-root Linux distributions (Ubuntu/Debian/Kali userspace) run through "pkg install proot-distro". Confirm to declare proot-distro in this workspace.',
+      requiresConfirmation: true,
+      riskLevel: 'medium',
+    };
+  }
+
+  if (/\bcall\s*remix|kaliremix\b/i.test(lower)) {
+    return {
+      id,
+      rawPrompt: trimmed,
+      understoodIntent: `Clarify ambiguous package/tool request: "${trimmed}"`,
+      action: 'clarify',
+      packageManager: 'none',
+      packages: [],
+      commands: [],
+      explanation:
+        'Did you mean "Kali Linux" (via Termux proot-distro) or the React web framework "Remix"? Clarify before I plan an installation.',
+      requiresConfirmation: false,
+      riskLevel: 'low',
+    };
+  }
+
   // Check system language installs in English / Hindi / Hinglish / Bengali
   const runtimeTools: Array<{ re: RegExp; pkg: string; label: string }> = [
     { re: /\b(python|python3|py)\b/i, pkg: 'python', label: 'Python' },
@@ -1174,6 +1301,7 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
     { re: /\b(java|openjdk|jdk)\b/i, pkg: 'openjdk-17', label: 'Java (OpenJDK 17)' },
     { re: /\b(c\+\+|gcc|g\+\+|clang)\b/i, pkg: 'clang', label: 'Clang / C++' },
     { re: /\bsqlite\b/i, pkg: 'sqlite', label: 'SQLite' },
+    { re: /\b(vim|nano|tmux|openssh|curl|wget|unzip|golang|rust|ruby|proot-distro|ffmpeg)\b/i, pkg: '$1', label: 'Termux CLI Tool' },
   ];
 
   const isRemove = /\b(remove|uninstall|delete|hatao|hatado|shorao)\b/i.test(lower);
@@ -1206,17 +1334,20 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
   }
 
   for (const rt of runtimeTools) {
-    if (rt.re.test(lower) && (isInstall || isRemove || isUpdate || lower.includes('environment') || lower.includes('setup'))) {
+    const match = trimmed.match(rt.re);
+    if (match && (isInstall || isRemove || isUpdate || lower.includes('environment') || lower.includes('setup'))) {
+      const resolvedPkg = rt.pkg === '$1' ? match[1].toLowerCase() : rt.pkg;
+      const resolvedLabel = rt.pkg === '$1' ? resolvedPkg : rt.label;
       if (isRemove) {
         return {
           id,
           rawPrompt: trimmed,
-          understoodIntent: `Remove ${rt.label} from workspace Termux package manifest`,
+          understoodIntent: `Remove ${resolvedLabel} from workspace Termux package manifest`,
           action: 'remove',
           packageManager: 'pkg',
-          packages: [rt.pkg],
-          commands: [`pkg uninstall ${rt.pkg}`],
-          explanation: `Removes ${rt.pkg} from .termux-packages.json cleanly.`,
+          packages: [resolvedPkg],
+          commands: [`pkg uninstall ${resolvedPkg}`],
+          explanation: `Removes ${resolvedPkg} from .termux-packages.json cleanly.`,
           requiresConfirmation: true,
           riskLevel: 'medium',
         };
@@ -1224,12 +1355,12 @@ export function buildLocalTerminalAiPlan(rawPrompt: string): TerminalAiPlan {
       return {
         id,
         rawPrompt: trimmed,
-        understoodIntent: `Prepare and register ${rt.label} in Termux workspace`,
+        understoodIntent: `Prepare and register ${resolvedLabel} in Termux workspace`,
         action: 'install',
         packageManager: 'pkg',
-        packages: [rt.pkg],
-        commands: [`pkg install ${rt.pkg}`],
-        explanation: `Registers ${rt.pkg} in .termux-packages.json and verifies compatibility with Android Termux (launchable directly if Termux is installed).`,
+        packages: [resolvedPkg],
+        commands: [`pkg install ${resolvedPkg}`],
+        explanation: `Registers ${resolvedPkg} in .termux-packages.json and verifies compatibility with Android Termux (launchable directly if Termux is installed).`,
         requiresConfirmation: true,
         riskLevel: 'medium',
       };

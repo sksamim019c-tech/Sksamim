@@ -157,7 +157,12 @@ public class MainActivity extends Activity {
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private final Runnable wakeRestartRunnable = this::maybeRestartWakeWord;
   private Runnable pendingDictationRetry;
+  private Runnable pendingSpeechStartRunnable;
   private boolean dictationRetryDone;
+  private int speechRetryCount;
+  private String lastVoicePartial = "";
+  private String lastCodingPartial = "";
+  private long lastSpeechTeardownAt;
   private SpeechRecognizer speechRecognizer;
   private boolean speechDictationActive;
   private boolean codingSpeechDictationActive;
@@ -1398,14 +1403,29 @@ public class MainActivity extends Activity {
       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_INPUT_REQUEST);
       return;
     }
+    boolean needsBinderSettle = speechRecognizer != null
+      || activeAudioTrack != null
+      || (System.currentTimeMillis() - lastSpeechTeardownAt) < 420L;
     stopActiveSpeechInternal();
     stopNativeSpeechRecognizer();
     dictationRetryDone = false;
+    speechRetryCount = 0;
+    lastVoicePartial = "";
     codingSpeechDictationActive = false;
     speechDictationActive = true;
     emit(json("type", "voice-input-state", "active", true));
-    String tag = resolveRecognitionLanguage(langHint);
-    startSpeechRecognizerSession(tag, false, false);
+    final String tag = resolveRecognitionLanguage(langHint);
+    if (needsBinderSettle) {
+      pendingSpeechStartRunnable = () -> {
+        pendingSpeechStartRunnable = null;
+        if (speechDictationActive && foreground) {
+          startSpeechRecognizerSession(tag, false, false);
+        }
+      };
+      mainHandler.postDelayed(pendingSpeechStartRunnable, 380L);
+    } else {
+      startSpeechRecognizerSession(tag, false, false);
+    }
   }
 
   private void beginCodingDictation(String langHint) {
@@ -1423,14 +1443,29 @@ public class MainActivity extends Activity {
       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, CODING_VOICE_INPUT_REQUEST);
       return;
     }
+    boolean needsBinderSettle = speechRecognizer != null
+      || activeAudioTrack != null
+      || (System.currentTimeMillis() - lastSpeechTeardownAt) < 420L;
     stopActiveSpeechInternal();
     stopNativeSpeechRecognizer();
     dictationRetryDone = false;
+    speechRetryCount = 0;
+    lastCodingPartial = "";
     speechDictationActive = false;
     codingSpeechDictationActive = true;
     emit(json("type", "coding-voice-input-state", "active", true));
-    String tag = resolveRecognitionLanguage(langHint);
-    startSpeechRecognizerSession(tag, false, true);
+    final String tag = resolveRecognitionLanguage(langHint);
+    if (needsBinderSettle) {
+      pendingSpeechStartRunnable = () -> {
+        pendingSpeechStartRunnable = null;
+        if (codingSpeechDictationActive && foreground) {
+          startSpeechRecognizerSession(tag, false, true);
+        }
+      };
+      mainHandler.postDelayed(pendingSpeechStartRunnable, 380L);
+    } else {
+      startSpeechRecognizerSession(tag, false, true);
+    }
   }
 
   private void maybeRestartWakeWord() {
@@ -1444,6 +1479,14 @@ public class MainActivity extends Activity {
     String lang = (hint == null || hint.isEmpty() || "auto".equals(hint)) ? prefs.getString("language", "hi-IN") : hint;
     if ("auto".equals(lang)) return "hi-IN";
     return lang;
+  }
+
+  private static String nextFallbackSpeechLanguage(String currentTag, int retryAttempt) {
+    if (retryAttempt <= 0) {
+      if (!"en-IN".equals(currentTag)) return "en-IN";
+      return "en-US";
+    }
+    return "en-US";
   }
 
   private void startSpeechRecognizerSession(final String languageTag, final boolean wakeMode, final boolean codingMode) {
@@ -1463,38 +1506,72 @@ public class MainActivity extends Activity {
         @Override public void onError(int errorCode) {
           if (wakeMode) {
             if (wakeWordEnabled && foreground && !speechDictationActive && !codingSpeechDictationActive && !LiveVoiceService.running) {
-              long delay = errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200L : 500L;
+              long delay = (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || errorCode == 11) ? 1400L : 600L;
               mainHandler.postDelayed(wakeRestartRunnable, delay);
             }
             return;
           }
           boolean activeFlag = codingMode ? codingSpeechDictationActive : speechDictationActive;
-          if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !dictationRetryDone && activeFlag && foreground) {
+          boolean recoverableBinderOrNet =
+            errorCode == 11
+            || errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+            || errorCode == SpeechRecognizer.ERROR_AUDIO
+            || errorCode == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+            || errorCode == SpeechRecognizer.ERROR_NETWORK
+            || errorCode == 12
+            || errorCode == 13;
+          if (recoverableBinderOrNet && speechRetryCount < 2 && activeFlag && foreground) {
+            final int attempt = speechRetryCount;
+            speechRetryCount = attempt + 1;
             dictationRetryDone = true;
+            final String nextLang = (errorCode == 11 || errorCode == 12 || errorCode == 13)
+              ? nextFallbackSpeechLanguage(languageTag, attempt)
+              : languageTag;
             stopNativeSpeechRecognizer();
+            long backoffMs = attempt == 0 ? 450L : 850L;
             pendingDictationRetry = () -> {
               pendingDictationRetry = null;
               boolean stillActive = codingMode ? codingSpeechDictationActive : speechDictationActive;
-              if (stillActive && foreground) startSpeechRecognizerSession(languageTag, false, codingMode);
+              if (stillActive && foreground) startSpeechRecognizerSession(nextLang, false, codingMode);
             };
-            mainHandler.postDelayed(pendingDictationRetry, 260L);
+            mainHandler.postDelayed(pendingDictationRetry, backoffMs);
             return;
           }
+          String salvaged = codingMode ? lastCodingPartial : lastVoicePartial;
+          String cleanSalvage = salvaged == null ? "" : salvaged.trim();
           if (codingMode) {
+            lastCodingPartial = "";
             codingSpeechDictationActive = false;
             emit(json("type", "coding-voice-input-state", "active", false));
+            if (!cleanSalvage.isEmpty()) {
+              emit(json("type", "coding-voice-input-result", "text", cleanSalvage, "confidence", 0.55, "salvaged", true));
+              maybeRestartWakeWord();
+              return;
+            }
             if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
               emit(json("type", "coding-voice-input-error", "code", "NO_MATCH", "message", "Speech was unclear or silent. Could you please clarify your coding instruction?"));
             } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
-              emit(json("type", "coding-voice-input-error", "code", "RECOGNIZER_" + errorCode, "message", "Speech recognizer stopped (code " + errorCode + "). Tap mic to try again."));
+              String reason = errorCode == 11
+                ? "Google Speech service disconnected briefly. Try once more or switch to Continuous/Audio fallback."
+                : "Speech recognizer stopped (code " + errorCode + "). Tap mic to try again.";
+              emit(json("type", "coding-voice-input-error", "code", "RECOGNIZER_" + errorCode, "message", reason));
             }
           } else {
+            lastVoicePartial = "";
             speechDictationActive = false;
             emit(json("type", "voice-input-state", "active", false));
+            if (!cleanSalvage.isEmpty()) {
+              emit(json("type", "voice-input-result", "text", cleanSalvage, "salvaged", true));
+              maybeRestartWakeWord();
+              return;
+            }
             if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
               emit(json("type", "voice-input-error", "message", "Didn't hear clear speech. Tap Voice and speak again."));
             } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
-              emit(json("type", "voice-input-error", "message", "Could not recognize speech (code " + errorCode + "). Try again."));
+              String reason = errorCode == 11
+                ? "Speech service disconnected briefly. Tap Voice to reconnect."
+                : "Could not recognize speech (code " + errorCode + "). Try again.";
+              emit(json("type", "voice-input-error", "message", reason));
             }
           }
           maybeRestartWakeWord();
@@ -1512,6 +1589,10 @@ public class MainActivity extends Activity {
             return;
           }
           if (codingMode) {
+            if (best.trim().isEmpty() && !lastCodingPartial.trim().isEmpty()) {
+              best = lastCodingPartial.trim();
+            }
+            lastCodingPartial = "";
             codingSpeechDictationActive = false;
             emit(json("type", "coding-voice-input-state", "active", false));
             if (!best.trim().isEmpty()) {
@@ -1520,6 +1601,10 @@ public class MainActivity extends Activity {
               emit(json("type", "coding-voice-input-error", "code", "EMPTY", "message", "No clear instruction detected. Please speak again."));
             }
           } else {
+            if (best.trim().isEmpty() && !lastVoicePartial.trim().isEmpty()) {
+              best = lastVoicePartial.trim();
+            }
+            lastVoicePartial = "";
             speechDictationActive = false;
             emit(json("type", "voice-input-state", "active", false));
             if (!best.trim().isEmpty()) {
@@ -1531,25 +1616,33 @@ public class MainActivity extends Activity {
         @Override public void onPartialResults(Bundle partialResults) {
           ArrayList<String> matches = partialResults == null ? null : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
           if (matches == null || matches.isEmpty()) return;
+          String partialText = matches.get(0) == null ? "" : matches.get(0).trim();
+          if (partialText.isEmpty()) return;
           if (wakeMode) {
             checkWakeWordMatch(matches);
           } else if (codingMode) {
-            emit(json("type", "coding-voice-input-partial", "text", matches.get(0)));
+            lastCodingPartial = partialText;
+            emit(json("type", "coding-voice-input-partial", "text", partialText));
           } else {
-            emit(json("type", "voice-input-partial", "text", matches.get(0)));
+            lastVoicePartial = partialText;
+            emit(json("type", "voice-input-partial", "text", partialText));
           }
         }
         @Override public void onEvent(int eventType, Bundle params) {}
       });
       Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+      intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
       intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
       intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag);
       intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag);
       intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
       intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+      if (!wakeMode) {
+        intent.putExtra("android.speech.extra.DICTATION_MODE", true);
+      }
       if (codingMode) {
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1700L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
       }
       speechRecognizer.startListening(intent);
     } catch (Exception e) {
@@ -1595,11 +1688,16 @@ public class MainActivity extends Activity {
 
   private void stopNativeSpeechRecognizer() {
     mainHandler.removeCallbacks(wakeRestartRunnable);
+    if (pendingSpeechStartRunnable != null) {
+      mainHandler.removeCallbacks(pendingSpeechStartRunnable);
+      pendingSpeechStartRunnable = null;
+    }
     if (pendingDictationRetry != null) {
       mainHandler.removeCallbacks(pendingDictationRetry);
       pendingDictationRetry = null;
     }
     if (speechRecognizer != null) {
+      lastSpeechTeardownAt = System.currentTimeMillis();
       try { speechRecognizer.cancel(); } catch (Exception ignored) {}
       try { speechRecognizer.destroy(); } catch (Exception ignored) {}
       speechRecognizer = null;
@@ -1861,7 +1959,33 @@ public class MainActivity extends Activity {
         String userMessage = contextBlock.isEmpty()
           ? prompt
           : "[ACTIVE 3D CYBER CODING STUDIO WORKSPACE]\n" + contextBlock + "\n\n[USER DEVELOPER REQUEST]\n" + prompt;
-        contents.put(json("role", "user", "parts", new JSONArray().put(json("text", userMessage))));
+        JSONArray userParts = new JSONArray();
+        JSONArray rawImages = payload.optJSONArray("images");
+        if (rawImages != null) {
+          for (int i = 0; i < Math.min(4, rawImages.length()); i++) {
+            Object item = rawImages.opt(i);
+            if (item instanceof String) {
+              JSONArray tmpParts = new JSONArray();
+              addNormalizedImagePart(tmpParts, (String) item, "image/png");
+              for (int j = 0; j < tmpParts.length(); j++) {
+                JSONObject imgPart = tmpParts.optJSONObject(j);
+                if (imgPart != null) userParts.put(json("inlineData", imgPart));
+              }
+            } else if (item instanceof JSONObject) {
+              JSONObject imgObj = (JSONObject) item;
+              String raw = imgObj.optString("dataUrl", imgObj.optString("data", imgObj.optString("base64", "")));
+              String mime = imgObj.optString("mimeType", "image/png");
+              JSONArray tmpParts = new JSONArray();
+              addNormalizedImagePart(tmpParts, raw, mime);
+              for (int j = 0; j < tmpParts.length(); j++) {
+                JSONObject imgPart = tmpParts.optJSONObject(j);
+                if (imgPart != null) userParts.put(json("inlineData", imgPart));
+              }
+            }
+          }
+        }
+        userParts.put(json("text", userMessage));
+        contents.put(json("role", "user", "parts", userParts));
 
         String preferredLang = payload.optString("language", prefs.getString("language", "en-US"));
         String systemInstruction = "You are DARK MASK AI — 3D CYBER AI CODING STUDIO, an autonomous principal full-stack software architect & cyber UI engineer inside DARK MASK AI.\n"

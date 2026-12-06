@@ -1276,6 +1276,60 @@ async function startServer() {
     }
   });
 
+  app.post("/api/audio/transcribe", async (req, res) => {
+    try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Gemini API key is not configured on the preview server." });
+      }
+      const rawData = String(req.body?.audioDataUrl || req.body?.data || "").trim();
+      if (!rawData) {
+        return res.status(400).json({ error: "Audio payload is required." });
+      }
+      let mimeType = String(req.body?.mimeType || "audio/webm").trim().toLowerCase();
+      let base64 = rawData;
+      if (rawData.startsWith("data:")) {
+        const comma = rawData.indexOf(",");
+        if (comma > 5) {
+          const header = rawData.slice(5, comma);
+          const parsedMime = header.split(";")[0]?.trim().toLowerCase();
+          if (parsedMime) mimeType = parsedMime;
+          base64 = rawData.slice(comma + 1).trim();
+        }
+      }
+      if (!/^audio\/(webm|ogg|mp4|mpeg|mp3|wav|aac|flac)$/.test(mimeType)) {
+        return res.status(400).json({ error: "Unsupported audio format for transcription." });
+      }
+      if (!base64 || base64.length > 10 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(base64.replace(/\s+/g, ""))) {
+        return res.status(400).json({ error: "Invalid or oversized audio payload." });
+      }
+      const langHint = String(req.body?.language || "auto").trim().slice(0, 24);
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+      const response = await ai.models.generateContent({
+        model: "gemini-3.5-transcribe",
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { inlineData: { mimeType, data: base64.replace(/\s+/g, "") } },
+              {
+                text: `Transcribe the spoken voice instruction accurately (supporting Hindi, Hinglish, English, and Bengali; language hint: ${langHint}). Return ONLY the plain spoken transcript without timestamps or quotes. If audio is silent or unintelligible, return an empty string.`,
+              },
+            ],
+          },
+        ],
+      });
+      const text = (response.text || "").trim();
+      return res.json({ ok: true, text });
+    } catch (e: any) {
+      logError(`AUDIO_TRANSCRIBE_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "Audio transcription failed.")) });
+    }
+  });
+
   app.post("/api/coding-studio/chat", async (req, res) => {
     try {
       const prompt = String(req.body?.prompt || "").trim().slice(0, 12_000);
@@ -1299,26 +1353,55 @@ async function startServer() {
 
       const contextBlock = String(req.body?.context || "").trim().slice(0, 45_000);
       const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
-      const contents = historyItems
+      const contents: any[] = historyItems
         .filter((h: any) => h && typeof h.text === "string" && h.text.trim())
         .map((h: any) => ({
           role: h.role === "model" ? "model" : "user",
           parts: [{ text: String(h.text).trim().slice(0, 10_000) }],
         }));
 
+      const rawImages = Array.isArray(req.body?.images) ? req.body.images.slice(0, 4) : [];
+      const imageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+      for (const item of rawImages) {
+        const rawStr =
+          typeof item === "string"
+            ? item
+            : String(item?.dataUrl || item?.data || item?.base64 || "");
+        const trimmed = rawStr.trim();
+        if (!trimmed) continue;
+        let mimeType = String((typeof item === "object" && item?.mimeType) || "image/png").trim().toLowerCase();
+        let base64 = trimmed;
+        if (trimmed.startsWith("data:")) {
+          const comma = trimmed.indexOf(",");
+          if (comma > 5) {
+            const header = trimmed.slice(5, comma);
+            const parsedMime = header.split(";")[0]?.trim().toLowerCase();
+            if (parsedMime) mimeType = parsedMime;
+            base64 = trimmed.slice(comma + 1).trim();
+          }
+        }
+        if (!/^image\/(png|jpeg|jpg|webp|gif)$/.test(mimeType)) continue;
+        if (mimeType === "image/jpg") mimeType = "image/jpeg";
+        const cleanB64 = base64.replace(/\s+/g, "");
+        if (!cleanB64 || cleanB64.length > 8 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) continue;
+        imageParts.push({ inlineData: { mimeType, data: cleanB64 } });
+      }
+
       const combinedPrompt = contextBlock
         ? `[ACTIVE 3D CYBER CODING STUDIO WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
         : prompt;
-      contents.push({ role: "user", parts: [{ text: combinedPrompt }] });
+      const userParts: any[] = [...imageParts, { text: combinedPrompt }];
+      contents.push({ role: "user", parts: userParts });
 
       const systemInstruction = [
         "You are DARK MASK AI — 3D CYBER AI CODING STUDIO, an autonomous principal full-stack software architect & cyber UI engineer inside DARK MASK AI.",
         `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
         "Workflow discipline:",
-        "1. Understand complete requirements first: if a critical architectural detail is missing or ambiguous, ask 1–2 brief targeted questions before writing code; otherwise state a crisp 1-sentence plan and immediately generate the complete implementation.",
+        "1. Understand complete requirements first: if a critical architectural detail or ambiguous request is missing clarity, ask 1–2 brief targeted questions before writing code; otherwise state a crisp 1-sentence plan and immediately generate the complete implementation.",
         "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' placeholders).",
-        "3. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Kotlin, Python, Java, C, and C++ programs.",
-        "4. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.",
+        "3. Image-to-Code & UI Cloning: When the user attaches reference UI screenshots or photos, analyze the exact layout, typography, colors, spacing, components, and responsive behavior and reconstruct clean HTML/CSS/JS (or Android XML/Kotlin if requested) matching the visual structure. Be honest if proprietary branding, fonts, or stock photos are locally approximated.",
+        "4. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Kotlin, Python, Java, C, and C++ programs.",
+        "5. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.",
         "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).",
         "Workspace mutation directives:",
         "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
@@ -1363,6 +1446,56 @@ async function startServer() {
     }
   });
 
+  app.post("/api/coding/nlu-action", async (req, res) => {
+    try {
+      const prompt = String(req.body?.prompt || "").trim().slice(0, 2000);
+      if (!prompt) {
+        return res.status(400).json({ error: "Prompt is required." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({ error: "Gemini API key is not configured." });
+      }
+      const files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 60).map((f: unknown) => String(f)).join(", ") : "";
+      const projects = Array.isArray(req.body?.projects) ? req.body.projects.slice(0, 20).map((p: unknown) => String(p)).join(", ") : "";
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+      const response = await ai.models.generateContent({
+        model: "gemini-3.5-flash",
+        contents: `Workspace files: [${files}]\nProjects: [${projects}]\nUser instruction: "${prompt}"`,
+        config: {
+          systemInstruction: [
+            "You classify developer voice/text workspace navigation commands (English, Hindi, Hinglish, Bengali) into exact DARK MASK AI Studio actions.",
+            "Only select a workspace UI action when the user clearly asks to control windows/files/run/build/open. If the user is asking to write/edit code or explain/debug or install packages, return action='chat_or_code'.",
+            "Available actions: open_terminal_window, show_split_files, open_file, open_preview, open_browser_preview, run_code, fix_error, build_project, export_zip, create_project, open_project, open_voice_call, clarify, chat_or_code.",
+          ].join("\n"),
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              action: { type: Type.STRING },
+              targetPath: { type: Type.STRING },
+              secondaryPath: { type: Type.STRING },
+              projectName: { type: Type.STRING },
+              template: { type: Type.STRING },
+              clarificationQuestion: { type: Type.STRING },
+              explanation: { type: Type.STRING },
+            },
+            required: ["action", "explanation"],
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text || "{}").trim());
+      return res.json({ ok: true, result: parsed });
+    } catch (e: any) {
+      logError(`CODING_NLU_ACTION_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      res.status(502).json({ error: redactSecrets(String(e?.message || "NLU classification failed.")) });
+    }
+  });
+
   app.post("/api/terminal/ai-plan", async (req, res) => {
     try {
       const prompt = String(req.body?.prompt || "").trim().slice(0, 4000);
@@ -1387,22 +1520,23 @@ async function startServer() {
       const systemInstruction = [
         "You are DARK MASK AI TERMUX ARCHITECT inside DARK MASK AI Coding Studio (Creator: SK Sefa Official).",
         "Translate natural-language user instructions (English, Hindi, Hinglish, or Bengali) into exact, safe terminal actions and commands.",
-        "Capabilities in this workspace terminal:",
+        "Capabilities in this workspace TERMUX shell:",
         "- JavaScript/Web packages: npm install <pkg>, npm uninstall <pkg>, npm update <pkg>, npm list",
         "- Python packages: pip install <pkg>, pip uninstall <pkg>, pip list",
-        "- Termux / Linux system packages & runtimes: pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <query>, python --version, node -v, php -v, java -version, git status",
-        "- Project utilities: check, lint, run, build, test, env, export KEY=VALUE, ls, cat <file>, mkdir <dir>, touch <file>, grep <term>",
+        "- Termux / Linux system packages & runtimes: pkg install <pkg>, pkg update, pkg upgrade, pkg uninstall <pkg>, pkg search <query>, python --version, node -v, php -v, java -version, git status, uname -a, whoami, which <cmd>, ps, jobs, kill <id>",
+        "- Project utilities: check, lint, run, build, test, env, export KEY=VALUE, ls, cat <file>, mkdir <dir>, touch <file>, grep <term>, unzip <zip>",
         "Rules:",
         "1. Understand clearly before running: set requiresConfirmation=true for installs, updates, removals, environment changes, or multi-step setup.",
-        "2. Respond naturally in the user's language in understoodIntent and explanation.",
-        "3. Never invent fake packages or dangerous rm -rf commands.",
-        "4. Always include exact safe terminal commands in the commands array (e.g. ['npm install axios'] or ['pkg install python']).",
+        "2. Ambiguity & Voice Typos: If the user asks to install an unrecognized/ambiguous name (e.g. 'Call Remix install kar', 'Kaliremix'), DO NOT invent a fake package. Return action='clarify' and ask one clear question in explanation.",
+        "3. OS Honesty: Android Termux runs ARM Linux userspace (no root, cannot boot full Windows OS natively; Linux distros require 'proot-distro' non-root container). When asked for Windows or Kali Linux, honestly explain Android/Termux limits and suggest proot-distro or SSH/VNC.",
+        "4. Respond naturally in the user's language in understoodIntent and explanation.",
+        "5. Never invent fake packages or dangerous rm -rf commands.",
       ].join("\n");
 
       const contentsPrompt = [
         projectSummary ? `[WORKSPACE]\n${projectSummary}` : "",
         installedPackages ? `[DECLARED PACKAGES]\n${installedPackages}` : "",
-        historyBlock ? `[RECENT TERMINAL CONTEXT]\n${historyBlock}` : "",
+        historyBlock ? `[RECENT TERMUX CONTEXT]\n${historyBlock}` : "",
         `[USER REQUEST]\n${prompt}`,
       ].filter(Boolean).join("\n\n");
 
@@ -1511,7 +1645,7 @@ async function startServer() {
                 homepage: typeof data?.homepage === "string" ? data.homepage : `https://www.npmjs.com/package/${packageName}`,
                 dependencies: deps,
                 installCommand: `npm install ${packageName}`,
-                runtimeCompatibility: "Workspace package.json + Browser ESM importmap (via esm.sh) & Node.js",
+                runtimeCompatibility: "Workspace package.json + Browser ESM importmap (via esm.sh) & Node.js (aarch64/x86_64)",
               },
             ],
           });
@@ -1583,7 +1717,7 @@ async function startServer() {
               homepage: String(info.home_page || info.project_url || `https://pypi.org/project/${pkgSlug}/`),
               dependencies: requires,
               installCommand: `pip install ${pkgSlug}`,
-              runtimeCompatibility: "Recorded in workspace requirements.txt (executes in Termux / Python 3 host)",
+              runtimeCompatibility: "Recorded in requirements.txt (executes in Termux ARM64 / Python 3 host; C-extensions may need clang)",
             },
           ],
         });
@@ -1591,16 +1725,28 @@ async function startServer() {
 
       if (manager === "pkg") {
         const TERMUX_CATALOG: Record<string, { version: string; description: string; deps: string[]; compat: string }> = {
-          python: { version: "3.12 (Termux)", description: "Python interpreter and pip package toolchain.", deps: ["openssl", "zlib", "libffi"], compat: "Android Termux native package (pkg install python)" },
-          nodejs: { version: "22 LTS (Termux)", description: "Node.js JavaScript runtime and npm CLI.", deps: ["openssl", "c-ares", "libuv"], compat: "Android Termux native package (pkg install nodejs)" },
-          "nodejs-lts": { version: "22 LTS (Termux)", description: "Node.js LTS runtime and npm.", deps: ["openssl", "libuv"], compat: "Android Termux native package (pkg install nodejs-lts)" },
+          python: { version: "3.12 (Termux)", description: "Python interpreter and pip package toolchain.", deps: ["openssl", "zlib", "libffi"], compat: "Android Termux aarch64/arm native package (pkg install python)" },
+          nodejs: { version: "22 LTS (Termux)", description: "Node.js JavaScript runtime and npm CLI.", deps: ["openssl", "c-ares", "libuv"], compat: "Android Termux aarch64/arm native package (pkg install nodejs)" },
+          "nodejs-lts": { version: "22 LTS (Termux)", description: "Node.js LTS runtime and npm.", deps: ["openssl", "libuv"], compat: "Android Termux aarch64/arm native package (pkg install nodejs-lts)" },
           git: { version: "2.4x (Termux)", description: "Distributed version control system.", deps: ["curl", "openssl", "pcre2"], compat: "Android Termux native package (pkg install git)" },
           php: { version: "8.3 (Termux)", description: "PHP scripting language and built-in server.", deps: ["libxml2", "openssl", "pcre2"], compat: "Android Termux native package (pkg install php)" },
-          "openjdk-17": { version: "17 LTS (Termux)", description: "OpenJDK 17 Java compiler and runtime.", deps: ["freetype", "zlib"], compat: "Android Termux native package (pkg install openjdk-17)" },
+          "openjdk-17": { version: "17 LTS (Termux)", description: "OpenJDK 17 Java compiler and runtime.", deps: ["freetype", "zlib"], compat: "Android Termux aarch64 native package (pkg install openjdk-17)" },
           java: { version: "openjdk-17 (Termux)", description: "Java Development Kit via OpenJDK 17.", deps: ["openjdk-17"], compat: "Android Termux alias: pkg install openjdk-17" },
           clang: { version: "18.x (Termux)", description: "LLVM C/C++ compiler toolchain.", deps: ["lld", "ndk-sysroot"], compat: "Android Termux native package (pkg install clang)" },
           sqlite: { version: "3.4x (Termux)", description: "Embedded SQL database engine CLI.", deps: ["readline", "zlib"], compat: "Android Termux native package (pkg install sqlite)" },
           curl: { version: "8.x (Termux)", description: "Command-line URL & API transfer tool.", deps: ["openssl", "zlib"], compat: "Android Termux native package (pkg install curl)" },
+          wget: { version: "1.24 (Termux)", description: "Non-interactive HTTP/HTTPS file downloader.", deps: ["openssl", "zlib"], compat: "Android Termux native package (pkg install wget)" },
+          unzip: { version: "6.0 (Termux)", description: "ZIP archive extractor & inspector.", deps: ["bzip2"], compat: "Android Termux native package (pkg install unzip)" },
+          tar: { version: "1.35 (Termux)", description: "GNU tar archive utility.", deps: ["zlib", "xz-utils"], compat: "Android Termux native package (pkg install tar)" },
+          openssh: { version: "9.x (Termux)", description: "OpenSSH client, ssh-keygen, and sshd daemon.", deps: ["openssl", "ldns"], compat: "Android Termux native package (pkg install openssh)" },
+          tmux: { version: "3.4 (Termux)", description: "Terminal multiplexer for split panes & sessions.", deps: ["libevent", "ncurses"], compat: "Android Termux native package (pkg install tmux)" },
+          vim: { version: "9.1 (Termux)", description: "Vi Improved modal code editor.", deps: ["ncurses"], compat: "Android Termux native package (pkg install vim)" },
+          nano: { version: "8.x (Termux)", description: "Friendly interactive terminal text editor.", deps: ["ncurses"], compat: "Android Termux native package (pkg install nano)" },
+          ruby: { version: "3.3 (Termux)", description: "Ruby language runtime and gem CLI.", deps: ["openssl", "yaml"], compat: "Android Termux native package (pkg install ruby)" },
+          golang: { version: "1.23 (Termux)", description: "Go language compiler & toolchain.", deps: ["clang"], compat: "Android Termux aarch64 native package (pkg install golang)" },
+          rust: { version: "1.8x (Termux)", description: "Rust cargo & rustc toolchain.", deps: ["clang", "lld"], compat: "Android Termux aarch64 native package (pkg install rust)" },
+          "proot-distro": { version: "4.x (Termux)", description: "Manage non-root Linux distributions (Ubuntu, Debian, Alpine) inside Termux.", deps: ["proot", "tar", "wget"], compat: "Android Termux non-root Linux container (cannot boot Windows/macOS; no kernel modules)" },
+          tigervnc: { version: "1.14 (Termux)", description: "VNC server for lightweight GUI sessions inside Termux X11.", deps: ["xorg-xauth", "openssl"], compat: "Android Termux GUI via VNC Viewer client" },
           ffmpeg: { version: "7.x (Termux)", description: "Audio/video encoder, decoder, and converter.", deps: ["libx264", "openssl"], compat: "Android Termux native package (pkg install ffmpeg)" },
         };
         const qLower = query.toLowerCase();
@@ -1644,7 +1790,7 @@ async function startServer() {
             homepage: String(repo.html_url || ""),
             dependencies: repo.language ? [String(repo.language)] : [],
             installCommand: `git clone ${repo.clone_url || ""}`,
-            runtimeCompatibility: "Trusted GitHub repository (review license & README before installing)",
+            runtimeCompatibility: "Trusted GitHub repository (review license & ARM/Android compatibility before installing)",
           })).filter((i: any) => i.name)
         : [];
       return res.json({

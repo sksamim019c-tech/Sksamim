@@ -3,11 +3,13 @@ import {
   CheckCircle2,
   Copy,
   FileCheck2,
+  ImagePlus,
   Loader2,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
+  Paperclip,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -16,11 +18,13 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { extractWorkspaceOperations, type WorkspaceOperations } from './aiProtocol';
 import type {
   CodingMessage,
   ProposedFilePatch,
+  ReferenceImageItem,
   StudioVoiceSettings,
   VoiceConversationPhase,
 } from './types';
@@ -41,6 +45,11 @@ interface CodingAssistantPaneProps {
   hasSelection: boolean;
   hasDiagnostics: boolean;
   isMaximized?: boolean;
+  referenceImages?: ReferenceImageItem[];
+  draftVoiceText?: string | null;
+  onConsumeDraftVoiceText?: () => void;
+  onAttachUploadFiles?: (files: FileList) => void;
+  onRemoveReferenceImage?: (id: string) => void;
   onToggleMaximize?: () => void;
   onSendPrompt: (text: string, source?: 'text' | 'voice') => void;
   onStopGeneration: () => void;
@@ -106,6 +115,11 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   hasSelection,
   hasDiagnostics,
   isMaximized,
+  referenceImages = [],
+  draftVoiceText,
+  onConsumeDraftVoiceText,
+  onAttachUploadFiles,
+  onRemoveReferenceImage,
   onToggleMaximize,
   onSendPrompt,
   onStopGeneration,
@@ -124,6 +138,14 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [appliedMsgIds, setAppliedMsgIds] = useState<Set<string>>(() => new Set());
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (draftVoiceText && draftVoiceText.trim()) {
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${draftVoiceText.trim()}` : draftVoiceText.trim()));
+      onConsumeDraftVoiceText?.();
+    }
+  }, [draftVoiceText, onConsumeDraftVoiceText]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -132,9 +154,12 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || busy) return;
+    if ((!trimmed && referenceImages.length === 0) || busy) return;
     setInput('');
-    onSendPrompt(trimmed, 'text');
+    onSendPrompt(
+      trimmed || 'Analyze the attached image(s) and generate complete responsive code replicating the UI design.',
+      'text',
+    );
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -253,10 +278,23 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
-                checked={voiceSettings.continuousLoop}
-                onChange={(e) => onUpdateVoiceSettings({ continuousLoop: e.target.checked })}
+                checked={voiceSettings.continuousLoop || voiceSettings.voiceInputMode === 'continuous'}
+                onChange={(e) =>
+                  onUpdateVoiceSettings({
+                    continuousLoop: e.target.checked,
+                    voiceInputMode: e.target.checked ? 'continuous' : 'push-to-talk',
+                  })
+                }
               />
-              <span>Continuous voice loop</span>
+              <span>Continuous listening</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(voiceSettings.reviewBeforeSend)}
+                onChange={(e) => onUpdateVoiceSettings({ reviewBeforeSend: e.target.checked })}
+              />
+              <span>Review before sending</span>
             </label>
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
@@ -377,6 +415,19 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
                 </div>
               </div>
 
+              {msg.images && msg.images.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {msg.images.map((img, idx) => (
+                    <img
+                      key={`${msg.id}-img-${idx}`}
+                      src={img.dataUrl}
+                      alt={img.name}
+                      className="h-16 w-24 rounded-lg border border-cyan-500/35 object-cover"
+                    />
+                  ))}
+                </div>
+              )}
+
               <div className="whitespace-pre-wrap break-words font-sans">{msg.text}</div>
 
               {(() => {
@@ -422,15 +473,23 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           );
         })}
 
-        {streamingText && (
-          <div className="mr-2 rounded-xl border border-cyan-500/35 bg-white dark:bg-[#0c1322] p-3 text-xs leading-relaxed">
-            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-mono text-cyan-600 dark:text-cyan-300">
-              <Loader2 size={11} className="animate-spin" />
-              <span>STREAMING CODE...</span>
+        {streamingText && (() => {
+          const fileMatches = [...streamingText.matchAll(/(?:FILE|File|Path)\s*:\s*`?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)`?/g)];
+          const activeFileTag = fileMatches.length ? fileMatches[fileMatches.length - 1][1] : null;
+          const lineCount = streamingText.split('\n').length;
+          return (
+            <div className="mr-2 rounded-xl border border-cyan-500/35 bg-white dark:bg-[#0c1322] p-3 text-xs leading-relaxed">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-mono text-cyan-600 dark:text-cyan-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 size={11} className="animate-spin" />
+                  <span>{activeFileTag ? `Writing ${activeFileTag}...` : 'STREAMING CODE...'}</span>
+                </span>
+                <span className="tabular-nums text-slate-500 dark:text-slate-400">{lineCount} lines</span>
+              </div>
+              <div className="whitespace-pre-wrap break-words">{streamingText}</div>
             </div>
-            <div className="whitespace-pre-wrap break-words">{streamingText}</div>
-          </div>
-        )}
+          );
+        })()}
 
         {busy && !streamingText && (
           <div className="mr-2 flex items-center gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0c1322] px-3 py-2.5 text-xs font-mono text-slate-600 dark:text-slate-300">
@@ -504,11 +563,81 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
         </div>
       )}
 
-      {/* Composer + Independent Microphone Control */}
+      {/* Attached Reference Images Bar */}
+      {referenceImages.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto border-t border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-[#081020] px-2.5 py-1.5 shrink-0">
+          {referenceImages.map((img) => (
+            <div
+              key={img.id}
+              className="relative flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-white dark:bg-[#0d162a] p-1 pr-6 text-[10px] shrink-0"
+            >
+              <img
+                src={img.dataUrl}
+                alt={img.name}
+                className="h-8 w-8 rounded object-cover"
+              />
+              <span className="max-w-[90px] truncate font-mono text-slate-700 dark:text-slate-200">
+                {img.name}
+              </span>
+              {onRemoveReferenceImage && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveReferenceImage(img.id)}
+                  aria-label={`Remove ${img.name}`}
+                  className="absolute right-1 top-1 rounded p-0.5 text-slate-400 hover:text-rose-400 cursor-pointer"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          ))}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              onSendPrompt(
+                'Inspect the attached UI screenshot(s) carefully and generate complete, responsive HTML, CSS, and JavaScript files inside this project matching the visual layout and palette.',
+                'text',
+              )
+            }
+            className="cyber-3d-btn cyber-3d-cyan-active inline-flex items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-2.5 py-1 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-200 shrink-0 cursor-pointer"
+          >
+            <ImagePlus size={12} />
+            <span>Clone UI to Code</span>
+          </button>
+        </div>
+      )}
+
+      {/* Composer + Attachment Upload + Independent Microphone Control */}
       <form
         onSubmit={handleSubmit}
         className="flex items-center gap-1.5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] p-2 shrink-0"
       >
+        <input
+          ref={uploadInputRef}
+          type="file"
+          multiple
+          accept="image/*,.xml,.txt,.html,.htm,.css,.js,.mjs,.jsx,.ts,.tsx,.java,.kt,.kts,.py,.sql,.json,.md,.zip"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              onAttachUploadFiles?.(e.target.files);
+            }
+            e.target.value = '';
+          }}
+        />
+        {onAttachUploadFiles && (
+          <button
+            type="button"
+            onClick={() => uploadInputRef.current?.click()}
+            title="Upload Images, Screenshots, Code, XML, TXT, or ZIP"
+            aria-label="Upload Image or File"
+            className="cyber-3d-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:border-cyan-500/50 hover:text-cyan-400 cursor-pointer"
+          >
+            <Paperclip size={15} />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleMic}
@@ -528,7 +657,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           aria-label="Ask Coding AI"
-          placeholder="Ask to generate, debug, fix, or explain code..."
+          placeholder="Ask, clone screenshot, upload XML/TXT/ZIP, or instruct workspace..."
           className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-3 py-2 text-xs text-slate-900 dark:text-white outline-none placeholder:text-slate-500"
         />
 
@@ -544,7 +673,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
         ) : (
           <button
             type="submit"
-            disabled={!input.trim()}
+            disabled={!input.trim() && referenceImages.length === 0}
             aria-label="Send coding instruction"
             className="cyber-3d-btn cyber-3d-cyan-active flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
           >
