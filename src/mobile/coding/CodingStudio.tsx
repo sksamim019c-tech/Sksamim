@@ -1818,7 +1818,22 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }
         return;
       }
+      if (event.type === 'termux-permission') {
+        setTermuxPermTick((t) => t + 1);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('myraa:native', { detail: event }));
+        }
+        showToast(
+          event.granted
+            ? 'Termux RUN_COMMAND permission granted.'
+            : 'Termux RUN_COMMAND permission not granted.',
+        );
+        return;
+      }
       if (event.type === 'termux-exec-status') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('darkmask:termux-status', { detail: event }));
+        }
         const msg = String(event.message || 'Dispatched command to Termux.');
         const sid = activeTermuxIdRef.current;
         if (event.permissionMissing) {
@@ -2106,16 +2121,54 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               return nativeRes.exitCode === 0;
             }
           } else if (isTermuxApiCommandName(cmdWord)) {
-            const apiRes = await runTerminalCommand(cmd, project, sessionCwd, sessionSnap?.commandHistory || []);
-            updateTermuxSession(sessionId, (s) => ({
-              ...s,
-              running: false,
-              entries: [
-                ...s.entries,
-                ...apiRes.entries.map((e) => createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand)),
-              ],
-            }));
-            return (apiRes.exitCode ?? 0) === 0;
+            if (!bridge?.runTermuxApiCommand || !bridge?.isTermuxInstalled?.() || !bridge?.isTermuxApiInstalled?.()) {
+              const apiRes = await runTerminalCommand(cmd, project, sessionCwd, sessionSnap?.commandHistory || []);
+              updateTermuxSession(sessionId, (s) => ({
+                ...s,
+                running: false,
+                entries: [
+                  ...s.entries,
+                  ...apiRes.entries.map((e) => createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand)),
+                ],
+              }));
+              return (apiRes.exitCode ?? 0) === 0;
+            }
+            const parsedTokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+            const apiArgs = parsedTokens
+              .slice(1)
+              .map((t) =>
+                (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))
+                  ? t.slice(1, -1)
+                  : t,
+              );
+            const reqId = `tapi_${makeNodeId()}`;
+            const waitPromise = new Promise<boolean>((resolve) => {
+              let done = false;
+              const cleanup = (ok: boolean) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                window.removeEventListener('darkmask:termux-result', onResult as EventListener);
+                window.removeEventListener('darkmask:termux-status', onStatus as EventListener);
+                abortController.signal.removeEventListener('abort', onAbort);
+                resolve(ok);
+              };
+              const timer = setTimeout(() => cleanup(false), 60_000);
+              const onResult = (ev: Event) => {
+                const d = (ev as CustomEvent).detail;
+                if (d?.id === reqId) cleanup(Boolean(d.ok));
+              };
+              const onStatus = (ev: Event) => {
+                const d = (ev as CustomEvent).detail;
+                if (d?.id === reqId && d.ok === false) cleanup(false);
+              };
+              const onAbort = () => cleanup(false);
+              window.addEventListener('darkmask:termux-result', onResult as EventListener);
+              window.addEventListener('darkmask:termux-status', onStatus as EventListener);
+              abortController.signal.addEventListener('abort', onAbort);
+            });
+            bridge.runTermuxApiCommand(reqId, cmdWord, JSON.stringify(apiArgs));
+            return await waitPromise;
           } else if (TERMUX_APP_CMDS.has(cmdWord)) {
             const installed = Boolean(bridge?.isTermuxInstalled?.());
             if (!installed) {
@@ -2137,8 +2190,33 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             }
             if (bridge?.runTermuxShellCommand) {
               const reqId = `tx_${makeNodeId()}`;
-              bridge.runTermuxShellCommand(reqId, cmd, sessionCwd);
-              return true;
+              const waitPromise = new Promise<boolean>((resolve) => {
+                let done = false;
+                const cleanup = (ok: boolean) => {
+                  if (done) return;
+                  done = true;
+                  clearTimeout(timer);
+                  window.removeEventListener('darkmask:termux-result', onResult as EventListener);
+                  window.removeEventListener('darkmask:termux-status', onStatus as EventListener);
+                  abortController.signal.removeEventListener('abort', onAbort);
+                  resolve(ok);
+                };
+                const timer = setTimeout(() => cleanup(false), 120_000);
+                const onResult = (ev: Event) => {
+                  const d = (ev as CustomEvent).detail;
+                  if (d?.id === reqId) cleanup(Boolean(d.ok));
+                };
+                const onStatus = (ev: Event) => {
+                  const d = (ev as CustomEvent).detail;
+                  if (d?.id === reqId && d.ok === false) cleanup(false);
+                };
+                const onAbort = () => cleanup(false);
+                window.addEventListener('darkmask:termux-result', onResult as EventListener);
+                window.addEventListener('darkmask:termux-status', onStatus as EventListener);
+                abortController.signal.addEventListener('abort', onAbort);
+              });
+              bridge.runTermuxShellCommand(reqId, cmd, '');
+              return await waitPromise;
             }
           }
         }

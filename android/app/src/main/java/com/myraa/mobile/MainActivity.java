@@ -148,7 +148,17 @@ public class MainActivity extends Activity {
       String reqId = intent.getStringExtra("reqId");
       if (reqId == null) reqId = "termux";
       Bundle resultBundle = intent.getBundleExtra("result");
-      if (resultBundle == null) return;
+      if (resultBundle == null) {
+        emit(json(
+          "type", "termux-exec-result",
+          "id", reqId,
+          "ok", false,
+          "exitCode", -1,
+          "stdout", "",
+          "stderr", "No result bundle returned from Termux RunCommandService."
+        ));
+        return;
+      }
       String stdout = resultBundle.getString("stdout", "");
       String stderr = resultBundle.getString("stderr", "");
       String errmsg = resultBundle.getString("errmsg", "");
@@ -1719,7 +1729,8 @@ public class MainActivity extends Activity {
       runIntent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
       runIntent.putExtra("com.termux.RUN_COMMAND_PATH", binaryPath);
       runIntent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", args == null ? new String[0] : args);
-      String safeWorkdir = (workdir == null || workdir.trim().isEmpty()) ? "/data/data/com.termux/files/home" : workdir.trim();
+      String trimmedWd = workdir == null ? "" : workdir.trim();
+      String safeWorkdir = trimmedWd.startsWith("/data/data/com.termux/") ? trimmedWd : "/data/data/com.termux/files/home";
       runIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", safeWorkdir);
       runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", captureInBackground);
       if (captureInBackground) {
@@ -1776,9 +1787,10 @@ public class MainActivity extends Activity {
           runIntent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
           runIntent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
           runIntent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"-lc", safeCmd});
-          String safeWorkdir = (workdir == null || workdir.trim().isEmpty())
-            ? "/data/data/com.termux/files/home"
-            : workdir.trim();
+          String trimmedWd = workdir == null ? "" : workdir.trim();
+          String safeWorkdir = trimmedWd.startsWith("/data/data/com.termux/")
+            ? trimmedWd
+            : "/data/data/com.termux/files/home";
           runIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", safeWorkdir);
           runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", captureInBackground);
           if (captureInBackground) {

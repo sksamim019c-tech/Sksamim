@@ -136,7 +136,18 @@ test('Android manifest/Java bridge, pure-black TerminalPane redesign, and live T
   assert.ok(mainJava.includes('requestTermuxPermission'));
   assert.ok(mainJava.includes('verifySha256Hex'));
   assert.ok(mainJava.includes('runTermuxApiCommand'));
+  assert.ok(mainJava.includes('No result bundle returned from Termux RunCommandService.'));
+  assert.ok(mainJava.includes('trimmedWd.startsWith("/data/data/com.termux/")'));
   assert.ok(!/\bvar\s+[a-zA-Z_]/.test(mainJava));
+
+  const codingStudio = fs.readFileSync(
+    path.resolve('src/mobile/coding/CodingStudio.tsx'),
+    'utf8',
+  );
+  assert.ok(codingStudio.includes("event.type === 'termux-permission'"));
+  assert.ok(codingStudio.includes("new CustomEvent('myraa:native', { detail: event })"));
+  assert.ok(codingStudio.includes("new CustomEvent('darkmask:termux-status', { detail: event })"));
+  assert.ok(codingStudio.includes('bridge.runTermuxApiCommand(reqId, cmdWord, JSON.stringify(apiArgs))'));
 
   // Pure-black TerminalPane features & preserved hooks
   assert.ok(terminalPane.includes('bg-[#000000]'));
