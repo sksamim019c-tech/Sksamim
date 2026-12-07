@@ -109,6 +109,10 @@ export interface TerminalEntry {
   at: number;
   cwd?: string;
   failedCommand?: string;
+  command?: string;
+  exitCode?: number;
+  status?: 'running' | 'success' | 'error' | 'cancelled';
+  durationMs?: number;
 }
 
 export type VoiceConversationPhase =
@@ -146,7 +150,8 @@ export interface HostToolchainStatus {
   platform: string;
   arch: string;
   hostMode: string;
-  tools: Record<string, { available: boolean; version: string }>;
+  tools: Record<string, { available: boolean; version: string; path?: string }>;
+  termuxApp?: { installed: boolean; externalAppsHint?: string };
 }
 
 export interface TerminalAiPlan {
@@ -241,6 +246,8 @@ export interface CodingStudioPersistedState {
   recentProjectIds: string[];
   chatsByProject: Record<string, CodingMessage[]>;
   terminalHistoryByProject: Record<string, string[]>;
+  termuxSessionsByProject?: Record<string, TermuxSession[]>;
+  activeTermuxIdByProject?: Record<string, string>;
   settings: StudioSettings;
 }
 

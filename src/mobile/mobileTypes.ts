@@ -216,6 +216,7 @@ export interface MobileBridge {
   launchTermuxCommand?(command: string): boolean;
   runTermuxShellCommand?(id: string, command: string, workdir: string): void;
   execNativeShell?(id: string, command: string, workdir: string): void;
+  isTermuxInstalled?(): boolean;
 }
 
 export interface MobileExtendedSettings {
@@ -483,6 +484,7 @@ const EXT_STORAGE_KEY = 'myraa.mobile.ext.v2';
 const PREVIEW_STATE_KEY = 'myraa.mobile.preview.state.v2';
 
 export function getMobileBridge(): MobileBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
   return (window as unknown as { MyraaNative?: MobileBridge }).MyraaNative;
 }
 

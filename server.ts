@@ -1937,43 +1937,280 @@ async function startServer() {
     return parsed;
   }
 
-  function snapshotSandboxFiles(root: string): Map<string, { mtimeMs: number; size: number }> {
-    const map = new Map<string, { mtimeMs: number; size: number }>();
-    const walk = (dir: string, relBase: string) => {
-      if (map.size >= 220) return;
-      let entries: fs.Dirent[] = [];
+  async function runZipViaPython(
+    activeDir: string,
+    sandboxRoot: string,
+    rawCwd: string,
+    cmdArgs: string[],
+  ): Promise<{ ok: boolean; exitCode: number; stdout: string; stderr: string }> {
+    const positionals: string[] = [];
+    for (const arg of cmdArgs) {
+      if (arg.startsWith("-")) continue;
+      positionals.push(arg);
+    }
+    if (positionals.length < 2) {
+      return {
+        ok: false,
+        exitCode: 12,
+        stdout: "",
+        stderr: "zip usage: zip [-r] <archive.zip> <file_or_dir...>",
+      };
+    }
+    const archiveArg = positionals[0].endsWith(".zip") ? positionals[0] : `${positionals[0]}.zip`;
+    const archiveAbs = resolveSafeSandboxPath(sandboxRoot, rawCwd, archiveArg);
+    const targetAbsList = positionals.slice(1).map((t) => resolveSafeSandboxPath(sandboxRoot, rawCwd, t));
+    for (const targetAbs of targetAbsList) {
+      if (!fs.existsSync(targetAbs)) {
+        return {
+          ok: false,
+          exitCode: 12,
+          stdout: "",
+          stderr: `zip error: Nothing to do! (${path.relative(activeDir, targetAbs)} not found)`,
+        };
+      }
+    }
+    const pyScript = [
+      "import os, sys, zipfile",
+      "archive_path = sys.argv[1]",
+      "targets = sys.argv[2:]",
+      "added = []",
+      "with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as zf:",
+      "    for t in targets:",
+      "        if os.path.isdir(t):",
+      "            base_dir = os.path.dirname(os.path.abspath(t))",
+      "            for root, _, files in os.walk(t):",
+      "                for fn in files:",
+      "                    fp = os.path.join(root, fn)",
+      "                    arc = os.path.relpath(fp, os.getcwd())",
+      "                    zf.write(fp, arc)",
+      "                    added.append(arc)",
+      "        else:",
+      "            arc = os.path.relpath(t, os.getcwd())",
+      "            zf.write(t, arc)",
+      "            added.append(arc)",
+      "for item in added:",
+      "    print(f'  adding: {item} (deflated)')",
+    ].join("\n");
+    try {
+      const { stdout, stderr } = await execFileAsync("python3", ["-c", pyScript, archiveAbs, ...targetAbsList], {
+        cwd: activeDir,
+        timeout: 25_000,
+        maxBuffer: 512 * 1024,
+      });
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: String(stdout || ""),
+        stderr: String(stderr || ""),
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        exitCode: typeof err?.code === "number" ? err.code : 1,
+        stdout: String(err?.stdout || ""),
+        stderr: String(err?.stderr || err?.message || "zip creation failed."),
+      };
+    }
+  }
+
+  function isLikelyTextBuffer(buf: Buffer): boolean {
+    const sampleLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < sampleLen; i++) {
+      if (buf[i] === 0) return false;
+    }
+    return true;
+  }
+
+  function snapshotSandboxFiles(sandboxRoot: string): Map<string, { mtimeMs: number; size: number }> {
+    const out = new Map<string, { mtimeMs: number; size: number }>();
+    const walk = (dir: string, depth: number) => {
+      if (depth > 8 || out.size >= 500) return;
+      let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
         return;
       }
-      for (const ent of entries) {
-        if (map.size >= 220) break;
-        if (ent.name === ".git" || ent.name === "node_modules" || ent.name === "__pycache__") continue;
-        const abs = path.join(dir, ent.name);
-        const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
-        if (ent.isDirectory()) {
-          walk(abs, rel);
-        } else if (ent.isFile()) {
+      for (const entry of entries) {
+        if (out.size >= 500) break;
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "__pycache__") continue;
+        const abs = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          walk(abs, depth + 1);
+        } else if (entry.isFile()) {
           try {
             const st = fs.statSync(abs);
-            map.set(rel, { mtimeMs: st.mtimeMs, size: st.size });
+            const rel = path.relative(sandboxRoot, abs).replace(/\\/g, "/");
+            out.set(rel, { mtimeMs: st.mtimeMs, size: st.size });
           } catch {
             /* ignore */
           }
         }
       }
     };
-    walk(root, "");
-    return map;
+    walk(sandboxRoot, 0);
+    return out;
   }
 
-  function isLikelyTextBuffer(buf: Buffer): boolean {
-    const checkLen = Math.min(buf.length, 4096);
-    for (let i = 0; i < checkLen; i++) {
-      if (buf[i] === 0) return false;
+  function collectSandboxDiff(
+    sandboxRoot: string,
+    beforeSnapshot: Map<string, { mtimeMs: number; size: number }>,
+  ): { updatedFiles: Array<{ path: string; content: string }>; deletedPaths: string[] } {
+    const afterSnapshot = snapshotSandboxFiles(sandboxRoot);
+    const updatedFiles: Array<{ path: string; content: string }> = [];
+    const deletedPaths: string[] = [];
+    for (const [rel, meta] of afterSnapshot.entries()) {
+      const prev = beforeSnapshot.get(rel);
+      if (!prev || prev.mtimeMs !== meta.mtimeMs || prev.size !== meta.size) {
+        if (meta.size <= 256 * 1024) {
+          const buf = fs.readFileSync(path.join(sandboxRoot, rel));
+          if (isLikelyTextBuffer(buf)) {
+            updatedFiles.push({ path: rel, content: buf.toString("utf-8") });
+          }
+        }
+      }
     }
-    return true;
+    for (const rel of beforeSnapshot.keys()) {
+      if (!afterSnapshot.has(rel)) {
+        deletedPaths.push(rel);
+      }
+    }
+    return { updatedFiles, deletedPaths };
+  }
+
+  function parseTermuxCommand(rawCommandInput: string) {
+    const runInBackground = /\s+&\s*$/.test(rawCommandInput);
+    const rawCommand = rawCommandInput.replace(/\s+&\s*$/, "").trim();
+    const tokens = rawCommand.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+    const args = tokens.map((t) =>
+      (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))
+        ? t.slice(1, -1)
+        : t,
+    );
+    const binRaw = (args[0] || "").trim();
+    const cmd = binRaw.toLowerCase();
+    const cmdArgs = args.slice(1);
+    return { runInBackground, rawCommand, binRaw, cmd, cmdArgs };
+  }
+
+  const ALLOWED_HOST_BINS = new Map<string, string>([
+    ["python", "python3"],
+    ["python3", "python3"],
+    ["pip", "pip3"],
+    ["pip3", "pip3"],
+    ["node", "node"],
+    ["npm", "npm"],
+    ["git", "git"],
+    ["gcc", "gcc"],
+    ["g++", "g++"],
+    ["php", "php"],
+    ["javac", "javac"],
+    ["java", "java"],
+    ["sqlite3", "sqlite3"],
+    ["curl", "curl"],
+    ["wget", "wget"],
+    ["unzip", "unzip"],
+    ["zip", "zip"],
+    ["tar", "tar"],
+    ["bash", "bash"],
+    ["sh", "sh"],
+    ["ssh", "ssh"],
+    ["uname", "uname"],
+    ["whoami", "whoami"],
+    ["which", "which"],
+    ["pwd", "pwd"],
+    ["ls", "ls"],
+    ["cat", "cat"],
+    ["head", "head"],
+    ["tail", "tail"],
+    ["wc", "wc"],
+    ["sort", "sort"],
+    ["echo", "echo"],
+    ["cp", "cp"],
+    ["chmod", "chmod"],
+    ["mkdir", "mkdir"],
+    ["touch", "touch"],
+    ["mv", "mv"],
+    ["rm", "rm"],
+    ["grep", "grep"],
+    ["find", "find"],
+  ]);
+
+  const LONG_TIMEOUT_CMDS = new Set(["npm", "pip", "pip3", "curl", "wget", "git"]);
+
+  function ensureSandboxWorkspaceSynced(reqBody: any) {
+    const rawProjectId = String(reqBody?.projectId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
+    const rawCwd = String(reqBody?.cwd || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const sandboxRoot = path.resolve(os.tmpdir(), "darkmask-termux-work", rawProjectId);
+    fs.mkdirSync(sandboxRoot, { recursive: true });
+
+    const filesInput = Array.isArray(reqBody?.files) ? reqBody.files.slice(0, 200) : [];
+    for (const item of filesInput) {
+      const rel = String(item?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
+      const abs = resolveSafeSandboxPath(sandboxRoot, "", rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      if (!fs.existsSync(abs) || fs.readFileSync(abs, "utf-8") !== String(item?.content ?? "")) {
+        fs.writeFileSync(abs, String(item?.content ?? ""), "utf-8");
+      }
+    }
+
+    const activeDir = resolveSafeSandboxPath(sandboxRoot, "", rawCwd || ".");
+    if (!fs.existsSync(activeDir)) {
+      fs.mkdirSync(activeDir, { recursive: true });
+    }
+    return { rawProjectId, rawCwd, sandboxRoot, activeDir };
+  }
+
+  async function validateTermuxSecurity(
+    cmd: string,
+    cmdArgs: string[],
+    sandboxRoot: string,
+    rawCwd: string,
+  ): Promise<string | null> {
+    if (cmd === "rm" && cmdArgs.some((a) => a === "/" || a === "/*" || a.includes(".."))) {
+      return "Blocked unsafe rm target outside project workspace.";
+    }
+    if ((cmd === "bash" || cmd === "sh") && (cmdArgs.includes("-c") || cmdArgs.includes("-lc"))) {
+      return "Pass a workspace script file path (e.g. bash setup.sh) rather than inline -c.";
+    }
+    if (cmd === "curl" || cmd === "wget") {
+      for (const a of cmdArgs) {
+        if (/^https?:\/\//i.test(a)) {
+          await validatePublicHttpUrl(a);
+        }
+      }
+    }
+    for (const a of cmdArgs) {
+      if (!a.startsWith("-") && !/^https?:\/\//i.test(a) && (a.includes("..") || a.startsWith("/"))) {
+        resolveSafeSandboxPath(sandboxRoot, rawCwd, a);
+      }
+    }
+    return null;
+  }
+
+  function ensurePackageJsonForNpmInstall(activeDir: string, cmd: string, cmdArgs: string[], projectNameSeed: string) {
+    if (cmd !== "npm") return;
+    const sub = (cmdArgs[0] || "").toLowerCase();
+    if (sub !== "install" && sub !== "i" && sub !== "add") return;
+    const pkgPath = path.join(activeDir, "package.json");
+    if (!fs.existsSync(pkgPath)) {
+      fs.writeFileSync(
+        pkgPath,
+        JSON.stringify(
+          {
+            name: projectNameSeed || "workspace-app",
+            version: "1.0.0",
+            private: true,
+            dependencies: {},
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf-8",
+      );
+    }
   }
 
   app.get("/api/termux/env", async (_req, res) => {
@@ -1981,7 +2218,8 @@ async function startServer() {
       const [
         nodeInfo,
         npmInfo,
-        pythonInfo,
+        pythonDirectInfo,
+        python3Info,
         pipInfo,
         gitInfo,
         gccInfo,
@@ -1998,6 +2236,7 @@ async function startServer() {
       ] = await Promise.all([
         probeHostBinary("node", ["-v"]),
         probeHostBinary("npm", ["-v"]),
+        probeHostBinary("python", ["--version"]),
         probeHostBinary("python3", ["--version"]),
         probeHostBinary("pip3", ["--version"]),
         probeHostBinary("git", ["--version"]),
@@ -2013,6 +2252,16 @@ async function startServer() {
         probeHostBinary("bash", ["--version"]),
         probeHostBinary("ssh", ["-V"]),
       ]);
+      const resolvedPython = pythonDirectInfo.available
+        ? pythonDirectInfo
+        : python3Info.available
+          ? { available: true, version: `${python3Info.version} (via python3)` }
+          : pythonDirectInfo;
+      const resolvedZip = zipInfo.available
+        ? zipInfo
+        : python3Info.available
+          ? { available: true, version: "python3-zipfile fallback" }
+          : zipInfo;
       res.json({
         ok: true,
         platform: process.platform,
@@ -2021,7 +2270,8 @@ async function startServer() {
         tools: {
           node: nodeInfo,
           npm: npmInfo,
-          python3: pythonInfo,
+          python: resolvedPython,
+          python3: python3Info,
           pip3: pipInfo,
           git: gitInfo,
           gcc: gccInfo,
@@ -2031,7 +2281,7 @@ async function startServer() {
           curl: curlInfo,
           wget: wgetInfo,
           unzip: unzipInfo,
-          zip: zipInfo,
+          zip: resolvedZip,
           tar: tarInfo,
           bash: bashInfo,
           ssh: sshInfo,
@@ -2098,7 +2348,7 @@ async function startServer() {
 
       const resp = await fetch(parsedUrl.toString(), {
         headers: { "User-Agent": "DarkMaskAI-TermuxDownloader/1.0" },
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(30_000),
         redirect: "manual",
       });
       if (resp.status >= 300 && resp.status < 400) {
@@ -2114,11 +2364,40 @@ async function startServer() {
       }
 
       const maxBytes = 15 * 1024 * 1024;
-      const arrBuf = await resp.arrayBuffer();
-      if (arrBuf.byteLength > maxBytes) {
+      const contentLengthHeader = Number(resp.headers.get("content-length") || 0);
+      if (contentLengthHeader > maxBytes) {
         return res.status(413).json({ ok: false, error: "File exceeds 15 MB download limit." });
       }
-      const buf = Buffer.from(arrBuf);
+
+      let buf: Buffer;
+      if (resp.body && typeof resp.body.getReader === "function") {
+        const reader = resp.body.getReader();
+        const chunks: Buffer[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > maxBytes) {
+              try {
+                await reader.cancel();
+              } catch {
+                /* ignore */
+              }
+              return res.status(413).json({ ok: false, error: "File exceeds 15 MB download limit." });
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+        buf = Buffer.concat(chunks, total);
+      } else {
+        const arrBuf = await resp.arrayBuffer();
+        if (arrBuf.byteLength > maxBytes) {
+          return res.status(413).json({ ok: false, error: "File exceeds 15 MB download limit." });
+        }
+        buf = Buffer.from(arrBuf);
+      }
       fs.writeFileSync(destAbs, buf);
 
       const relSaved = path.relative(sandboxRoot, destAbs).replace(/\\/g, "/");
@@ -2133,6 +2412,7 @@ async function startServer() {
         httpStatus: resp.status,
         savedPath: relSaved,
         bytesDownloaded: buf.length,
+        contentLength: contentLengthHeader || buf.length,
         contentType,
         updatedFiles,
       });
@@ -2142,104 +2422,44 @@ async function startServer() {
     }
   });
 
-  app.post("/api/termux/exec", async (req, res) => {
+  app.post("/api/termux/exec-stream", async (req, res) => {
+    const startedAt = Date.now();
+    const sendNdjson = (payload: Record<string, any>) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(payload)}\n`);
+      }
+    };
     try {
       const rawCommandInput = String(req.body?.command || "").trim().slice(0, 2000);
       if (!rawCommandInput) {
         return res.status(400).json({ ok: false, error: "Command is required." });
       }
-      const runInBackground = Boolean(req.body?.background) || /\s+&\s*$/.test(rawCommandInput);
-      const rawCommand = rawCommandInput.replace(/\s+&\s*$/, "").trim();
-      const rawProjectId = String(req.body?.projectId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
-      const rawCwd = String(req.body?.cwd || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      const sandboxRoot = path.resolve(os.tmpdir(), "darkmask-termux-work", rawProjectId);
-      fs.mkdirSync(sandboxRoot, { recursive: true });
-
-      // Sync project virtual files safely into the sandbox directory
-      const filesInput = Array.isArray(req.body?.files) ? req.body.files.slice(0, 200) : [];
-      for (const item of filesInput) {
-        const rel = String(item?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-        if (!rel || rel.includes("..") || path.isAbsolute(rel)) continue;
-        const abs = resolveSafeSandboxPath(sandboxRoot, "", rel);
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        if (!fs.existsSync(abs) || fs.readFileSync(abs, "utf-8") !== String(item?.content ?? "")) {
-          fs.writeFileSync(abs, String(item?.content ?? ""), "utf-8");
-        }
-      }
-
-      const activeDir = resolveSafeSandboxPath(sandboxRoot, "", rawCwd || ".");
-      if (!fs.existsSync(activeDir)) {
-        fs.mkdirSync(activeDir, { recursive: true });
-      }
-
+      const { runInBackground, rawCommand, binRaw, cmd, cmdArgs } = parseTermuxCommand(rawCommandInput);
+      const { rawProjectId, rawCwd, sandboxRoot, activeDir } = ensureSandboxWorkspaceSynced(req.body);
       const beforeSnapshot = snapshotSandboxFiles(sandboxRoot);
 
-      const tokens = rawCommand.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
-      const args = tokens.map((t) =>
-        (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))
-          ? t.slice(1, -1)
-          : t,
-      );
-      const binRaw = (args[0] || "").trim();
-      const cmd = binRaw.toLowerCase();
-      const cmdArgs = args.slice(1);
-
-      const ALLOWED_HOST_BINS = new Map<string, string>([
-        ["python", "python3"],
-        ["python3", "python3"],
-        ["pip", "pip3"],
-        ["pip3", "pip3"],
-        ["node", "node"],
-        ["npm", "npm"],
-        ["git", "git"],
-        ["gcc", "gcc"],
-        ["g++", "g++"],
-        ["php", "php"],
-        ["javac", "javac"],
-        ["java", "java"],
-        ["sqlite3", "sqlite3"],
-        ["curl", "curl"],
-        ["wget", "wget"],
-        ["unzip", "unzip"],
-        ["zip", "zip"],
-        ["tar", "tar"],
-        ["bash", "bash"],
-        ["sh", "sh"],
-        ["ssh", "ssh"],
-        ["uname", "uname"],
-        ["whoami", "whoami"],
-        ["which", "which"],
-        ["pwd", "pwd"],
-        ["ls", "ls"],
-        ["cat", "cat"],
-        ["head", "head"],
-        ["tail", "tail"],
-        ["wc", "wc"],
-        ["sort", "sort"],
-        ["echo", "echo"],
-        ["cp", "cp"],
-        ["chmod", "chmod"],
-        ["mkdir", "mkdir"],
-        ["touch", "touch"],
-        ["mv", "mv"],
-        ["rm", "rm"],
-        ["grep", "grep"],
-        ["find", "find"],
-      ]);
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("X-Accel-Buffering", "no");
 
       if (cmd === "cd") {
         const dest = cmdArgs[0] || "";
         const targetDir = dest ? resolveSafeSandboxPath(sandboxRoot, rawCwd, dest) : sandboxRoot;
         if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
-          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `cd: ${dest}: No such directory`, cwd: rawCwd, hostExecuted: true });
+          sendNdjson({ type: "stderr", chunk: `cd: ${dest}: No such directory` });
+          sendNdjson({ type: "done", ok: false, exitCode: 1, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+          return res.end();
         }
         const nextRel = path.relative(sandboxRoot, targetDir).replace(/\\/g, "/");
-        return res.json({ ok: true, exitCode: 0, stdout: "", stderr: "", cwd: nextRel === "." ? "" : nextRel, hostExecuted: true });
+        sendNdjson({ type: "done", ok: true, exitCode: 0, durationMs: Date.now() - startedAt, cwd: nextRel === "." ? "" : nextRel, hostExecuted: true });
+        return res.end();
       }
 
       if (cmd === "pwd") {
         const displayCwd = rawCwd ? `~/${rawCwd}` : "~";
-        return res.json({ ok: true, exitCode: 0, stdout: `${displayCwd} (${activeDir})\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+        sendNdjson({ type: "stdout", chunk: `${displayCwd} (${activeDir})\n` });
+        sendNdjson({ type: "done", ok: true, exitCode: 0, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        return res.end();
       }
 
       if (cmd === "jobs") {
@@ -2247,21 +2467,267 @@ async function startServer() {
         const lines = running.length
           ? running.map((j) => `[${j.id}] pid=${j.pid ?? "-"} status=${j.status} cmd="${j.command}"`)
           : ["No background jobs running."];
-        return res.json({ ok: true, exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+        sendNdjson({ type: "stdout", chunk: `${lines.join("\n")}\n` });
+        sendNdjson({ type: "done", ok: true, exitCode: 0, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        return res.end();
       }
 
       if (cmd === "kill") {
         const jobId = cmdArgs[0] || "";
         const job = termuxBgJobs.get(jobId);
         if (!job || job.projectId !== rawProjectId) {
-          return res.json({ ok: false, exitCode: 1, stdout: "", stderr: `kill: job "${jobId}" not found.`, cwd: rawCwd, hostExecuted: true });
+          sendNdjson({ type: "stderr", chunk: `kill: job "${jobId}" not found.\n` });
+          sendNdjson({ type: "done", ok: false, exitCode: 1, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+          return res.end();
         }
         if (job.proc && job.status === "running") {
           job.proc.kill("SIGTERM");
           job.status = "killed";
           job.endedAt = Date.now();
         }
-        return res.json({ ok: true, exitCode: 0, stdout: `Stopped background job ${jobId}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+        sendNdjson({ type: "stdout", chunk: `Stopped background job ${jobId}\n` });
+        sendNdjson({ type: "done", ok: true, exitCode: 0, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        return res.end();
+      }
+
+      const resolvedBin = ALLOWED_HOST_BINS.get(cmd);
+      if (!resolvedBin) {
+        sendNdjson({ type: "stderr", chunk: `Command "${binRaw}" is not permitted in the host TERMUX sandbox.` });
+        sendNdjson({ type: "done", ok: false, exitCode: 126, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        return res.end();
+      }
+
+      const securityError = await validateTermuxSecurity(cmd, cmdArgs, sandboxRoot, rawCwd);
+      if (securityError) {
+        sendNdjson({ type: "stderr", chunk: securityError });
+        sendNdjson({ type: "done", ok: false, exitCode: 126, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        return res.end();
+      }
+
+      ensurePackageJsonForNpmInstall(activeDir, cmd, cmdArgs, rawProjectId);
+
+      const finalArgs =
+        cmd === "ssh" && !cmdArgs.some((a) => a === "-V")
+          ? ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ...cmdArgs]
+          : cmdArgs;
+
+      sendNdjson({ type: "start", command: rawCommand, cwd: rawCwd });
+
+      if (runInBackground) {
+        const jobId = `bg_${Date.now().toString(36).slice(-5)}`;
+        const child = spawn(resolvedBin, finalArgs, {
+          cwd: activeDir,
+          shell: false,
+          env: { ...process.env, HOME: sandboxRoot, TERMUX_WORKSPACE: sandboxRoot },
+        });
+        const job: TermuxBgJob = {
+          id: jobId,
+          projectId: rawProjectId,
+          command: rawCommand,
+          pid: child.pid ?? null,
+          status: "running",
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          startedAt: Date.now(),
+          endedAt: null,
+          proc: child,
+        };
+        termuxBgJobs.set(jobId, job);
+        child.stdout.on("data", (chunk) => {
+          job.stdout = (job.stdout + chunk.toString("utf-8")).slice(-16000);
+        });
+        child.stderr.on("data", (chunk) => {
+          job.stderr = (job.stderr + chunk.toString("utf-8")).slice(-8000);
+        });
+        child.on("close", (code) => {
+          if (job.status === "running") job.status = "exited";
+          job.exitCode = code ?? 0;
+          job.endedAt = Date.now();
+          job.proc = null;
+        });
+        child.on("error", (err) => {
+          job.stderr = (job.stderr + `\n${err.message}`).slice(-8000);
+          job.status = "exited";
+          job.exitCode = 1;
+          job.endedAt = Date.now();
+          job.proc = null;
+        });
+        sendNdjson({
+          type: "stdout",
+          chunk: `[${jobId}] Started in background (pid=${child.pid ?? "?"}). Use "jobs" to inspect or "kill ${jobId}" to stop.\n`,
+        });
+        sendNdjson({
+          type: "done",
+          ok: true,
+          exitCode: 0,
+          background: true,
+          jobId,
+          pid: child.pid ?? null,
+          durationMs: Date.now() - startedAt,
+          cwd: rawCwd,
+          hostExecuted: true,
+        });
+        return res.end();
+      }
+
+      const timeoutMs = LONG_TIMEOUT_CMDS.has(cmd) ? 120_000 : 25_000;
+      const child = spawn(resolvedBin, finalArgs, {
+        cwd: activeDir,
+        shell: false,
+        env: { ...process.env, HOME: sandboxRoot, TERMUX_WORKSPACE: sandboxRoot },
+      });
+      let finished = false;
+      let totalOutput = 0;
+      const maxOutput = 512 * 1024;
+      const timer = setTimeout(() => {
+        if (!finished) {
+          finished = true;
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* ignore */
+          }
+          sendNdjson({ type: "stderr", chunk: `\nCommand timed out after ${Math.round(timeoutMs / 1000)}s.` });
+          sendNdjson({ type: "done", ok: false, exitCode: 124, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+          res.end();
+        }
+      }, timeoutMs);
+
+      const handleReqClose = () => {
+        if (!finished) {
+          finished = true;
+          clearTimeout(timer);
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            /* ignore */
+          }
+        }
+      };
+      req.on("close", handleReqClose);
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (finished || totalOutput >= maxOutput) return;
+        const text = chunk.toString("utf-8");
+        totalOutput += text.length;
+        sendNdjson({ type: "stdout", chunk: text });
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (finished || totalOutput >= maxOutput) return;
+        const text = chunk.toString("utf-8");
+        totalOutput += text.length;
+        sendNdjson({ type: "stderr", chunk: text });
+      });
+      child.on("error", async (err: any) => {
+        if (finished) return;
+        clearTimeout(timer);
+        req.off("close", handleReqClose);
+        if (err?.code === "ENOENT" && cmd === "zip") {
+          const pyZip = await runZipViaPython(activeDir, sandboxRoot, rawCwd, cmdArgs);
+          if (pyZip.stdout) sendNdjson({ type: "stdout", chunk: pyZip.stdout });
+          if (pyZip.stderr) sendNdjson({ type: "stderr", chunk: pyZip.stderr });
+          const diff = collectSandboxDiff(sandboxRoot, beforeSnapshot);
+          finished = true;
+          sendNdjson({
+            type: "done",
+            ok: pyZip.ok,
+            exitCode: pyZip.exitCode,
+            durationMs: Date.now() - startedAt,
+            cwd: rawCwd,
+            hostExecuted: true,
+            updatedFiles: diff.updatedFiles,
+            deletedPaths: diff.deletedPaths,
+          });
+          return res.end();
+        }
+        finished = true;
+        if (err?.code === "ENOENT") {
+          const pkgHint = resolvedBin === "php" ? "php" : resolvedBin === "javac" || resolvedBin === "java" ? "openjdk-17" : resolvedBin;
+          sendNdjson({
+            type: "stderr",
+            chunk: `${binRaw}: binary not installed on this server host. Inside Android Termux run: pkg install ${pkgHint}`,
+          });
+          sendNdjson({ type: "done", ok: false, exitCode: 127, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        } else {
+          sendNdjson({ type: "stderr", chunk: String(err?.message || "Command failed.") });
+          sendNdjson({ type: "done", ok: false, exitCode: 1, durationMs: Date.now() - startedAt, cwd: rawCwd, hostExecuted: true });
+        }
+        return res.end();
+      });
+      child.on("close", (code) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        req.off("close", handleReqClose);
+        const exitCode = typeof code === "number" ? code : 0;
+        const diff = collectSandboxDiff(sandboxRoot, beforeSnapshot);
+        sendNdjson({
+          type: "done",
+          ok: exitCode === 0,
+          exitCode,
+          durationMs: Date.now() - startedAt,
+          cwd: rawCwd,
+          hostExecuted: true,
+          updatedFiles: diff.updatedFiles,
+          deletedPaths: diff.deletedPaths,
+        });
+        res.end();
+      });
+    } catch (e: any) {
+      logError(`TERMUX_EXEC_STREAM_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      sendNdjson({ type: "stderr", chunk: String(e?.message || "Invalid TERMUX execution request.") });
+      sendNdjson({ type: "done", ok: false, exitCode: 1, durationMs: Date.now() - startedAt });
+      res.end();
+    }
+  });
+
+  app.post("/api/termux/exec", async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const rawCommandInput = String(req.body?.command || "").trim().slice(0, 2000);
+      if (!rawCommandInput) {
+        return res.status(400).json({ ok: false, error: "Command is required." });
+      }
+      const { runInBackground, rawCommand, binRaw, cmd, cmdArgs } = parseTermuxCommand(rawCommandInput);
+      const { rawProjectId, rawCwd, sandboxRoot, activeDir } = ensureSandboxWorkspaceSynced(req.body);
+      const beforeSnapshot = snapshotSandboxFiles(sandboxRoot);
+
+      if (cmd === "cd") {
+        const dest = cmdArgs[0] || "";
+        const targetDir = dest ? resolveSafeSandboxPath(sandboxRoot, rawCwd, dest) : sandboxRoot;
+        if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+          return res.json({ ok: false, exitCode: 1, durationMs: Date.now() - startedAt, stdout: "", stderr: `cd: ${dest}: No such directory`, cwd: rawCwd, hostExecuted: true });
+        }
+        const nextRel = path.relative(sandboxRoot, targetDir).replace(/\\/g, "/");
+        return res.json({ ok: true, exitCode: 0, durationMs: Date.now() - startedAt, stdout: "", stderr: "", cwd: nextRel === "." ? "" : nextRel, hostExecuted: true });
+      }
+
+      if (cmd === "pwd") {
+        const displayCwd = rawCwd ? `~/${rawCwd}` : "~";
+        return res.json({ ok: true, exitCode: 0, durationMs: Date.now() - startedAt, stdout: `${displayCwd} (${activeDir})\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+      }
+
+      if (cmd === "jobs") {
+        const running = Array.from(termuxBgJobs.values()).filter((j) => j.projectId === rawProjectId);
+        const lines = running.length
+          ? running.map((j) => `[${j.id}] pid=${j.pid ?? "-"} status=${j.status} cmd="${j.command}"`)
+          : ["No background jobs running."];
+        return res.json({ ok: true, exitCode: 0, durationMs: Date.now() - startedAt, stdout: `${lines.join("\n")}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
+      }
+
+      if (cmd === "kill") {
+        const jobId = cmdArgs[0] || "";
+        const job = termuxBgJobs.get(jobId);
+        if (!job || job.projectId !== rawProjectId) {
+          return res.json({ ok: false, exitCode: 1, durationMs: Date.now() - startedAt, stdout: "", stderr: `kill: job "${jobId}" not found.`, cwd: rawCwd, hostExecuted: true });
+        }
+        if (job.proc && job.status === "running") {
+          job.proc.kill("SIGTERM");
+          job.status = "killed";
+          job.endedAt = Date.now();
+        }
+        return res.json({ ok: true, exitCode: 0, durationMs: Date.now() - startedAt, stdout: `Stopped background job ${jobId}\n`, stderr: "", cwd: rawCwd, hostExecuted: true });
       }
 
       const resolvedBin = ALLOWED_HOST_BINS.get(cmd);
@@ -2269,31 +2735,19 @@ async function startServer() {
         return res.status(400).json({
           ok: false,
           exitCode: 126,
+          durationMs: Date.now() - startedAt,
           stdout: "",
           stderr: `Command "${binRaw}" is not permitted in the host TERMUX sandbox.`,
           cwd: rawCwd,
         });
       }
 
-      // Security validations before invoking child process (no shell: true)
-      if (cmd === "rm" && cmdArgs.some((a) => a === "/" || a === "/*" || a.includes(".."))) {
-        return res.status(400).json({ ok: false, exitCode: 126, stdout: "", stderr: "Blocked unsafe rm target outside project workspace.", cwd: rawCwd });
+      const securityError = await validateTermuxSecurity(cmd, cmdArgs, sandboxRoot, rawCwd);
+      if (securityError) {
+        return res.status(400).json({ ok: false, exitCode: 126, durationMs: Date.now() - startedAt, stdout: "", stderr: securityError, cwd: rawCwd });
       }
-      if ((cmd === "bash" || cmd === "sh") && (cmdArgs.includes("-c") || cmdArgs.includes("-lc"))) {
-        return res.status(400).json({ ok: false, exitCode: 126, stdout: "", stderr: "Pass a workspace script file path (e.g. bash setup.sh) rather than inline -c.", cwd: rawCwd });
-      }
-      if (cmd === "curl" || cmd === "wget") {
-        for (const a of cmdArgs) {
-          if (/^https?:\/\//i.test(a)) {
-            await validatePublicHttpUrl(a);
-          }
-        }
-      }
-      for (const a of cmdArgs) {
-        if (!a.startsWith("-") && !/^https?:\/\//i.test(a) && (a.includes("..") || a.startsWith("/"))) {
-          resolveSafeSandboxPath(sandboxRoot, rawCwd, a);
-        }
-      }
+
+      ensurePackageJsonForNpmInstall(activeDir, cmd, cmdArgs, rawProjectId);
 
       const finalArgs =
         cmd === "ssh" && !cmdArgs.some((a) => a === "-V")
@@ -2347,6 +2801,7 @@ async function startServer() {
         return res.json({
           ok: true,
           exitCode: 0,
+          durationMs: Date.now() - startedAt,
           background: true,
           jobId,
           pid: child.pid ?? null,
@@ -2358,9 +2813,10 @@ async function startServer() {
       }
 
       try {
+        const timeoutMs = LONG_TIMEOUT_CMDS.has(cmd) ? 120_000 : 25_000;
         const { stdout, stderr } = await execFileAsync(resolvedBin, finalArgs, {
           cwd: activeDir,
-          timeout: 15_000,
+          timeout: timeoutMs,
           maxBuffer: 512 * 1024,
           env: {
             ...process.env,
@@ -2368,41 +2824,40 @@ async function startServer() {
             TERMUX_WORKSPACE: sandboxRoot,
           },
         });
-        const afterSnapshot = snapshotSandboxFiles(sandboxRoot);
-        const updatedFiles: Array<{ path: string; content: string }> = [];
-        const deletedPaths: string[] = [];
-        for (const [rel, meta] of afterSnapshot.entries()) {
-          const prev = beforeSnapshot.get(rel);
-          if (!prev || prev.mtimeMs !== meta.mtimeMs || prev.size !== meta.size) {
-            if (meta.size <= 256 * 1024) {
-              const buf = fs.readFileSync(path.join(sandboxRoot, rel));
-              if (isLikelyTextBuffer(buf)) {
-                updatedFiles.push({ path: rel, content: buf.toString("utf-8") });
-              }
-            }
-          }
-        }
-        for (const rel of beforeSnapshot.keys()) {
-          if (!afterSnapshot.has(rel)) {
-            deletedPaths.push(rel);
-          }
-        }
+        const diff = collectSandboxDiff(sandboxRoot, beforeSnapshot);
         return res.json({
           ok: true,
           exitCode: 0,
+          durationMs: Date.now() - startedAt,
           stdout: String(stdout || ""),
           stderr: String(stderr || ""),
           cwd: rawCwd,
           hostExecuted: true,
-          updatedFiles,
-          deletedPaths,
+          updatedFiles: diff.updatedFiles,
+          deletedPaths: diff.deletedPaths,
         });
       } catch (execErr: any) {
+        if (execErr?.code === "ENOENT" && cmd === "zip") {
+          const pyZip = await runZipViaPython(activeDir, sandboxRoot, rawCwd, cmdArgs);
+          const diff = collectSandboxDiff(sandboxRoot, beforeSnapshot);
+          return res.json({
+            ok: pyZip.ok,
+            exitCode: pyZip.exitCode,
+            durationMs: Date.now() - startedAt,
+            stdout: pyZip.stdout,
+            stderr: pyZip.stderr,
+            cwd: rawCwd,
+            hostExecuted: true,
+            updatedFiles: diff.updatedFiles,
+            deletedPaths: diff.deletedPaths,
+          });
+        }
         if (execErr?.code === "ENOENT") {
           const pkgHint = resolvedBin === "php" ? "php" : resolvedBin === "javac" || resolvedBin === "java" ? "openjdk-17" : resolvedBin;
           return res.json({
             ok: false,
             exitCode: 127,
+            durationMs: Date.now() - startedAt,
             stdout: "",
             stderr: `${binRaw}: binary not installed on this server host. Inside Android Termux run: pkg install ${pkgHint}`,
             cwd: rawCwd,
@@ -2412,6 +2867,7 @@ async function startServer() {
         return res.json({
           ok: false,
           exitCode: typeof execErr?.code === "number" ? execErr.code : 1,
+          durationMs: Date.now() - startedAt,
           stdout: String(execErr?.stdout || ""),
           stderr: String(execErr?.stderr || execErr?.message || "Command failed."),
           cwd: rawCwd,
@@ -2420,7 +2876,7 @@ async function startServer() {
       }
     } catch (e: any) {
       logError(`TERMUX_EXEC_ERROR: ${redactSecrets(String(e?.message || e))}`);
-      res.status(400).json({ ok: false, exitCode: 1, stdout: "", stderr: String(e?.message || "Invalid TERMUX execution request.") });
+      res.status(400).json({ ok: false, exitCode: 1, durationMs: Date.now() - startedAt, stdout: "", stderr: String(e?.message || "Invalid TERMUX execution request.") });
     }
   });
 
@@ -2961,6 +3417,7 @@ async function startServer() {
         clientWs.send(JSON.stringify({ type: "status", status: "connecting_gemini" }));
         const ai = new GoogleGenAI({
           apiKey,
+          apiVersion: "v1beta",
           httpOptions: { headers: { "User-Agent": "aistudio-build" } },
         });
         const systemInstruction = [
@@ -2977,80 +3434,120 @@ async function startServer() {
           "- Ask one quick clarifying question whenever requirements are ambiguous instead of guessing blindly.",
         ].filter(Boolean).join("\n");
 
-        session = await ai.live.connect({
-          model: "gemini-3.8-live",
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } },
+        const liveSelection = runtime.registry.getModel(runtime.registry.getSelection().live);
+        const preferredModel = liveSelection?.capabilities.liveAudio ? liveSelection.modelName : "gemini-4-live";
+        const candidateModels = Array.from(new Set(["gemini-4-live", preferredModel, "gemini-3.8-live"]));
+        let setupCompleted = false;
+
+        const connectWithModel = async (modelId: string) =>
+          ai.live.connect({
+            model: modelId,
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              tools: codingOfficeTools,
+              systemInstruction,
             },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            tools: codingOfficeTools,
-            systemInstruction,
-          },
-          callbacks: {
-            onopen: () => {
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
-              }
-            },
-            onmessage: (message: LiveServerMessage) => {
-              if (closed || clientWs.readyState !== 1) return;
-              if (message.setupComplete) {
-                clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
-              }
-              const sc = message.serverContent;
-              if (sc?.interrupted) {
-                clientWs.send(JSON.stringify({ type: "interrupted" }));
-              }
-              if (sc?.inputTranscription?.text) {
-                clientWs.send(JSON.stringify({
-                  type: "transcription",
-                  role: "user",
-                  text: sc.inputTranscription.text,
-                }));
-              }
-              if (sc?.outputTranscription?.text) {
-                clientWs.send(JSON.stringify({
-                  type: "transcription",
-                  role: "model",
-                  text: sc.outputTranscription.text,
-                }));
-              }
-              for (const part of sc?.modelTurn?.parts ?? []) {
-                if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith("audio/pcm")) {
-                  clientWs.send(JSON.stringify({ type: "audio", audio: part.inlineData.data }));
+            callbacks: {
+              onopen: () => {
+                // Wait for Gemini setupComplete before marking client status connected.
+              },
+              onmessage: (message: LiveServerMessage) => {
+                if (closed || clientWs.readyState !== 1) return;
+                if (message.setupComplete) {
+                  setupCompleted = true;
+                  clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
+                  if (pendingToolResponses.length && session) {
+                    const queued = pendingToolResponses.splice(0, pendingToolResponses.length);
+                    session.sendToolResponse({
+                      functionResponses: queued.map((item) => ({
+                        id: item.id,
+                        name: item.name,
+                        response: item.response || { ok: true },
+                      })),
+                    });
+                  }
                 }
-              }
-              for (const call of message.toolCall?.functionCalls ?? []) {
-                clientWs.send(JSON.stringify({
-                  type: "toolCall",
-                  callId: call.id || randomUUID(),
-                  name: call.name,
-                  args: call.args || {},
-                }));
-              }
-              if (sc?.turnComplete) {
-                clientWs.send(JSON.stringify({ type: "turnComplete" }));
-              }
+                const sc = message.serverContent;
+                if (sc?.interrupted) {
+                  clientWs.send(JSON.stringify({ type: "interrupted" }));
+                }
+                if (sc?.inputTranscription?.text) {
+                  clientWs.send(JSON.stringify({
+                    type: "transcription",
+                    role: "user",
+                    text: sc.inputTranscription.text,
+                  }));
+                }
+                if (sc?.outputTranscription?.text) {
+                  clientWs.send(JSON.stringify({
+                    type: "transcription",
+                    role: "model",
+                    text: sc.outputTranscription.text,
+                  }));
+                }
+                for (const part of sc?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith("audio/pcm")) {
+                    clientWs.send(JSON.stringify({ type: "audio", audio: part.inlineData.data }));
+                  }
+                }
+                for (const call of message.toolCall?.functionCalls ?? []) {
+                  clientWs.send(JSON.stringify({
+                    type: "toolCall",
+                    callId: call.id || randomUUID(),
+                    name: call.name,
+                    args: call.args || {},
+                  }));
+                }
+                if (sc?.turnComplete) {
+                  clientWs.send(JSON.stringify({ type: "turnComplete" }));
+                }
+              },
+              onerror: (err: any) => {
+                if (!closed && clientWs.readyState === 1) {
+                  clientWs.send(JSON.stringify({
+                    type: "error",
+                    error: redactSecrets(String(err?.message || "Developer Voice Call link encountered an error.")),
+                  }));
+                }
+              },
+              onclose: () => {
+                if (!closed && clientWs.readyState === 1) {
+                  if (!setupCompleted) {
+                    clientWs.send(JSON.stringify({
+                      type: "error",
+                      error: "Gemini Live session closed before setup completed.",
+                    }));
+                  }
+                  clientWs.send(JSON.stringify({ type: "status", status: "session_closed" }));
+                  clientWs.close();
+                }
+              },
             },
-            onerror: (err: any) => {
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.send(JSON.stringify({
-                  type: "error",
-                  error: redactSecrets(String(err?.message || "Developer Voice Call link encountered an error.")),
-                }));
-              }
-            },
-            onclose: () => {
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.send(JSON.stringify({ type: "status", status: "session_closed" }));
-                clientWs.close();
-              }
-            },
-          },
-        });
+          });
+
+        let lastErr: any = null;
+        for (const modelCandidate of candidateModels) {
+          if (closed) break;
+          try {
+            session = await connectWithModel(modelCandidate);
+            lastErr = null;
+            break;
+          } catch (connectErr: any) {
+            lastErr = connectErr;
+            const msgText = String(connectErr?.message || "").toLowerCase();
+            if (!(msgText.includes("not found") || msgText.includes("404") || msgText.includes("unsupported"))) {
+              throw connectErr;
+            }
+          }
+        }
+        if (!session && lastErr) {
+          throw lastErr;
+        }
       } catch (err: any) {
         if (!closed && clientWs.readyState === 1) {
           clientWs.send(JSON.stringify({
@@ -3182,6 +3679,7 @@ async function startServer() {
     try {
       const ai = new GoogleGenAI({
         apiKey: apiKey,
+        apiVersion: "v1beta",
         httpOptions: {
           headers: {
             'User-Agent': 'aistudio-build',

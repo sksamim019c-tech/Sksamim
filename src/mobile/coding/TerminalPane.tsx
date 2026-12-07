@@ -188,7 +188,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       .map(([name, meta]) => `${name} ${meta.version.replace(/^[A-Za-z]+\s+/, '')}`);
   }, [hostEnv]);
 
-  const callActive = callState !== 'disconnected';
+  const callActive = callState === 'listening' || callState === 'speaking';
+  const callConnecting = callState === 'connecting';
 
   return (
     <div className="cyber-glass-workstation flex h-full min-h-0 flex-col text-slate-100 font-mono">
@@ -503,17 +504,29 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               <button
                 type="button"
                 onClick={onToggleVoiceCall}
-                aria-pressed={callActive}
-                title={callActive ? 'Open or manage live two-way AI call' : 'Start Two-Way AI Voice Call'}
+                aria-pressed={callActive || callConnecting}
+                title={
+                  callActive
+                    ? 'End active live two-way AI call'
+                    : callConnecting
+                      ? 'Cancel connecting AI Voice Call'
+                      : 'Start Two-Way AI Voice Call'
+                }
                 className={`cyber-3d-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0 ${
                   callActive
                     ? 'cyber-3d-emerald-active border-emerald-400/75 bg-emerald-500/22 text-emerald-100'
-                    : 'cyber-3d-cyan-active border-violet-400/50 bg-violet-500/18 text-violet-100'
+                    : callConnecting
+                      ? 'cyber-3d-amber-active border-amber-400/70 bg-amber-500/20 text-amber-100'
+                      : 'cyber-3d-cyan-active border-violet-400/50 bg-violet-500/18 text-violet-100'
                 }`}
               >
                 {callActive ? <PhoneOff size={14} /> : <PhoneCall size={14} />}
                 <span className="tabular-nums">
-                  {callActive ? `LIVE ${formatDurationCompact(callSeconds)}` : 'CALL AI'}
+                  {callActive
+                    ? `LIVE ${formatDurationCompact(callSeconds)}`
+                    : callConnecting
+                      ? 'CONNECTING...'
+                      : 'CALL AI'}
                 </span>
               </button>
             )}
@@ -711,6 +724,23 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                     ? `${entry.cwd ? `/${entry.cwd}` : '~'} $ ${entry.text}`
                     : entry.text}
                 </pre>
+                {(typeof entry.exitCode === 'number' || entry.status === 'running') && entry.kind !== 'input' && (
+                  <div className="flex items-center gap-2 text-[9px] font-mono tabular-nums text-slate-400">
+                    <span
+                      className={
+                        entry.status === 'running'
+                          ? 'text-amber-300'
+                          : entry.exitCode === 0
+                            ? 'text-emerald-400/85'
+                            : 'text-rose-400/90'
+                      }
+                    >
+                      {entry.status === 'running'
+                        ? '[running...]'
+                        : `[exit ${entry.exitCode}${typeof entry.durationMs === 'number' ? ` · ${entry.durationMs}ms` : ''}]`}
+                    </span>
+                  </div>
+                )}
                 {entry.kind === 'stderr' && onExplainError && (
                   <button
                     type="button"

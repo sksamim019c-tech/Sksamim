@@ -27,6 +27,8 @@ export interface TerminalCommandResult {
   nextProject?: StudioProject;
   clearTerminal?: boolean;
   openFilePath?: string;
+  exitCode?: number;
+  durationMs?: number;
 }
 
 export function resolveTerminalPath(cwd: string, target: string): string {
@@ -1242,7 +1244,7 @@ export async function runTerminalCommand(
           errs += diags.length;
           lines.push(`FAIL  ${f.path}: ${diags[0].message}`);
         } else {
-          lines.push(`PASS  ${f.path} (syntax check)`);
+          lines.push(`SYNTAX OK  ${f.path} (static syntax check — no unit tests executed)`);
         }
       }
       return {
@@ -1304,6 +1306,12 @@ export function createTerminalEntry(
   text: string,
   cwd?: string,
   failedCommand?: string,
+  meta?: {
+    command?: string;
+    exitCode?: number;
+    status?: TerminalEntry['status'];
+    durationMs?: number;
+  },
 ): TerminalEntry {
   return {
     id: makeNodeId(),
@@ -1312,6 +1320,7 @@ export function createTerminalEntry(
     at: Date.now(),
     cwd,
     failedCommand,
+    ...(meta || {}),
   };
 }
 
@@ -1827,8 +1836,33 @@ export async function requestTerminalErrorExplanation(
   };
 }
 
+export function isAndroidApkWebView(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = getMobileBridge();
+  if (!bridge) return false;
+  if (window.location?.origin === 'https://appassets.androidplatform.net') return true;
+  return Boolean(bridge.execNativeShell || bridge.runTermuxShellCommand || bridge.launchTermuxCommand);
+}
+
 export async function fetchTermuxEnvironmentStatus(): Promise<HostToolchainStatus | null> {
-  if (getMobileBridge()?.launchTermuxCommand || typeof fetch !== 'function') {
+  if (isAndroidApkWebView()) {
+    const bridge = getMobileBridge();
+    const installed = Boolean(bridge?.isTermuxInstalled?.());
+    return {
+      ok: true,
+      platform: 'android',
+      arch: 'arm64',
+      hostMode: 'android-apk',
+      tools: {},
+      termuxApp: {
+        installed,
+        externalAppsHint: installed
+          ? 'Termux detected on device. Ensure ~/.termux/termux.properties has allow-external-apps=true.'
+          : 'Install com.termux (F-Droid) and set allow-external-apps=true in ~/.termux/termux.properties.',
+      },
+    };
+  }
+  if (typeof fetch !== 'function') {
     return null;
   }
   try {
@@ -1841,30 +1875,52 @@ export async function fetchTermuxEnvironmentStatus(): Promise<HostToolchainStatu
   }
 }
 
-export async function executeHostShellCommand(
-  command: string,
+function applySandboxDiffToProject(
   project: StudioProject,
-  cwd: string,
-): Promise<TerminalCommandResult | null> {
-  if (getMobileBridge()?.launchTermuxCommand || typeof fetch !== 'function') {
-    return null;
+  updatedFiles: Array<{ path: string; content: string }>,
+  deletedPaths: string[],
+): StudioProject | undefined {
+  if (updatedFiles.length === 0 && deletedPaths.length === 0) return undefined;
+  let nextNodes = [...project.nodes];
+  let nextOpen = [...project.openPaths];
+  for (const f of updatedFiles) {
+    if (typeof f?.path === 'string' && typeof f?.content === 'string') {
+      try {
+        const norm = normalizeVirtualPath(f.path);
+        nextNodes = upsertVirtualNode(nextNodes, norm, 'file', f.content);
+      } catch {
+        /* ignore invalid path */
+      }
+    }
   }
-  const trimmed = command.trim();
-  const cmdWord = (trimmed.split(/\s+/)[0] || '').toLowerCase();
+  for (const del of deletedPaths) {
+    if (typeof del === 'string') {
+      try {
+        const norm = normalizeVirtualPath(del);
+        nextNodes = deleteVirtualNode(nextNodes, norm);
+        nextOpen = nextOpen.filter((p) => p !== norm && !p.startsWith(`${norm}/`));
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return {
+    ...project,
+    nodes: nextNodes,
+    openPaths: nextOpen,
+    updatedAt: Date.now(),
+  };
+}
 
-  // Keep workspace virtual package manifests, editor-opening, diagnostics, and JS test runner in local engine
+function isHostExecutableCommand(trimmed: string): { eligible: boolean; cmdWord: string } {
+  const cmdWord = (trimmed.split(/\s+/)[0] || '').toLowerCase();
   const LOCAL_WORKSPACE_COMMANDS = new Set([
     'help', 'clear', 'cls', 'history', 'check', 'lint', 'debug', 'build', 'clean', 'test',
-    'nano', 'vi', 'edit', 'npm', 'pip', 'pip3', 'pkg', 'apt', 'apt-get', 'env', 'export',
+    'nano', 'vi', 'edit', 'pkg', 'apt', 'apt-get', 'env', 'export',
   ]);
-  const isHostPackageVersion =
-    (cmdWord === 'node' || cmdWord === 'npm' || cmdWord === 'pip' || cmdWord === 'pip3') &&
-    (trimmed.includes('--version') || trimmed.endsWith(' -v'));
-
-  if (LOCAL_WORKSPACE_COMMANDS.has(cmdWord) && !isHostPackageVersion) {
-    return null;
+  if (LOCAL_WORKSPACE_COMMANDS.has(cmdWord)) {
+    return { eligible: false, cmdWord };
   }
-
   const HOST_EXECUTABLE = new Set([
     'python', 'python3', 'pip', 'pip3', 'node', 'npm', 'git', 'gcc', 'g++', 'php',
     'java', 'javac', 'sqlite3', 'curl', 'wget', 'unzip', 'zip', 'tar', 'bash', 'sh',
@@ -1872,7 +1928,177 @@ export async function executeHostShellCommand(
     'tail', 'wc', 'sort', 'echo', 'chmod', 'find', 'grep', 'jobs', 'kill',
     'uname', 'whoami', 'which',
   ]);
-  if (!HOST_EXECUTABLE.has(cmdWord)) {
+  return { eligible: HOST_EXECUTABLE.has(cmdWord), cmdWord };
+}
+
+export async function executeHostShellCommandStream(
+  command: string,
+  project: StudioProject,
+  cwd: string,
+  callbacks?: {
+    onStdout?: (chunk: string) => void;
+    onStderr?: (chunk: string) => void;
+    signal?: AbortSignal;
+  },
+): Promise<TerminalCommandResult | null> {
+  if (isAndroidApkWebView() || typeof fetch !== 'function') {
+    return null;
+  }
+  const trimmed = command.trim();
+  const { eligible, cmdWord } = isHostExecutableCommand(trimmed);
+  if (!eligible) return null;
+
+  try {
+    const files = project.nodes
+      .filter((n) => n.kind === 'file' && !n.path.startsWith('dist/'))
+      .slice(0, 150)
+      .map((n) => ({ path: n.path, content: n.content || '' }));
+
+    const resp = await fetch('/api/termux/exec-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: callbacks?.signal,
+      body: JSON.stringify({
+        command: trimmed,
+        projectId: project.id,
+        cwd,
+        files,
+      }),
+    });
+
+    if (!resp.ok) {
+      return await executeHostShellCommand(command, project, cwd);
+    }
+
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      return await executeHostShellCommand(command, project, cwd);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let stdoutTotal = '';
+    let stderrTotal = '';
+    let donePayload: any = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (line) {
+          try {
+            const ev = JSON.parse(line);
+            if (ev.type === 'stdout' && typeof ev.chunk === 'string') {
+              stdoutTotal += ev.chunk;
+              callbacks?.onStdout?.(ev.chunk);
+            } else if (ev.type === 'stderr' && typeof ev.chunk === 'string') {
+              stderrTotal += ev.chunk;
+              callbacks?.onStderr?.(ev.chunk);
+            } else if (ev.type === 'done') {
+              donePayload = ev;
+            }
+          } catch {
+            /* skip partial line */
+          }
+        }
+        newlineIdx = buffer.indexOf('\n');
+      }
+    }
+    if (buffer.trim()) {
+      try {
+        const ev = JSON.parse(buffer.trim());
+        if (ev.type === 'stdout' && typeof ev.chunk === 'string') stdoutTotal += ev.chunk;
+        else if (ev.type === 'stderr' && typeof ev.chunk === 'string') stderrTotal += ev.chunk;
+        else if (ev.type === 'done') donePayload = ev;
+      } catch {
+        /* ignore */
+      }
+    }
+
+    if (!donePayload) {
+      return await executeHostShellCommand(command, project, cwd);
+    }
+
+    const exitCode = Number(donePayload.exitCode ?? (donePayload.ok ? 0 : 1));
+    const durationMs = typeof donePayload.durationMs === 'number' ? donePayload.durationMs : undefined;
+    const status: TerminalEntry['status'] = exitCode === 0 ? 'success' : 'error';
+    const outEntries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>> = [];
+
+    if (stdoutTotal.trim()) {
+      outEntries.push({
+        kind: donePayload.ok ? 'stdout' : 'info',
+        text: stdoutTotal.trimEnd(),
+        command: trimmed,
+        exitCode,
+        status,
+        durationMs,
+      });
+    }
+    if (stderrTotal.trim()) {
+      outEntries.push({
+        kind: 'stderr',
+        text: stderrTotal.trimEnd(),
+        failedCommand: donePayload.ok ? undefined : trimmed,
+        command: trimmed,
+        exitCode,
+        status: 'error',
+        durationMs,
+      });
+    }
+    if (!outEntries.length && cmdWord !== 'cd') {
+      outEntries.push({
+        kind: donePayload.ok ? 'success' : 'stderr',
+        text: donePayload.ok
+          ? `Command exited with code 0.`
+          : `Command exited with code ${exitCode}.`,
+        failedCommand: donePayload.ok ? undefined : trimmed,
+        command: trimmed,
+        exitCode,
+        status,
+        durationMs,
+      });
+    }
+
+    const nextProject = applySandboxDiffToProject(
+      project,
+      Array.isArray(donePayload.updatedFiles) ? donePayload.updatedFiles : [],
+      Array.isArray(donePayload.deletedPaths) ? donePayload.deletedPaths : [],
+    );
+
+    return {
+      entries: outEntries,
+      nextCwd: typeof donePayload.cwd === 'string' ? donePayload.cwd : cwd,
+      nextProject,
+      exitCode,
+      durationMs,
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return {
+        entries: [{ kind: 'info', text: `Command cancelled: ${trimmed}`, status: 'cancelled', command: trimmed, exitCode: 130 }],
+        nextCwd: cwd,
+        exitCode: 130,
+      };
+    }
+    return null;
+  }
+}
+
+export async function executeHostShellCommand(
+  command: string,
+  project: StudioProject,
+  cwd: string,
+): Promise<TerminalCommandResult | null> {
+  if (isAndroidApkWebView() || typeof fetch !== 'function') {
+    return null;
+  }
+  const trimmed = command.trim();
+  const { eligible, cmdWord } = isHostExecutableCommand(trimmed);
+  if (!eligible) {
     return null;
   }
 
@@ -1893,11 +2119,18 @@ export async function executeHostShellCommand(
     });
     if (!resp.ok) return null;
     const data = await resp.json();
+    const exitCode = Number(data.exitCode ?? (data.ok ? 0 : 1));
+    const durationMs = typeof data.durationMs === 'number' ? data.durationMs : undefined;
+    const status: TerminalEntry['status'] = exitCode === 0 ? 'success' : 'error';
     const outEntries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>> = [];
     if (typeof data.stdout === 'string' && data.stdout.trim()) {
       outEntries.push({
         kind: data.ok ? 'stdout' : 'info',
         text: data.stdout.trimEnd(),
+        command: trimmed,
+        exitCode,
+        status,
+        durationMs,
       });
     }
     if (typeof data.stderr === 'string' && data.stderr.trim()) {
@@ -1905,6 +2138,10 @@ export async function executeHostShellCommand(
         kind: 'stderr',
         text: data.stderr.trimEnd(),
         failedCommand: data.ok ? undefined : trimmed,
+        command: trimmed,
+        exitCode,
+        status: 'error',
+        durationMs,
       });
     }
     if (!outEntries.length && cmdWord !== 'cd') {
@@ -1912,51 +2149,27 @@ export async function executeHostShellCommand(
         kind: data.ok ? 'success' : 'stderr',
         text: data.ok
           ? `Command exited with code 0.`
-          : `Command exited with code ${data.exitCode ?? 1}.`,
+          : `Command exited with code ${exitCode}.`,
         failedCommand: data.ok ? undefined : trimmed,
+        command: trimmed,
+        exitCode,
+        status,
+        durationMs,
       });
     }
 
-    // Apply sandbox filesystem diffs back into the workspace project so files stay synced
-    let nextProject: StudioProject | undefined;
-    const updatedFiles = Array.isArray(data.updatedFiles) ? data.updatedFiles : [];
-    const deletedPaths = Array.isArray(data.deletedPaths) ? data.deletedPaths : [];
-    if (updatedFiles.length > 0 || deletedPaths.length > 0) {
-      let nextNodes = [...project.nodes];
-      let nextOpen = [...project.openPaths];
-      for (const f of updatedFiles) {
-        if (typeof f?.path === 'string' && typeof f?.content === 'string') {
-          try {
-            const norm = normalizeVirtualPath(f.path);
-            nextNodes = upsertVirtualNode(nextNodes, norm, 'file', f.content);
-          } catch {
-            /* ignore invalid path */
-          }
-        }
-      }
-      for (const del of deletedPaths) {
-        if (typeof del === 'string') {
-          try {
-            const norm = normalizeVirtualPath(del);
-            nextNodes = deleteVirtualNode(nextNodes, norm);
-            nextOpen = nextOpen.filter((p) => p !== norm && !p.startsWith(`${norm}/`));
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-      nextProject = {
-        ...project,
-        nodes: nextNodes,
-        openPaths: nextOpen,
-        updatedAt: Date.now(),
-      };
-    }
+    const nextProject = applySandboxDiffToProject(
+      project,
+      Array.isArray(data.updatedFiles) ? data.updatedFiles : [],
+      Array.isArray(data.deletedPaths) ? data.deletedPaths : [],
+    );
 
     return {
       entries: outEntries,
       nextCwd: typeof data.cwd === 'string' ? data.cwd : cwd,
       nextProject,
+      exitCode,
+      durationMs,
     };
   } catch {
     return null;

@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
   private static final int CODING_VOICE_INPUT_REQUEST = 83;
   private static final int CODING_EXPORT_REQUEST = 84;
   private static final int FILE_CHOOSER_REQUEST = 85;
+  private static final int WEB_PERMISSION_REQUEST = 86;
   private static final String ACTION_TERMUX_RESULT = "com.myraa.mobile.TERMUX_RESULT";
   private static final AtomicInteger termuxReqSeq = new AtomicInteger(100);
 
@@ -102,6 +103,7 @@ public class MainActivity extends Activity {
   private String pendingVoiceLang;
   private String pendingCodingVoiceLang;
   private int pendingPermissionCode;
+  private PermissionRequest pendingWebPermissionRequest;
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
   private boolean allowBackgroundLive;
@@ -360,14 +362,30 @@ public class MainActivity extends Activity {
             return;
           }
           ArrayList<String> granted = new ArrayList<>();
+          ArrayList<String> missingAndroidPerms = new ArrayList<>();
           for (String res : requested) {
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) &&
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-              granted.add(res);
-            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) &&
-                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-              granted.add(res);
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                granted.add(res);
+              } else if (!missingAndroidPerms.contains(Manifest.permission.RECORD_AUDIO)) {
+                missingAndroidPerms.add(Manifest.permission.RECORD_AUDIO);
+              }
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+              if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                granted.add(res);
+              } else if (!missingAndroidPerms.contains(Manifest.permission.CAMERA)) {
+                missingAndroidPerms.add(Manifest.permission.CAMERA);
+              }
             }
+          }
+          if (!missingAndroidPerms.isEmpty()) {
+            if (pendingWebPermissionRequest != null) {
+              try { pendingWebPermissionRequest.deny(); } catch (Exception ignored) {}
+            }
+            pendingWebPermissionRequest = request;
+            pendingPermissionCode = WEB_PERMISSION_REQUEST;
+            requestPermissions(missingAndroidPerms.toArray(new String[0]), WEB_PERMISSION_REQUEST);
+            return;
           }
           if (!granted.isEmpty()) request.grant(granted.toArray(new String[0]));
           else request.deny();
@@ -1432,6 +1450,14 @@ public class MainActivity extends Activity {
       });
     }
 
+    @JavascriptInterface public boolean isTermuxInstalled() {
+      try {
+        return getPackageManager().getLaunchIntentForPackage("com.termux") != null;
+      } catch (Exception ex) {
+        return false;
+      }
+    }
+
     @JavascriptInterface public boolean launchTermuxCommand(final String command) {
       return runTermuxShellCommandInternal("direct", command, null, false);
     }
@@ -1491,7 +1517,7 @@ public class MainActivity extends Activity {
         return;
       }
       String bin = tokens.get(0).toLowerCase(Locale.ROOT);
-      List<String> allowed = Arrays.asList("ls", "pwd", "mkdir", "touch", "cp", "mv", "rm", "cat", "head", "tail", "wc", "find", "grep", "chmod", "uname", "whoami", "which", "echo", "stat", "du", "df");
+      List<String> allowed = Arrays.asList("ls", "pwd", "mkdir", "touch", "cp", "mv", "rm", "cat", "head", "tail", "wc", "sort", "find", "grep", "chmod", "uname", "whoami", "which", "echo", "stat", "du", "df", "id", "date");
       if (!allowed.contains(bin)) {
         emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 126, "stdout", "",
           "stderr", bin + " requires full Termux (com.termux) runtime on Android."));
@@ -2675,6 +2701,28 @@ public class MainActivity extends Activity {
       emit(json("type", "camera-mic-permission", "camera", hasCam, "microphone", hasMic, "granted", hasCam && hasMic));
       return;
     }
+    if (request == WEB_PERMISSION_REQUEST) {
+      PermissionRequest webReq = pendingWebPermissionRequest;
+      pendingWebPermissionRequest = null;
+      if (webReq != null) {
+        ArrayList<String> granted = new ArrayList<>();
+        String[] reqResources = webReq.getResources();
+        if (reqResources != null) {
+          for (String res : reqResources) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+              granted.add(res);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) &&
+                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+              granted.add(res);
+            }
+          }
+        }
+        if (!granted.isEmpty()) webReq.grant(granted.toArray(new String[0]));
+        else webReq.deny();
+      }
+      return;
+    }
     if (request == WAKE_WORD_REQUEST) {
       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) maybeRestartWakeWord();
       return;
@@ -2745,7 +2793,7 @@ public class MainActivity extends Activity {
     speechDictationActive = false;
     codingSpeechDictationActive = false;
     stopNativeSpeechRecognizer();
-    boolean permissionShowing = pendingPermissionCode != 0 || filePathCallback != null || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
+    boolean permissionShowing = pendingPermissionCode != 0 || pendingWebPermissionRequest != null || filePathCallback != null || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
     boolean keep = allowBackgroundLive || permissionShowing;
     if (web != null) {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);
@@ -2766,7 +2814,7 @@ public class MainActivity extends Activity {
       action.run();
     }
     if (pendingLiveId != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-      provisionLive(pendingLiveId);
+      provisionLiveInternal(pendingLiveId, pendingLiveIsCoding, pendingLiveContext);
     }
     if (pendingVoiceLang != null) {
       String lang = pendingVoiceLang;
@@ -2799,6 +2847,10 @@ public class MainActivity extends Activity {
 
   @Override protected void onDestroy() {
     pendingUiAction = null;
+    if (pendingWebPermissionRequest != null) {
+      try { pendingWebPermissionRequest.deny(); } catch (Exception ignored) {}
+      pendingWebPermissionRequest = null;
+    }
     stopNativeSpeechRecognizer();
     if (mobileActions != null) mobileActions.close();
     try { unregisterReceiver(stopLiveReceiver); } catch (IllegalArgumentException ignored) {}

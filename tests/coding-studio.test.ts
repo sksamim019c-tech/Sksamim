@@ -313,7 +313,9 @@ test('3D Cyber AI Coding Studio shell, WhatsApp-style bottom dock, 3D metallic c
   for (const dockLabel of ['RUN', 'TEST', 'FIX', 'VOICE', 'CONTROLS']) {
     assert.ok(studioSource.includes(`<span>${dockLabel}</span>`), `Bottom dock missing ${dockLabel}`);
   }
-  assert.ok(studioSource.includes("callState !== 'disconnected' ? formatCallDuration(callSeconds) : 'LIVE CALL'"));
+  assert.ok(studioSource.includes("callState === 'listening' || callState === 'speaking'"));
+  assert.ok(studioSource.includes("'CALLING...'"));
+  assert.ok(studioSource.includes("'LIVE CALL'"));
   assert.ok(editorSource.includes('kotlinLanguage'));
   assert.ok(editorSource.includes('onSaveProject'));
   assert.ok(editorSource.includes('onQuickAiPrompt'));

@@ -67,8 +67,10 @@ import {
   createTerminalEntry,
   downloadTermuxFile,
   executeHostShellCommand,
+  executeHostShellCommandStream,
   executeNativeBridgeShell,
   fetchTermuxEnvironmentStatus,
+  isAndroidApkWebView,
   looksLikeNaturalLanguageTerminalPrompt,
   requestTerminalAiPlan,
   requestTerminalErrorExplanation,
@@ -160,6 +162,57 @@ function createTermuxSession(index = 1): TermuxSession {
     aiMode: 'natural',
     createdAt: Date.now(),
   };
+}
+
+function resolveSessionsForProject(
+  persisted: CodingStudioPersistedState,
+  projectId: string,
+): { sessions: TermuxSession[]; activeId: string } {
+  const existing = persisted.termuxSessionsByProject?.[projectId];
+  const sessions = Array.isArray(existing) && existing.length > 0 ? existing : [createTermuxSession(1)];
+  const savedActiveId = persisted.activeTermuxIdByProject?.[projectId];
+  const activeId =
+    savedActiveId && sessions.some((s) => s.id === savedActiveId) ? savedActiveId : sessions[0].id;
+  return { sessions, activeId };
+}
+
+function mapToolAliasToEnvKey(pkgName: string): { key: string; verifyCmd: string } | null {
+  const low = pkgName.toLowerCase().trim();
+  if (low === 'python' || low === 'python3' || low === 'py') {
+    return { key: 'python3', verifyCmd: 'python3 --version' };
+  }
+  if (low === 'pip' || low === 'pip3') {
+    return { key: 'pip3', verifyCmd: 'pip3 --version' };
+  }
+  if (low === 'node' || low === 'nodejs' || low === 'node.js') {
+    return { key: 'node', verifyCmd: 'node -v' };
+  }
+  if (low === 'npm') {
+    return { key: 'npm', verifyCmd: 'npm -v' };
+  }
+  if (low === 'git') {
+    return { key: 'git', verifyCmd: 'git --version' };
+  }
+  if (low === 'php') {
+    return { key: 'php', verifyCmd: 'php -v' };
+  }
+  if (low === 'java' || low === 'javac' || low === 'openjdk' || low === 'openjdk-17') {
+    return { key: 'javac', verifyCmd: 'javac -version' };
+  }
+  if (low === 'gcc' || low === 'clang' || low === 'g++') {
+    return { key: 'gcc', verifyCmd: 'gcc --version' };
+  }
+  if (low === 'sqlite' || low === 'sqlite3') {
+    return { key: 'sqlite3', verifyCmd: 'sqlite3 --version' };
+  }
+  if (low === 'curl') return { key: 'curl', verifyCmd: 'curl --version' };
+  if (low === 'wget') return { key: 'wget', verifyCmd: 'wget --version' };
+  if (low === 'unzip') return { key: 'unzip', verifyCmd: 'unzip -v' };
+  if (low === 'zip') return { key: 'zip', verifyCmd: 'zip -v' };
+  if (low === 'tar') return { key: 'tar', verifyCmd: 'tar --version' };
+  if (low === 'bash') return { key: 'bash', verifyCmd: 'bash --version' };
+  if (low === 'ssh' || low === 'openssh') return { key: 'ssh', verifyCmd: 'ssh -V' };
+  return null;
 }
 
 function readImageFileToReferenceItem(file: File): Promise<ReferenceImageItem | null> {
@@ -263,12 +316,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const runtimeLogsRef = useRef(runtimeLogs);
   runtimeLogsRef.current = runtimeLogs;
 
-  // Editor & Multi-Session TERMUX runtime state
+  // Editor & Multi-Session TERMUX runtime state (persisted per project)
   const [selectedCode, setSelectedCode] = useState('');
-  const [termuxSessions, setTermuxSessions] = useState<TermuxSession[]>(() => [
-    createTermuxSession(1),
-  ]);
-  const [activeTermuxId, setActiveTermuxId] = useState<string>('');
+  const initialSessionBundle = useMemo(
+    () => resolveSessionsForProject(studioState, studioState.activeProjectId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [termuxSessions, setTermuxSessions] = useState<TermuxSession[]>(() => initialSessionBundle.sessions);
+  const [activeTermuxId, setActiveTermuxId] = useState<string>(() => initialSessionBundle.activeId);
   const termuxSessionsRef = useRef(termuxSessions);
   termuxSessionsRef.current = termuxSessions;
   const activeTermuxSession = useMemo<TermuxSession>(() => {
@@ -292,6 +348,23 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     },
     [],
   );
+
+  // Persist current project's Termux sessions whenever they change
+  useEffect(() => {
+    const projectId = stateRef.current.activeProjectId;
+    if (!projectId) return;
+    setStudioState((prev) => ({
+      ...prev,
+      termuxSessionsByProject: {
+        ...(prev.termuxSessionsByProject || {}),
+        [projectId]: termuxSessions,
+      },
+      activeTermuxIdByProject: {
+        ...(prev.activeTermuxIdByProject || {}),
+        [projectId]: activeTermuxId || termuxSessions[0]?.id || '',
+      },
+    }));
+  }, [termuxSessions, activeTermuxId]);
 
   const workerAbortMapRef = useRef<Record<string, (() => void) | null>>({});
   const workerAbortRef = useRef<(() => void) | null>(null);
@@ -667,12 +740,25 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       },
       onError: (errMsg) => {
         setCallError(errMsg);
+        setCallState('disconnected');
+        audioSessionRef.current = null;
+        showToast(errMsg);
+        const sid = activeTermuxIdRef.current;
+        if (sid) {
+          updateTermuxSession(sid, (s) => ({
+            ...s,
+            entries: [
+              ...s.entries,
+              createTerminalEntry('stderr', `CALL AI error: ${errMsg}`),
+            ],
+          }));
+        }
       },
     });
 
     audioSessionRef.current = session;
     await session.connect(true);
-  }, [appendCallTranscriptChunk, selectedCode, stopCodingSpeech, terminalEntries]);
+  }, [appendCallTranscriptChunk, selectedCode, showToast, stopCodingSpeech, terminalEntries, updateTermuxSession]);
 
   // Cleanup live voice call on unmount
   useEffect(() => {
@@ -1504,14 +1590,18 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           const outText = String(event.stdout || '').trimEnd();
           const errText = String(event.stderr || event.errmsg || '').trimEnd();
           const exitCode = Number(event.exitCode ?? (event.ok ? 0 : 1));
+          const status: TerminalEntry['status'] = event.ok ? 'success' : 'error';
           const newEntries: TerminalEntry[] = [];
-          if (outText) newEntries.push(createTerminalEntry('stdout', outText));
-          if (errText) newEntries.push(createTerminalEntry('stderr', errText));
+          if (outText) newEntries.push(createTerminalEntry('stdout', outText, undefined, undefined, { exitCode, status }));
+          if (errText) newEntries.push(createTerminalEntry('stderr', errText, undefined, undefined, { exitCode, status: 'error' }));
           if (!newEntries.length) {
             newEntries.push(
               createTerminalEntry(
                 event.ok ? 'success' : 'stderr',
                 `Termux command finished with exit code ${exitCode}.`,
+                undefined,
+                undefined,
+                { exitCode, status },
               ),
             );
           }
@@ -1668,7 +1758,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     [showToast, updateProject, updateTermuxSession],
   );
 
-  // Multi-Session TERMUX Execution Helper (Host Shell + AI Natural Language + Package Verification)
+  // Multi-Session TERMUX Execution Helper (Host Shell Stream + Android Bridge + AI Verification)
   const executeRawTerminalCommand = useCallback(
     async (cmd: string, targetSessionId?: string): Promise<boolean> => {
       const sessionId = targetSessionId || activeTermuxIdRef.current;
@@ -1693,28 +1783,147 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         },
       }));
 
+      const abortController = new AbortController();
+      workerAbortMapRef.current[sessionId] = () => abortController.abort();
+      let streamEntryId: string | null = null;
+      let streamBuffer = '';
+
       try {
         const dlMatch = cmd.match(/^download\s+(https:\/\/[^\s]+)(?:\s+([^\s]+))?$/i);
         if (dlMatch) {
           return await handleDownloadFile(dlMatch[1], dlMatch[2], sessionId);
         }
 
-        const hostRes = await executeHostShellCommand(cmd, project, sessionCwd);
         const cmdWord = (cmd.trim().split(/\s+/)[0] || '').toLowerCase();
+
+        // Android APK native routing
+        if (isAndroidApkWebView()) {
+          const NATIVE_WORKSPACE_CMDS = new Set([
+            'sh', 'id', 'uname', 'whoami', 'df', 'date', 'pwd', 'ls', 'cd', 'mkdir', 'touch',
+            'cat', 'cp', 'mv', 'rm', 'find', 'grep', 'head', 'tail', 'wc', 'sort', 'echo', 'chmod',
+          ]);
+          const TERMUX_APP_CMDS = new Set([
+            'pkg', 'apt', 'apt-get', 'python', 'python3', 'pip', 'pip3', 'git', 'node', 'npm',
+            'php', 'bash', 'curl', 'wget', 'unzip', 'zip', 'tar', 'ssh', 'gcc', 'g++', 'java', 'javac',
+          ]);
+          if (bridge?.execNativeShell && NATIVE_WORKSPACE_CMDS.has(cmdWord)) {
+            const nativeRes = await executeNativeBridgeShell(cmd, sessionCwd);
+            if (nativeRes) {
+              const outEntries: TerminalEntry[] = [];
+              if (nativeRes.stdout.trim()) {
+                outEntries.push(
+                  createTerminalEntry(
+                    'stdout',
+                    nativeRes.stdout.trimEnd(),
+                    sessionCwd,
+                    undefined,
+                    { command: cmd, exitCode: nativeRes.exitCode, status: nativeRes.exitCode === 0 ? 'success' : 'error' },
+                  ),
+                );
+              }
+              if (nativeRes.stderr.trim()) {
+                outEntries.push(
+                  createTerminalEntry(
+                    'stderr',
+                    nativeRes.stderr.trimEnd(),
+                    sessionCwd,
+                    nativeRes.exitCode !== 0 ? cmd : undefined,
+                    { command: cmd, exitCode: nativeRes.exitCode, status: 'error' },
+                  ),
+                );
+              }
+              if (!outEntries.length) {
+                outEntries.push(
+                  createTerminalEntry(
+                    nativeRes.exitCode === 0 ? 'success' : 'stderr',
+                    `Exited with code ${nativeRes.exitCode}.`,
+                    sessionCwd,
+                    nativeRes.exitCode !== 0 ? cmd : undefined,
+                    { command: cmd, exitCode: nativeRes.exitCode, status: nativeRes.exitCode === 0 ? 'success' : 'error' },
+                  ),
+                );
+              }
+              updateTermuxSession(sessionId, (s) => ({
+                ...s,
+                entries: [...s.entries, ...outEntries],
+                running: false,
+              }));
+              return nativeRes.exitCode === 0;
+            }
+          } else if (TERMUX_APP_CMDS.has(cmdWord)) {
+            const installed = Boolean(bridge?.isTermuxInstalled?.());
+            if (!installed) {
+              updateTermuxSession(sessionId, (s) => ({
+                ...s,
+                running: false,
+                entries: [
+                  ...s.entries,
+                  createTerminalEntry(
+                    'stderr',
+                    `Android Termux app (com.termux) is not installed on this device. Install Termux from F-Droid and enable allow-external-apps=true in ~/.termux/termux.properties to run: ${cmd}`,
+                    sessionCwd,
+                    cmd,
+                    { command: cmd, exitCode: 127, status: 'error' },
+                  ),
+                ],
+              }));
+              return false;
+            }
+            if (bridge?.runTermuxShellCommand) {
+              const reqId = `tx_${makeNodeId()}`;
+              bridge.runTermuxShellCommand(reqId, cmd, sessionCwd);
+              return true;
+            }
+          }
+        }
+
+        // Express / Browser preview: stream real host CLI output live
+        streamEntryId = makeNodeId();
+        const pushStreamChunk = (chunk: string, isErr: boolean) => {
+          streamBuffer = (streamBuffer + chunk).slice(-32_000);
+          updateTermuxSession(sessionId, (s) => {
+            const idx = s.entries.findIndex((e) => e.id === streamEntryId);
+            const liveEntry: TerminalEntry = {
+              id: streamEntryId!,
+              kind: isErr ? 'stderr' : 'stdout',
+              text: streamBuffer.trimEnd(),
+              at: Date.now(),
+              cwd: sessionCwd,
+              command: cmd,
+              status: 'running',
+            };
+            if (idx === -1) {
+              return { ...s, entries: [...s.entries, liveEntry] };
+            }
+            const nextEntries = [...s.entries];
+            nextEntries[idx] = liveEntry;
+            return { ...s, entries: nextEntries };
+          });
+        };
+
+        const hostRes =
+          (await executeHostShellCommandStream(cmd, project, sessionCwd, {
+            signal: abortController.signal,
+            onStdout: (c) => pushStreamChunk(c, false),
+            onStderr: (c) => pushStreamChunk(c, true),
+          })) || (await executeHostShellCommand(cmd, project, sessionCwd));
+
         const nativeRes =
           !hostRes &&
           bridge?.execNativeShell &&
           new Set(['sh', 'id', 'uname', 'whoami', 'df', 'date', 'pwd']).has(cmdWord)
             ? await executeNativeBridgeShell(cmd, sessionCwd)
             : null;
+
         const res: TerminalCommandResult =
           hostRes ||
           (nativeRes
             ? {
                 nextCwd: sessionCwd,
+                exitCode: nativeRes.exitCode,
                 entries: [
                   ...(nativeRes.stdout.trim()
-                    ? [{ kind: 'stdout' as const, text: nativeRes.stdout.trimEnd() }]
+                    ? [{ kind: 'stdout' as const, text: nativeRes.stdout.trimEnd(), command: cmd, exitCode: nativeRes.exitCode, status: (nativeRes.exitCode === 0 ? 'success' : 'error') as TerminalEntry['status'] }]
                     : []),
                   ...(nativeRes.stderr.trim()
                     ? [
@@ -1722,6 +1931,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                           kind: 'stderr' as const,
                           text: nativeRes.stderr.trimEnd(),
                           failedCommand: nativeRes.exitCode !== 0 ? cmd : undefined,
+                          command: cmd,
+                          exitCode: nativeRes.exitCode,
+                          status: 'error' as const,
                         },
                       ]
                     : []),
@@ -1733,22 +1945,36 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 sessionCwd,
                 sessionSnap?.commandHistory || [],
                 (abortFn) => {
-                  workerAbortMapRef.current[sessionId] = abortFn;
+                  workerAbortMapRef.current[sessionId] = () => {
+                    abortController.abort();
+                    abortFn?.();
+                  };
                 },
               ));
-        updateTermuxSession(sessionId, (s) => ({
-          ...s,
-          cwd: res.nextCwd,
-          entries: res.clearTerminal
-            ? []
-            : [
-                ...s.entries,
-                ...res.entries.map((e) =>
-                  createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand),
-                ),
-              ],
-          running: false,
-        }));
+
+        updateTermuxSession(sessionId, (s) => {
+          const baseEntries = streamEntryId
+            ? s.entries.filter((e) => e.id !== streamEntryId)
+            : s.entries;
+          return {
+            ...s,
+            cwd: res.nextCwd,
+            entries: res.clearTerminal
+              ? []
+              : [
+                  ...baseEntries,
+                  ...res.entries.map((e) =>
+                    createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand, {
+                      command: e.command || cmd,
+                      exitCode: e.exitCode ?? res.exitCode,
+                      status: e.status ?? (e.kind === 'stderr' ? 'error' : undefined),
+                      durationMs: e.durationMs ?? res.durationMs,
+                    }),
+                  ),
+                ],
+            running: false,
+          };
+        });
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
         }
@@ -1770,13 +1996,13 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         ) {
           showToast(lastOut.text.split('\n')[0].slice(0, 90));
         }
-        return !res.entries.some((e) => e.kind === 'stderr');
+        return (res.exitCode ?? 0) === 0 && !res.entries.some((e) => e.kind === 'stderr');
       } finally {
         workerAbortMapRef.current[sessionId] = null;
         updateTermuxSession(sessionId, (s) => ({ ...s, running: false }));
       }
     },
-    [handleDownloadFile, showToast, updateProject, updateTermuxSession],
+    [bridge, handleDownloadFile, showToast, updateProject, updateTermuxSession],
   );
 
   const handleRunTerminalCommand = useCallback(
@@ -1821,12 +2047,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         const allInstalled = [...npmInstalled, ...pipInstalled, ...termuxInstalled];
 
         try {
-          const plan = await requestTerminalAiPlan(
-            trimmed,
-            `${project.name} (${project.template}), active=${project.activePath || 'none'}`,
-            allInstalled,
-            stateRef.current.settings.aiModel,
-          );
+          const [plan, freshEnv] = await Promise.all([
+            requestTerminalAiPlan(
+              trimmed,
+              `${project.name} (${project.template}), active=${project.activePath || 'none'}`,
+              allInstalled,
+              stateRef.current.settings.aiModel,
+            ),
+            fetchTermuxEnvironmentStatus(),
+          ]);
+          if (freshEnv) setHostEnv(freshEnv);
           updateTermuxSession(sessionId, (s) => ({ ...s, planning: false }));
 
           if (plan.action === 'build_code') {
@@ -1846,6 +2076,56 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             setMobilePane('assistant');
             void sendPromptRef.current(trimmed, shouldSpeak ? 'voice' : 'text');
             return;
+          }
+
+          // Environment-first probe for system runtime installs (e.g. Python, Git, Node, PHP)
+          if (
+            (plan.action === 'install' || plan.action === 'setup' || plan.action === 'check') &&
+            plan.packageManager === 'pkg' &&
+            plan.packages.length > 0 &&
+            freshEnv?.hostMode === 'server-sandbox'
+          ) {
+            const alreadyInstalled: Array<{ pkg: string; version: string; verifyCmd: string }> = [];
+            const missingTools: Array<{ pkg: string; verifyCmd: string }> = [];
+            for (const pkg of plan.packages) {
+              const mapped = mapToolAliasToEnvKey(pkg);
+              if (mapped) {
+                const info = freshEnv.tools?.[mapped.key];
+                if (info?.available) {
+                  alreadyInstalled.push({ pkg, version: info.version, verifyCmd: mapped.verifyCmd });
+                } else {
+                  missingTools.push({ pkg, verifyCmd: mapped.verifyCmd });
+                }
+              }
+            }
+            if (alreadyInstalled.length > 0 && missingTools.length === 0) {
+              updateTermuxSession(sessionId, (s) => ({
+                ...s,
+                entries: [
+                  ...s.entries,
+                  createTerminalEntry(
+                    'success',
+                    `Environment check: ${alreadyInstalled.map((t) => `${t.pkg} is already installed (${t.version})`).join('; ')}. Verifying version:`,
+                  ),
+                ],
+              }));
+              let verifyAllOk = true;
+              for (const item of alreadyInstalled) {
+                const ok = await executeRawTerminalCommand(item.verifyCmd, sessionId);
+                if (!ok) verifyAllOk = false;
+              }
+              if (shouldSpeak || stateRef.current.settings.voice.speakReplies) {
+                speakCodingAnswer(
+                  verifyAllOk
+                    ? `${alreadyInstalled.map((t) => t.pkg).join(', ')} pehle se installed hai aur version verify ho gaya hai.`
+                    : `Environment verify karte waqt error aaya.`,
+                );
+              }
+              return;
+            }
+            if (missingTools.length > 0) {
+              plan.explanation = `${plan.explanation} Missing on host: ${missingTools.map((m) => m.pkg).join(', ')}. Real execution will report host binary/Termux availability honestly.`;
+            }
           }
 
           if (plan.requiresConfirmation || plan.action === 'search' || plan.action === 'clarify') {
@@ -1938,23 +2218,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             id: downloadIds[idx],
             label: `${pkg} (${plan.packageManager})`,
             source: sourceLabel,
-            progress: 22,
-            status: 'verifying' as const,
+            progress: 15,
+            status: 'installing' as const,
+            detail: `Executing real ${plan.packageManager} flow...`,
             startedAt: Date.now(),
           })),
         ]);
-        await new Promise((r) => setTimeout(r, 140));
-        setTerminalDownloads((prev) =>
-          prev.map((d) =>
-            downloadIds.includes(d.id) ? { ...d, progress: 64, status: 'downloading' } : d,
-          ),
-        );
-        await new Promise((r) => setTimeout(r, 140));
-        setTerminalDownloads((prev) =>
-          prev.map((d) =>
-            downloadIds.includes(d.id) ? { ...d, progress: 90, status: 'installing' } : d,
-          ),
-        );
       }
 
       if (plan.action === 'download' && plan.packages[0]?.startsWith('https://')) {
@@ -1975,11 +2244,34 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         }
       }
 
+      // Real post-install runtime verification using actual version check
+      if (!failed && (plan.action === 'install' || plan.action === 'setup') && pkgs.length > 0) {
+        const verifyCommands: string[] = [];
+        for (const pkg of pkgs) {
+          const mapped = mapToolAliasToEnvKey(pkg);
+          if (mapped && !plan.commands.some((c) => c.trim().toLowerCase() === mapped.verifyCmd)) {
+            verifyCommands.push(mapped.verifyCmd);
+          }
+        }
+        if (plan.packageManager === 'npm' && !plan.commands.some((c) => c.includes('--version') || c.endsWith('-v'))) {
+          verifyCommands.push('npm ls --depth=0');
+        }
+        for (const vCmd of Array.from(new Set(verifyCommands))) {
+          const vOk = await executeRawTerminalCommand(vCmd, sessionId);
+          if (!vOk) failed = true;
+        }
+      }
+
       if (downloadIds.length > 0) {
         setTerminalDownloads((prev) =>
           prev.map((d) =>
             downloadIds.includes(d.id)
-              ? { ...d, progress: 100, status: failed ? 'failed' : 'completed' }
+              ? {
+                  ...d,
+                  progress: 100,
+                  status: failed ? 'failed' : 'completed',
+                  detail: failed ? 'Command or verification failed (non-zero exit).' : 'Verified via command exit 0.',
+                }
               : d,
           ),
         );
@@ -2011,7 +2303,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           failed
             ? 'Command finished with errors. Check TERMUX output.'
             : pkgs.length
-              ? `Completed ${pkgs.join(', ')} setup in TERMUX.`
+              ? `Verified ${pkgs.join(', ')} in TERMUX.`
               : 'TERMUX execution finished.',
         );
       }
@@ -2434,22 +2726,30 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
           activeProjectId: projectId,
           recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
         }));
-        const fresh = createTermuxSession(1);
-        setTermuxSessions([fresh]);
-        setActiveTermuxId(fresh.id);
+        const restored = resolveSessionsForProject(stateRef.current, projectId);
+        setTermuxSessions(restored.sessions);
+        setActiveTermuxId(restored.activeId);
         setSplitEditorPath(null);
         setRuntimeLogs([]);
       }}
       onCreateProject={(name, template: ProjectTemplateId) => {
         const proj = createStarterProject(template, name);
+        const fresh = createTermuxSession(1);
         setStudioState((prev) => ({
           ...prev,
           projects: [proj, ...prev.projects],
           activeProjectId: proj.id,
           recentProjectIds: [proj.id, ...prev.recentProjectIds].slice(0, 8),
           chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
+          termuxSessionsByProject: {
+            ...(prev.termuxSessionsByProject || {}),
+            [proj.id]: [fresh],
+          },
+          activeTermuxIdByProject: {
+            ...(prev.activeTermuxIdByProject || {}),
+            [proj.id]: fresh.id,
+          },
         }));
-        const fresh = createTermuxSession(1);
         setTermuxSessions([fresh]);
         setActiveTermuxId(fresh.id);
         setSplitEditorPath(null);
@@ -2976,14 +3276,33 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
       {/* Persistent Active Voice Call Strip when user switches to Code / Preview / Debugger */}
       {callState !== 'disconnected' && activeSection !== 'voice-call' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/35 bg-emerald-500/12 px-4 py-1.5 text-xs font-mono shrink-0">
-          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
-            <PhoneCall size={13} className="text-emerald-500 shrink-0" />
-            <span className="font-bold">AI CALL ACTIVE</span>
-            <span className="tabular-nums">{formatCallDuration(callSeconds)}</span>
-            <span className="hidden sm:inline text-emerald-700/80 dark:text-emerald-300/80">
-              {callState === 'speaking' ? '· AI Speaking' : '· Listening'}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs font-mono shrink-0 ${
+            callState === 'connecting'
+              ? 'border-amber-500/35 bg-amber-500/12'
+              : 'border-emerald-500/35 bg-emerald-500/12'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 ${
+              callState === 'connecting'
+                ? 'text-amber-800 dark:text-amber-200'
+                : 'text-emerald-800 dark:text-emerald-200'
+            }`}
+          >
+            <PhoneCall
+              size={13}
+              className={`${callState === 'connecting' ? 'text-amber-500' : 'text-emerald-500'} shrink-0`}
+            />
+            <span className="font-bold">
+              {callState === 'connecting' ? 'CONNECTING LIVE CALL...' : 'AI CALL ACTIVE'}
             </span>
+            <span className="tabular-nums">{formatCallDuration(callSeconds)}</span>
+            {callState !== 'connecting' && (
+              <span className="hidden sm:inline text-emerald-700/80 dark:text-emerald-300/80">
+                {callState === 'speaking' ? '· AI Speaking' : '· Listening'}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -3084,22 +3403,30 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                   activeProjectId: projectId,
                   recentProjectIds: [projectId, ...prev.recentProjectIds.filter((id) => id !== projectId)].slice(0, 8),
                 }));
-                const fresh = createTermuxSession(1);
-                setTermuxSessions([fresh]);
-                setActiveTermuxId(fresh.id);
+                const restored = resolveSessionsForProject(stateRef.current, projectId);
+                setTermuxSessions(restored.sessions);
+                setActiveTermuxId(restored.activeId);
                 setSplitEditorPath(null);
                 setRuntimeLogs([]);
               }}
               onCreateProject={(name, template) => {
                 const proj = createStarterProject(template, name);
+                const fresh = createTermuxSession(1);
                 setStudioState((prev) => ({
                   ...prev,
                   projects: [proj, ...prev.projects],
                   activeProjectId: proj.id,
                   recentProjectIds: [proj.id, ...prev.recentProjectIds].slice(0, 8),
                   chatsByProject: { ...prev.chatsByProject, [proj.id]: [] },
+                  termuxSessionsByProject: {
+                    ...(prev.termuxSessionsByProject || {}),
+                    [proj.id]: [fresh],
+                  },
+                  activeTermuxIdByProject: {
+                    ...(prev.activeTermuxIdByProject || {}),
+                    [proj.id]: fresh.id,
+                  },
                 }));
-                const fresh = createTermuxSession(1);
                 setTermuxSessions([fresh]);
                 setActiveTermuxId(fresh.id);
                 setSplitEditorPath(null);
@@ -3582,16 +3909,22 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             }}
             aria-pressed={activeSection === 'voice-call' || callState !== 'disconnected'}
             className={`cyber-3d-btn flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-2xl border px-1 text-[10px] font-mono font-bold cursor-pointer ${
-              callState !== 'disconnected'
+              callState === 'listening' || callState === 'speaking'
                 ? 'border-emerald-500/75 bg-emerald-500/24 text-emerald-800 dark:text-emerald-200 cyber-3d-emerald-glow'
-                : activeSection === 'voice-call'
-                  ? 'border-cyan-500/65 bg-cyan-500/22 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
-                  : 'border-indigo-500/45 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200'
+                : callState === 'connecting'
+                  ? 'border-amber-500/70 bg-amber-500/20 text-amber-800 dark:text-amber-200 cyber-3d-amber-active'
+                  : activeSection === 'voice-call'
+                    ? 'border-cyan-500/65 bg-cyan-500/22 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                    : 'border-indigo-500/45 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200'
             }`}
           >
             <PhoneCall size={16} />
             <span className="tabular-nums truncate max-w-full">
-              {callState !== 'disconnected' ? formatCallDuration(callSeconds) : 'LIVE CALL'}
+              {callState === 'listening' || callState === 'speaking'
+                ? formatCallDuration(callSeconds)
+                : callState === 'connecting'
+                  ? 'CALLING...'
+                  : 'LIVE CALL'}
             </span>
           </button>
 

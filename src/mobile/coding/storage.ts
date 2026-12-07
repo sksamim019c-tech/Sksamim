@@ -6,6 +6,7 @@ import {
   type ProjectTemplateId,
   type StudioNode,
   type StudioProject,
+  type TermuxSession,
 } from './types';
 
 const CODING_STORAGE_KEY = 'darkmask.coding.studio.v1';
@@ -1055,8 +1056,34 @@ export function createDefaultCodingState(): CodingStudioPersistedState {
     terminalHistoryByProject: {
       [starter.id]: [],
     },
+    termuxSessionsByProject: {},
+    activeTermuxIdByProject: {},
     settings: { ...DEFAULT_STUDIO_SETTINGS, voice: { ...DEFAULT_STUDIO_SETTINGS.voice } },
   };
+}
+
+function sanitizePersistedTermuxSessions(rawMap: unknown): Record<string, TermuxSession[]> {
+  if (!rawMap || typeof rawMap !== 'object') return {};
+  const result: Record<string, TermuxSession[]> = {};
+  for (const [projId, list] of Object.entries(rawMap as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    const cleaned = list
+      .filter((item): item is TermuxSession => Boolean(item && typeof item === 'object' && typeof (item as TermuxSession).id === 'string'))
+      .slice(0, 8)
+      .map((s) => ({
+        ...s,
+        running: false,
+        planning: false,
+        entries: Array.isArray(s.entries)
+          ? s.entries.slice(-160).map((e) => (e.status === 'running' ? { ...e, status: 'cancelled' as const } : e))
+          : [],
+        commandHistory: Array.isArray(s.commandHistory) ? s.commandHistory.slice(-120) : [],
+      }));
+    if (cleaned.length) {
+      result[projId] = cleaned;
+    }
+  }
+  return result;
 }
 
 export function loadCodingStudioState(): CodingStudioPersistedState {
@@ -1097,6 +1124,11 @@ export function loadCodingStudioState(): CodingStudioPersistedState {
       terminalHistoryByProject:
         parsed.terminalHistoryByProject && typeof parsed.terminalHistoryByProject === 'object'
           ? parsed.terminalHistoryByProject
+          : {},
+      termuxSessionsByProject: sanitizePersistedTermuxSessions(parsed.termuxSessionsByProject),
+      activeTermuxIdByProject:
+        parsed.activeTermuxIdByProject && typeof parsed.activeTermuxIdByProject === 'object'
+          ? parsed.activeTermuxIdByProject
           : {},
       settings: {
         ...DEFAULT_STUDIO_SETTINGS,
