@@ -96,12 +96,6 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
 
   private void inspectActiveWindow() {
     final SharedPreferences prefs = getSharedPreferences(AutoReplyBrain.PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
-        || !prefs.getBoolean("whatsappDirectReplyEnabled", true)
-        || !AutoReplyBrain.isAutoDetectEnabled(prefs)
-        || AutoReplyBrain.isAutoReplyPaused(prefs)) {
-      return;
-    }
 
     AccessibilityNodeInfo root = getRootInActiveWindow();
     if (root == null) return;
@@ -109,6 +103,18 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     CharSequence rootPkgCs = root.getPackageName();
     String rootPkg = rootPkgCs == null ? "" : rootPkgCs.toString();
     if (!WHATSAPP_PKG.equals(rootPkg) && !WHATSAPP_BIZ_PKG.equals(rootPkg)) {
+      return;
+    }
+
+    AutoReplyBrain.PendingVoiceDispatch pendingVoice = AutoReplyBrain.peekPendingVoiceDispatch();
+    if (pendingVoice != null && handlePendingVoiceDispatch(prefs, root, rootPkg, pendingVoice)) {
+      return;
+    }
+
+    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
+        || !prefs.getBoolean("whatsappDirectReplyEnabled", true)
+        || !AutoReplyBrain.isAutoDetectEnabled(prefs)
+        || AutoReplyBrain.isAutoReplyPaused(prefs)) {
       return;
     }
 
@@ -664,6 +670,91 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     for (int i = 0; i < root.getChildCount(); i++) {
       collectClickableNodes(root.getChild(i), out);
     }
+  }
+
+  private volatile long lastVoiceDispatchTapAt = 0L;
+
+  private boolean handlePendingVoiceDispatch(
+      SharedPreferences prefs,
+      AccessibilityNodeInfo root,
+      String rootPkg,
+      AutoReplyBrain.PendingVoiceDispatch pending) {
+    if (pending == null || root == null) return false;
+    if (!pending.targetPkg.isEmpty() && !pending.targetPkg.equals(rootPkg)) return false;
+    long now = System.currentTimeMillis();
+    if ((now - lastVoiceDispatchTapAt) < 280L) return true;
+
+    String normTarget = AutoReplyBrain.normalizeForDedup(pending.targetSender);
+    String currentTitle = WhatsAppAutoReplyService.canonicalSenderName(extractChatTitle(root, rootPkg));
+    String normTitle = AutoReplyBrain.normalizeForDedup(currentTitle);
+
+    AccessibilityNodeInfo contactMatch = findMatchingContactRow(root, normTarget);
+    if (!pending.contactSelected && contactMatch != null) {
+      AccessibilityNodeInfo rowTarget = findClickableSelfOrParent(contactMatch);
+      if (rowTarget != null && rowTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        lastVoiceDispatchTapAt = now;
+        AutoReplyBrain.markPendingVoiceContactSelected();
+        mainHandler.postDelayed(trailingScanRunnable, 360L);
+        return true;
+      }
+    }
+
+    boolean directHeaderMatches = !normTarget.isEmpty() && !normTitle.isEmpty()
+      && (normTitle.equals(normTarget) || normTitle.contains(normTarget));
+    if (pending.contactSelected || directHeaderMatches) {
+      AccessibilityNodeInfo sendBtn = findSendButton(root, rootPkg);
+      AccessibilityNodeInfo target = findClickableSelfOrParent(sendBtn);
+      if (target != null && target.isEnabled() && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        lastVoiceDispatchTapAt = now;
+        boolean stillOnPicker = contactMatch != null || findFirstByIds(root, rootPkg, "contactpicker_row_name") != null;
+        if (stillOnPicker) {
+          AutoReplyBrain.markPendingVoiceContactSelected();
+          mainHandler.postDelayed(trailingScanRunnable, 450L);
+          return true;
+        }
+        AutoReplyBrain.clearPendingVoiceDispatch();
+        String okNote = "Real " + pending.voiceName + " AI voice audio dispatched to " + pending.targetSender + " in WhatsApp.";
+        AutoReplyBrain.updateIncomingVoiceResult(
+          this,
+          prefs,
+          pending.incomingId,
+          "sent",
+          pending.spokenText,
+          pending.voiceName,
+          pending.fileName,
+          0L,
+          okNote
+        );
+        AutoReplyBrain.recordEvent(
+          this,
+          prefs,
+          pending.targetSender,
+          "AI Voice Auto-Reply",
+          "[Voice · " + pending.voiceName + "] " + pending.spokenText,
+          "sent",
+          okNote
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static AccessibilityNodeInfo findMatchingContactRow(AccessibilityNodeInfo root, String normTarget) {
+    if (root == null || normTarget == null || normTarget.isEmpty()) return null;
+    List<AccessibilityNodeInfo> tvs = new ArrayList<>();
+    collectNodesByClass(root, "android.widget.TextView", tvs);
+    for (int i = 0; i < tvs.size(); i++) {
+      AccessibilityNodeInfo tv = tvs.get(i);
+      if (tv == null || !tv.isVisibleToUser() || tv.getText() == null) continue;
+      String candidate = AutoReplyBrain.normalizeForDedup(WhatsAppAutoReplyService.canonicalSenderName(tv.getText().toString()));
+      if (candidate.isEmpty()) continue;
+      if (candidate.equals(normTarget)) {
+        AccessibilityNodeInfo parentClickable = findClickableSelfOrParent(tv);
+        if (parentClickable != null) return tv;
+      }
+    }
+    return null;
   }
 
   @Override

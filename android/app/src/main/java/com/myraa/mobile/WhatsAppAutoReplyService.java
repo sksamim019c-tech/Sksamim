@@ -1,5 +1,6 @@
 package com.myraa.mobile;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -16,6 +17,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -89,7 +91,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     listenerConnected = true;
     try {
       SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-      if (prefs.getBoolean("whatsappAutoReplyEnabled", true) && AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
+      boolean anyReply = prefs.getBoolean("whatsappAutoReplyEnabled", true) || AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
+      if (anyReply && AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
         Intent fgIntent = new Intent(this, AutoReplyForegroundService.class);
         if (Build.VERSION.SDK_INT >= 26) {
           startForegroundService(fgIntent);
@@ -126,10 +129,18 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (!"com.whatsapp".equals(pkg) && !"com.whatsapp.w4b".equals(pkg)) return;
 
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
-        || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
-        || !AutoReplyBrain.isAutoDetectEnabled(prefs)
-        || AutoReplyBrain.isAutoReplyPaused(prefs)) {
+    final boolean paused = AutoReplyBrain.isAutoReplyPaused(prefs);
+    final boolean autoDetect = AutoReplyBrain.isAutoDetectEnabled(prefs);
+    final boolean textActive = prefs.getBoolean("whatsappAutoReplyEnabled", true)
+      && AutoReplyBrain.isNotificationReplyEnabled(prefs)
+      && autoDetect
+      && !paused;
+    final boolean voiceActive = AutoReplyBrain.isVoiceAutoReplyEnabled(prefs)
+      && autoDetect
+      && !paused;
+    final boolean captureActive = AutoReplyBrain.isIncomingCaptureEnabled(prefs);
+
+    if (!textActive && !voiceActive && !captureActive) {
       return;
     }
 
@@ -143,7 +154,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
     final boolean isGroup = extras.getBoolean("android.isGroupConversation", false);
     final boolean allowGroups = prefs.getBoolean("whatsappAutoReplyGroups", false);
-    if (isGroup && !allowGroups) return;
+    if (isGroup && !allowGroups && !captureActive) return;
 
     final Notification.Action replyAction = findReplyAction(notification);
     final boolean autoSend = prefs.getBoolean("whatsappAutoSend", true);
@@ -157,7 +168,11 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String conversationTitle = readCharSeq(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
     final String senderDisplay = canonicalSenderName(isGroup && !conversationTitle.isEmpty() ? conversationTitle : rawTitle);
     if (senderDisplay.isEmpty()) return;
-    if (!AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) return;
+
+    final boolean allowedByFilter = AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle);
+    final boolean textEligibleForChat = textActive && (!isGroup || allowGroups) && allowedByFilter;
+    final boolean voiceEligibleForChat = voiceActive && (!isGroup || allowGroups) && allowedByFilter;
+    if (!textEligibleForChat && !voiceEligibleForChat && !captureActive) return;
 
     final IncomingPayload payload = extractIncomingPayload(this, extras, notification.when, senderDisplay);
     if (payload == null) return;
@@ -188,7 +203,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       executor.execute(() -> processIncomingMessage(
         prefs, state, pkg, sbnKey, senderDisplay, effectiveIncoming,
         payload.contextRoles, payload.contextTexts, payload.imageBase64, payload.imageMimeType,
-        isGroup, replyAction, autoSend));
+        isGroup, hasImage, replyAction, autoSend, textEligibleForChat, voiceEligibleForChat));
     } catch (Throwable submitError) {
       AutoReplyBrain.rollbackAndReleaseInFlight(state);
     }
@@ -206,56 +221,186 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       String imageBase64,
       String imageMimeType,
       boolean isGroup,
+      boolean hasImage,
       Notification.Action replyAction,
-      boolean autoSend) {
+      boolean autoSend,
+      boolean textEligible,
+      boolean voiceEligible) {
     boolean completed = false;
     try {
-      if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
-          || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
-          || AutoReplyBrain.isAutoReplyPaused(prefs)) {
-        return;
-      }
       if (contextRoles != null && !contextRoles.isEmpty()) {
         AutoReplyBrain.syncExternalContextTurns(prefs, sender, isGroup, contextRoles, contextTexts);
       }
-      String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
 
-      if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
+      String incomingId = AutoReplyBrain.upsertIncomingMessage(
+        this,
+        prefs,
+        null,
+        pkg,
+        sender,
+        isGroup,
+        incomingText,
+        hasImage,
+        textEligible ? "pending" : "none",
+        voiceEligible ? "pending" : "none",
+        null,
+        null,
+        null,
+        null,
+        0L,
+        null
+      );
+
+      boolean textNow = textEligible
+        && prefs.getBoolean("whatsappAutoReplyEnabled", true)
+        && AutoReplyBrain.isNotificationReplyEnabled(prefs)
+        && !AutoReplyBrain.isAutoReplyPaused(prefs);
+      boolean voiceNow = voiceEligible
+        && AutoReplyBrain.isVoiceAutoReplyEnabled(prefs)
+        && !AutoReplyBrain.isAutoReplyPaused(prefs);
+
+      if (!textNow && !voiceNow) {
+        completed = true;
+        return;
+      }
+
+      String sharedReplyText = null;
+
+      // 1. Existing Text Auto-Reply flow — completely preserved
+      if (textNow) {
         try {
-          Intent intent = new Intent();
-          Bundle results = new Bundle();
-          RemoteInput[] inputs = replyAction.getRemoteInputs();
-          for (int i = 0; i < inputs.length; i++) {
-            results.putCharSequence(inputs[i].getResultKey(), reply);
+          sharedReplyText = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
+          if (autoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
+            try {
+              Intent intent = new Intent();
+              Bundle results = new Bundle();
+              RemoteInput[] inputs = replyAction.getRemoteInputs();
+              for (int i = 0; i < inputs.length; i++) {
+                results.putCharSequence(inputs[i].getResultKey(), sharedReplyText);
+              }
+              RemoteInput.addResultsToIntent(inputs, intent, results);
+              if (Build.VERSION.SDK_INT >= 28) {
+                RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT);
+              }
+              replyAction.actionIntent.send(this, 0, intent);
+              try {
+                cancelNotification(sbnKey);
+              } catch (Exception ignored) {}
+              AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, sharedReplyText, "sent", "Auto-sent via WhatsApp notification reply.");
+              AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", sharedReplyText, "Auto-sent text via WhatsApp notification.");
+            } catch (PendingIntent.CanceledException sendError) {
+              AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, sharedReplyText, "prepared", "WhatsApp inline reply expired; reply prepared for manual review.");
+              AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", sharedReplyText, "Inline reply expired; text prepared.");
+              if (!voiceNow) postPreparedNotification(sender, sharedReplyText, pkg);
+            }
+          } else {
+            String reason = autoSend
+              ? "WhatsApp did not expose an inline reply action for this notification; reply prepared for review."
+              : "Auto-send is off; intelligent reply prepared for review.";
+            AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, sharedReplyText, "prepared", reason);
+            AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", sharedReplyText, reason);
+            if (!voiceNow) postPreparedNotification(sender, sharedReplyText, pkg);
           }
-          RemoteInput.addResultsToIntent(inputs, intent, results);
-          if (Build.VERSION.SDK_INT >= 28) {
-            RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT);
-          }
-          replyAction.actionIntent.send(this, 0, intent);
-          try {
-            cancelNotification(sbnKey);
-          } catch (Exception ignored) {}
-          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "sent", "Auto-sent via WhatsApp notification reply.");
           completed = true;
-          return;
-        } catch (PendingIntent.CanceledException sendError) {
-          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", "WhatsApp inline reply expired; reply prepared for manual review.");
-          postPreparedNotification(sender, reply, pkg);
-          completed = true;
-          return;
+        } catch (Exception textError) {
+          String msg = textError.getMessage() == null ? "Could not generate WhatsApp auto-reply." : textError.getMessage();
+          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", msg);
+          AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", msg);
+          if (!voiceNow) return;
         }
       }
 
-      String reason = autoSend
-        ? "WhatsApp did not expose an inline reply action for this notification; reply prepared for review."
-        : "Auto-send is off; intelligent reply prepared for review.";
-      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", reason);
-      postPreparedNotification(sender, reply, pkg);
-      completed = true;
-    } catch (Exception error) {
-      String msg = error.getMessage() == null ? "Could not generate WhatsApp auto-reply." : error.getMessage();
-      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", msg);
+      // 2. Independent AI Voice Auto-Reply flow (uses DARK MASK AI Gemini neural voice)
+      if (voiceNow) {
+        String selectedVoice = AutoReplyBrain.resolveVoiceReplyName(prefs);
+        try {
+          String speechSource = sharedReplyText;
+          String sanitized = WhatsAppVoiceSynthesizer.sanitizeForNaturalSpeech(speechSource);
+          if (sanitized.isEmpty()) {
+            speechSource = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
+          }
+          WhatsAppVoiceSynthesizer.Result audioResult = WhatsAppVoiceSynthesizer.synthesizeVoiceReply(
+            this, prefs, null, speechSource, selectedVoice
+          );
+
+          boolean voiceAutoSend = AutoReplyBrain.isVoiceAutoReplyAutoSend(prefs);
+          PowerManager pm = getSystemService(PowerManager.class);
+          KeyguardManager km = getSystemService(KeyguardManager.class);
+          boolean screenInteractive = pm == null || pm.isInteractive();
+          boolean screenUnlocked = km == null || !km.isKeyguardLocked();
+          boolean canOverlayLaunch = Settings.canDrawOverlays(this);
+
+          if (voiceAutoSend && screenInteractive && screenUnlocked && canOverlayLaunch) {
+            AutoReplyBrain.setPendingVoiceDispatch(new AutoReplyBrain.PendingVoiceDispatch(
+              incomingId,
+              sender,
+              pkg,
+              audioResult.fileName,
+              audioResult.voiceName,
+              audioResult.spokenText,
+              System.currentTimeMillis() + 18000L
+            ));
+            try {
+              Intent shareIntent = AutoReplyBrain.buildVoiceShareIntent(this, pkg, audioResult);
+              startActivity(shareIntent);
+              boolean accessibilityActive = WhatsAppDirectReplyService.serviceConnected
+                || WhatsAppDirectReplyService.isAccessibilityEnabled(this);
+              String statusNote = accessibilityActive
+                ? "Real " + audioResult.voiceName + " AI voice (.m4a) opened in WhatsApp — Accessibility Send assist active."
+                : "Real " + audioResult.voiceName + " AI voice (.m4a) opened in WhatsApp share sheet; select contact & tap Send.";
+              AutoReplyBrain.updateIncomingVoiceResult(
+                this, prefs, incomingId, "prepared", audioResult.spokenText, audioResult.voiceName,
+                audioResult.fileName, audioResult.durationMs, statusNote
+              );
+              AutoReplyBrain.recordEvent(
+                this, prefs, sender, incomingText,
+                "[Voice · " + audioResult.voiceName + "] " + audioResult.spokenText,
+                "prepared", statusNote
+              );
+              if (!accessibilityActive) {
+                postVoicePreparedNotification(sender, audioResult.spokenText, pkg, audioResult);
+              }
+            } catch (Exception launchErr) {
+              AutoReplyBrain.clearPendingVoiceDispatch();
+              String fallbackNote = "AI voice audio ready (" + audioResult.voiceName + "). Android blocked auto-launch; tap Send AI Voice notification.";
+              AutoReplyBrain.updateIncomingVoiceResult(
+                this, prefs, incomingId, "prepared", audioResult.spokenText, audioResult.voiceName,
+                audioResult.fileName, audioResult.durationMs, fallbackNote
+              );
+              AutoReplyBrain.recordEvent(
+                this, prefs, sender, incomingText,
+                "[Voice · " + audioResult.voiceName + "] " + audioResult.spokenText,
+                "prepared", fallbackNote
+              );
+              postVoicePreparedNotification(sender, audioResult.spokenText, pkg, audioResult);
+            }
+          } else {
+            String reason;
+            if (!voiceAutoSend) {
+              reason = "Voice Auto-Send is off — real " + audioResult.voiceName + " voice clip ready in notification & DARK MASK AI.";
+            } else if (!screenInteractive || !screenUnlocked) {
+              reason = "Screen is locked — WhatsApp prevents silent background audio sending; tap Send AI Voice notification or dispatch from DARK MASK AI.";
+            } else {
+              reason = "Enable Overlay permission for auto-launch while unlocked, or tap Send AI Voice notification to send real " + audioResult.voiceName + " audio.";
+            }
+            AutoReplyBrain.updateIncomingVoiceResult(
+              this, prefs, incomingId, "prepared", audioResult.spokenText, audioResult.voiceName,
+              audioResult.fileName, audioResult.durationMs, reason
+            );
+            AutoReplyBrain.recordEvent(
+              this, prefs, sender, incomingText,
+              "[Voice · " + audioResult.voiceName + "] " + audioResult.spokenText,
+              "prepared", reason
+            );
+            postVoicePreparedNotification(sender, audioResult.spokenText, pkg, audioResult);
+          }
+          completed = true;
+        } catch (Exception voiceError) {
+          String msg = voiceError.getMessage() == null ? "Could not generate AI voice reply." : voiceError.getMessage();
+          AutoReplyBrain.updateIncomingVoiceResult(this, prefs, incomingId, "failed", "", selectedVoice, "", 0L, msg);
+          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "[Voice · " + selectedVoice + " Failed]", "failed", msg);
+        }
+      }
     } finally {
       if (completed) {
         AutoReplyBrain.releaseInFlight(state);
@@ -288,6 +433,38 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         .addAction(new Notification.Action.Builder(null, "Open WhatsApp", waIntent).build())
         .build();
       manager.notify((int) (System.currentTimeMillis() % 100000L) + 1000, notification);
+    } catch (Exception ignored) {}
+  }
+
+  private void postVoicePreparedNotification(String sender, String spokenText, String whatsappPkg, WhatsAppVoiceSynthesizer.Result audioResult) {
+    try {
+      NotificationManager manager = getSystemService(NotificationManager.class);
+      if (manager == null) return;
+      manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "DARK MASK AI WhatsApp Replies", NotificationManager.IMPORTANCE_DEFAULT));
+
+      Intent openApp = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+      PendingIntent contentIntent = PendingIntent.getActivity(this, (int) ((System.currentTimeMillis() + 2) & 0x7fffffff), openApp, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+      Intent shareIntent = AutoReplyBrain.buildVoiceShareIntent(this, whatsappPkg, audioResult);
+      PendingIntent sendVoiceIntent = PendingIntent.getActivity(this, (int) ((System.currentTimeMillis() + 3) & 0x7fffffff), shareIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+      Intent openWa = getPackageManager().getLaunchIntentForPackage(whatsappPkg);
+      if (openWa == null) openWa = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/"));
+      openWa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      PendingIntent waIntent = PendingIntent.getActivity(this, (int) ((System.currentTimeMillis() + 4) & 0x7fffffff), openWa, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+      String title = "AI Voice Ready (" + audioResult.voiceName + ") · " + sender;
+      Notification notification = new Notification.Builder(this, CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        .setContentTitle(title)
+        .setContentText(spokenText)
+        .setStyle(new Notification.BigTextStyle().bigText(spokenText))
+        .setContentIntent(contentIntent)
+        .setAutoCancel(true)
+        .addAction(new Notification.Action.Builder(null, "Send AI Voice", sendVoiceIntent).build())
+        .addAction(new Notification.Action.Builder(null, "Open WhatsApp", waIntent).build())
+        .build();
+      manager.notify((int) ((System.currentTimeMillis() % 100000L) + 2000), notification);
     } catch (Exception ignored) {}
   }
 

@@ -30,6 +30,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class AutoReplyBrain {
   public static final String PREFS_NAME = "myraa.mobile.v1";
   public static final String ACTION_AUTO_REPLY_EVENT = "com.myraa.mobile.WHATSAPP_AUTO_REPLY";
+  public static final String ACTION_INCOMING_MESSAGE = "com.myraa.mobile.WHATSAPP_INCOMING_MSG";
   public static final String KEY_PAUSED_UNTIL = "whatsappAutoReplyPausedUntil";
   public static final String KEY_RULE_MODE = "whatsappAutoReplyRuleMode";
   public static final String KEY_SELECTED_CONTACTS = "whatsappAutoReplyContacts";
@@ -40,6 +41,11 @@ public final class AutoReplyBrain {
   public static final String KEY_SMART_MEMORY_ENABLED = "whatsappSmartMemoryEnabled";
   public static final String KEY_ADAPTIVE_TONE_ENABLED = "whatsappAdaptiveToneEnabled";
   public static final String KEY_PERSONALITY_MODE = "personalityMode";
+  public static final String KEY_VOICE_AUTOREPLY_ENABLED = "whatsappVoiceAutoReplyEnabled";
+  public static final String KEY_VOICE_AUTOREPLY_AUTOSEND = "whatsappVoiceAutoReplyAutoSend";
+  public static final String KEY_VOICE_REPLY_NAME = "whatsappVoiceReplyVoiceName";
+  public static final String KEY_INCOMING_CAPTURE_ENABLED = "whatsappIncomingCaptureEnabled";
+  public static final String KEY_INCOMING_MESSAGES_JSON = "wa_incoming_messages_v1";
   private static final String KEY_CONTACT_MEMORY_JSON = "wa_contact_memory_v1";
   private static final String KEY_DEDUP_STATE_JSON = "wa_dedup_v1";
 
@@ -50,6 +56,35 @@ public final class AutoReplyBrain {
   private static final int MAX_MEMORY_CONTACTS = 32;
   private static final int MAX_DEDUP_CHATS = 48;
   private static final int MAX_PERSISTED_TURNS = 24;
+  private static final int MAX_INCOMING_MESSAGES = 60;
+
+  public static final class PendingVoiceDispatch {
+    public final String incomingId;
+    public final String targetSender;
+    public final String targetPkg;
+    public final String fileName;
+    public final String voiceName;
+    public final String spokenText;
+    public final long expiresAt;
+    public volatile boolean contactSelected;
+
+    public PendingVoiceDispatch(
+        String incomingId,
+        String targetSender,
+        String targetPkg,
+        String fileName,
+        String voiceName,
+        String spokenText,
+        long expiresAt) {
+      this.incomingId = incomingId == null ? "" : incomingId;
+      this.targetSender = targetSender == null ? "" : targetSender;
+      this.targetPkg = targetPkg == null ? "com.whatsapp" : targetPkg;
+      this.fileName = fileName == null ? "" : fileName;
+      this.voiceName = voiceName == null ? "Aoede" : voiceName;
+      this.spokenText = spokenText == null ? "" : spokenText;
+      this.expiresAt = expiresAt;
+    }
+  }
 
   public static final class VerifiedYouTubeResult {
     public final boolean verified;
@@ -83,6 +118,8 @@ public final class AutoReplyBrain {
   private static final GeminiAccess GEMINI = new GeminiAccess();
   private static final Object DEDUP_LOCK = new Object();
   private static final Object MEMORY_LOCK = new Object();
+  private static final Object INBOX_LOCK = new Object();
+  private static volatile PendingVoiceDispatch PENDING_VOICE_DISPATCH;
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
@@ -112,6 +149,52 @@ public final class AutoReplyBrain {
 
   public static boolean isAdaptiveToneEnabled(SharedPreferences prefs) {
     return prefs == null || prefs.getBoolean(KEY_ADAPTIVE_TONE_ENABLED, true);
+  }
+
+  public static boolean isVoiceAutoReplyEnabled(SharedPreferences prefs) {
+    return prefs != null && prefs.getBoolean(KEY_VOICE_AUTOREPLY_ENABLED, false);
+  }
+
+  public static boolean isVoiceAutoReplyAutoSend(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_VOICE_AUTOREPLY_AUTOSEND, true);
+  }
+
+  public static boolean isIncomingCaptureEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_INCOMING_CAPTURE_ENABLED, true);
+  }
+
+  public static String resolveVoiceReplyName(SharedPreferences prefs) {
+    if (prefs == null) return "Aoede";
+    String override = prefs.getString(KEY_VOICE_REPLY_NAME, "");
+    if (override != null && override.matches("[A-Za-z0-9_-]{1,40}")) {
+      return override;
+    }
+    String mainVoice = prefs.getString("voiceName", "Aoede");
+    return (mainVoice != null && mainVoice.matches("[A-Za-z0-9_-]{1,40}")) ? mainVoice : "Aoede";
+  }
+
+  public static void setPendingVoiceDispatch(PendingVoiceDispatch dispatch) {
+    PENDING_VOICE_DISPATCH = dispatch;
+  }
+
+  public static PendingVoiceDispatch peekPendingVoiceDispatch() {
+    PendingVoiceDispatch current = PENDING_VOICE_DISPATCH;
+    if (current != null && System.currentTimeMillis() > current.expiresAt) {
+      PENDING_VOICE_DISPATCH = null;
+      return null;
+    }
+    return current;
+  }
+
+  public static void markPendingVoiceContactSelected() {
+    PendingVoiceDispatch current = peekPendingVoiceDispatch();
+    if (current != null) {
+      current.contactSelected = true;
+    }
+  }
+
+  public static void clearPendingVoiceDispatch() {
+    PENDING_VOICE_DISPATCH = null;
   }
 
   public static String getPersonalityMode(SharedPreferences prefs) {
@@ -1207,6 +1290,199 @@ public final class AutoReplyBrain {
         context.sendBroadcast(eventIntent);
       }
     } catch (Exception ignored) {}
+  }
+
+  public static String upsertIncomingMessage(
+      Context context,
+      SharedPreferences prefs,
+      String existingId,
+      String pkg,
+      String sender,
+      boolean isGroup,
+      String incomingText,
+      boolean hasImage,
+      String textStatus,
+      String voiceStatus,
+      String textReply,
+      String voiceReplyText,
+      String voiceName,
+      String audioFile,
+      long audioDurationMs,
+      String note) {
+    if (prefs == null || sender == null || sender.trim().isEmpty()) return "";
+    String id = (existingId != null && !existingId.trim().isEmpty())
+      ? existingId.trim()
+      : (System.currentTimeMillis() + "_" + Integer.toHexString((sender + "|" + incomingText).hashCode() & 0xffff));
+    synchronized (INBOX_LOCK) {
+      try {
+        JSONArray current = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+        JSONObject found = null;
+        int foundIndex = -1;
+        for (int i = 0; i < current.length(); i++) {
+          JSONObject obj = current.optJSONObject(i);
+          if (obj != null && id.equals(obj.optString("id", ""))) {
+            found = obj;
+            foundIndex = i;
+            break;
+          }
+        }
+        JSONObject entry = found != null ? new JSONObject(found.toString()) : new JSONObject();
+        entry.put("id", id);
+        if (!entry.has("at")) entry.put("at", System.currentTimeMillis());
+        if (pkg != null && !pkg.isEmpty()) entry.put("pkg", pkg);
+        entry.put("sender", sender.trim());
+        entry.put("isGroup", isGroup);
+        if (incomingText != null && !incomingText.isEmpty()) {
+          entry.put("message", truncate(incomingText, 360));
+        }
+        entry.put("hasImage", hasImage);
+        if (textStatus != null) entry.put("textStatus", textStatus);
+        else if (!entry.has("textStatus")) entry.put("textStatus", "none");
+        if (voiceStatus != null) entry.put("voiceStatus", voiceStatus);
+        else if (!entry.has("voiceStatus")) entry.put("voiceStatus", "none");
+        if (textReply != null) entry.put("textReply", truncate(textReply, 240));
+        if (voiceReplyText != null) entry.put("voiceReplyText", truncate(voiceReplyText, 240));
+        if (voiceName != null) entry.put("voiceName", voiceName);
+        if (audioFile != null) entry.put("audioFile", audioFile);
+        if (audioDurationMs > 0L) entry.put("audioDurationMs", audioDurationMs);
+        if (note != null) entry.put("note", truncate(note, 220));
+
+        JSONArray next = new JSONArray();
+        next.put(entry);
+        for (int i = 0; i < current.length() && next.length() < MAX_INCOMING_MESSAGES; i++) {
+          if (i == foundIndex) continue;
+          JSONObject obj = current.optJSONObject(i);
+          if (obj != null) next.put(obj);
+        }
+        prefs.edit().putString(KEY_INCOMING_MESSAGES_JSON, next.toString()).apply();
+        if (context != null) {
+          Intent msgIntent = new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName());
+          msgIntent.putExtra("entry", entry.toString());
+          context.sendBroadcast(msgIntent);
+        }
+      } catch (Exception ignored) {}
+    }
+    return id;
+  }
+
+  public static void updateIncomingTextResult(
+      Context context,
+      SharedPreferences prefs,
+      String id,
+      String textStatus,
+      String textReply,
+      String note) {
+    if (prefs == null || id == null || id.trim().isEmpty()) return;
+    synchronized (INBOX_LOCK) {
+      try {
+        JSONArray current = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+        for (int i = 0; i < current.length(); i++) {
+          JSONObject obj = current.optJSONObject(i);
+          if (obj != null && id.equals(obj.optString("id", ""))) {
+            if (textStatus != null) obj.put("textStatus", textStatus);
+            if (textReply != null) obj.put("textReply", truncate(textReply, 240));
+            if (note != null && !note.isEmpty()) obj.put("note", truncate(note, 220));
+            prefs.edit().putString(KEY_INCOMING_MESSAGES_JSON, current.toString()).apply();
+            if (context != null) {
+              Intent msgIntent = new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName());
+              msgIntent.putExtra("entry", obj.toString());
+              context.sendBroadcast(msgIntent);
+            }
+            return;
+          }
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static void updateIncomingVoiceResult(
+      Context context,
+      SharedPreferences prefs,
+      String id,
+      String voiceStatus,
+      String voiceReplyText,
+      String voiceName,
+      String audioFile,
+      long audioDurationMs,
+      String note) {
+    if (prefs == null || id == null || id.trim().isEmpty()) return;
+    synchronized (INBOX_LOCK) {
+      try {
+        JSONArray current = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+        for (int i = 0; i < current.length(); i++) {
+          JSONObject obj = current.optJSONObject(i);
+          if (obj != null && id.equals(obj.optString("id", ""))) {
+            if (voiceStatus != null) obj.put("voiceStatus", voiceStatus);
+            if (voiceReplyText != null) obj.put("voiceReplyText", truncate(voiceReplyText, 240));
+            if (voiceName != null) obj.put("voiceName", voiceName);
+            if (audioFile != null) obj.put("audioFile", audioFile);
+            if (audioDurationMs > 0L) obj.put("audioDurationMs", audioDurationMs);
+            if (note != null && !note.isEmpty()) obj.put("note", truncate(note, 220));
+            prefs.edit().putString(KEY_INCOMING_MESSAGES_JSON, current.toString()).apply();
+            if (context != null) {
+              Intent msgIntent = new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName());
+              msgIntent.putExtra("entry", obj.toString());
+              context.sendBroadcast(msgIntent);
+            }
+            return;
+          }
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static JSONArray getIncomingMessagesArray(SharedPreferences prefs) {
+    if (prefs == null) return new JSONArray();
+    synchronized (INBOX_LOCK) {
+      try {
+        return new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+      } catch (Exception ignored) {
+        return new JSONArray();
+      }
+    }
+  }
+
+  public static JSONObject findIncomingMessageByFile(SharedPreferences prefs, String fileName) {
+    if (prefs == null || fileName == null || fileName.isEmpty()) return null;
+    synchronized (INBOX_LOCK) {
+      try {
+        JSONArray arr = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+        for (int i = 0; i < arr.length(); i++) {
+          JSONObject item = arr.optJSONObject(i);
+          if (item != null && fileName.equals(item.optString("audioFile", ""))) {
+            return item;
+          }
+        }
+      } catch (Exception ignored) {}
+    }
+    return null;
+  }
+
+  public static void clearIncomingMessages(Context context, SharedPreferences prefs) {
+    if (prefs == null) return;
+    synchronized (INBOX_LOCK) {
+      prefs.edit().putString(KEY_INCOMING_MESSAGES_JSON, "[]").commit();
+    }
+    if (context != null) {
+      try {
+        context.sendBroadcast(new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName()));
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static Intent buildVoiceShareIntent(Context context, String whatsappPkg, WhatsAppVoiceSynthesizer.Result audioResult) {
+    String pkg = ("com.whatsapp.w4b".equals(whatsappPkg)) ? "com.whatsapp.w4b" : "com.whatsapp";
+    Intent share = new Intent(Intent.ACTION_SEND);
+    share.setType(audioResult.mimeType);
+    share.putExtra(Intent.EXTRA_STREAM, audioResult.contentUri);
+    share.setPackage(pkg);
+    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+    if (context != null) {
+      try {
+        context.grantUriPermission(pkg, audioResult.contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      } catch (Exception ignored) {}
+    }
+    return share;
   }
 
   public static String normalizeForDedup(String text) {

@@ -115,6 +115,7 @@ interface MobileSettingsPanelProps {
   onRefreshBackgroundStatus: () => void;
   onGrantFullPermissions: () => void;
   onTestAiVoice: (sampleText: string) => void;
+  onOpenWhatsAppHub?: () => void;
   onLockNow?: () => void;
 }
 
@@ -359,6 +360,7 @@ export function MobileSettingsPanel({
   onRefreshBackgroundStatus,
   onGrantFullPermissions,
   onTestAiVoice,
+  onOpenWhatsAppHub,
   onLockNow,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1202,11 +1204,15 @@ export function MobileSettingsPanel({
                     </label>
                   </Row>
 
-                  <Row label="Voice" description="Natural Gemini Live voice personality.">
+                  <Row label="Voice" description="Natural Gemini Live & WhatsApp AI Voice Reply voice personality (synced automatically).">
                     <select
                       aria-label="Voice"
-                      value={nativeState.voiceName || 'Aoede'}
-                      onChange={(e) => patchNative({ voiceName: e.target.value })}
+                      value={nativeState.voiceName || autoReplyState.voiceReplyVoiceName || 'Aoede'}
+                      onChange={(e) => {
+                        const nextVoice = e.target.value;
+                        patchNative({ voiceName: nextVoice });
+                        onConfigureAutoReply({ voiceReplyVoiceName: nextVoice });
+                      }}
                       className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
                       {VOICES.map(([v, note]) => (
@@ -1462,19 +1468,34 @@ export function MobileSettingsPanel({
                 </Group>
                 <Group
                   title="WhatsApp Auto-Reply"
-                  hint="Replies automatically to WhatsApp notifications (background) AND open WhatsApp chats (foreground) when enabled and authorized."
+                  hint="Text Auto-Reply and AI Voice Auto-Reply work independently. Text replies run silently via notifications/chats while AI Voice Auto-Reply synthesizes real Gemini voice clips."
                 >
+                  {onOpenWhatsAppHub && (
+                    <Row
+                      label="Incoming WhatsApp Messages & Voice Hub"
+                      description="View captured WhatsApp messages inside DARK MASK AI, play or send generated AI voice replies, or open WhatsApp directly."
+                    >
+                      <button
+                        type="button"
+                        onClick={onOpenWhatsAppHub}
+                        className="cyber-3d-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer"
+                      >
+                        <WhatsAppBrandIcon size={13} />
+                        <span>Open Incoming Hub ({(autoReplyState.incomingMessages || []).length})</span>
+                      </button>
+                    </Row>
+                  )}
                   <Row
                     label={
                       !autoReplyState.enabled
-                        ? 'Auto-Reply is switched OFF.'
+                        ? 'Text Auto-Reply is switched OFF.'
                         : autoReplyState.paused
                           ? autoReplyState.pausedUntil && autoReplyState.pausedUntil > 0
                             ? `Auto-Reply paused until ${new Date(autoReplyState.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
                             : 'Auto-Reply is PAUSED.'
                           : bridge && !nativeState.keyConfigured
                             ? 'Add Gemini key to activate.'
-                            : 'Auto-Reply is ACTIVE.'
+                            : 'Text Auto-Reply is ACTIVE.'
                     }
                   >
                     <span
@@ -1733,6 +1754,68 @@ export function MobileSettingsPanel({
                       Clear Memory
                     </button>
                   </Row>
+
+                  {/* Independent AI Voice Auto-Reply Controls */}
+                  <ToggleRow
+                    label="Enable AI Voice Auto-Reply"
+                    description="Independently generates and sends natural DARK MASK AI voice audio replies (.m4a), even if Text Auto-Reply is switched OFF."
+                    checked={Boolean(autoReplyState.voiceReplyEnabled)}
+                    onChange={(voiceReplyEnabled) => onConfigureAutoReply({ voiceReplyEnabled })}
+                  />
+
+                  <Row
+                    label="Auto-Reply AI Voice"
+                    description="Synced with Voice settings. Used for all WhatsApp AI Voice Auto-Replies."
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Auto-Reply AI Voice"
+                        value={autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede'}
+                        onChange={(e) => {
+                          const nextVoice = e.target.value;
+                          onConfigureAutoReply({ voiceReplyVoiceName: nextVoice });
+                          patchNative({ voiceName: nextVoice });
+                        }}
+                        className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
+                      >
+                        {VOICES.map(([v, note]) => (
+                          <option key={v} value={v}>
+                            {note ? `${v} — ${note}` : v}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        aria-label="Test AI Voice Reply"
+                        onClick={() =>
+                          onTestAiVoice(`Namaste! Main ${BRAND_NAME} hoon. Aapka AI voice reply test ready hai.`)
+                        }
+                        className="rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                      >
+                        Test
+                      </button>
+                    </div>
+                  </Row>
+
+                  <ToggleRow
+                    label="Auto-open WhatsApp voice share when unlocked"
+                    description="Shares generated .m4a voice clips automatically via Accessibility when unlocked with Overlay permission; posts 1-tap notification when locked."
+                    checked={autoReplyState.voiceReplyAutoSend !== false}
+                    onChange={(voiceReplyAutoSend) => onConfigureAutoReply({ voiceReplyAutoSend })}
+                  />
+
+                  <ToggleRow
+                    label="View incoming WhatsApp messages in DARK MASK AI"
+                    description="Captures incoming WhatsApp notifications inside the WhatsApp Hub viewer so you can read, play audio, send voice, or jump to WhatsApp."
+                    checked={autoReplyState.incomingCaptureEnabled !== false}
+                    onChange={(incomingCaptureEnabled) => onConfigureAutoReply({ incomingCaptureEnabled })}
+                  />
+
+                  <div className="px-3.5 py-3 sm:px-4">
+                    <Note tone="warn">
+                      Android notifications only permit silent background text replies. For AI Voice Auto-Reply, {BRAND_NAME} synthesizes real Gemini voice audio (.m4a), auto-dispatches via Android share + Accessibility when the phone is unlocked and Overlay permission is granted, and posts a 1-tap Send AI Voice notification when locked.
+                    </Note>
+                  </div>
 
                   <div className="px-3.5 py-3 sm:px-4 space-y-2">
                     <div className="flex items-center justify-between">

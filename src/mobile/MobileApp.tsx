@@ -35,6 +35,7 @@ import {
   Unlock,
   Eye,
   Code2,
+  MessageSquare,
 } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -84,6 +85,7 @@ import { parseCharacterCommand } from '../../shared/character/commands';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction, type MobileAction } from './actions';
 import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSettingsPanel';
+import { WhatsAppHubModal } from './WhatsAppHubModal';
 import { CodingStudio } from './coding/CodingStudio';
 import {
   MOBILE_MODELS,
@@ -127,6 +129,10 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   backgroundServiceEnabled: true,
   autoDetectEnabled: true,
   duplicateProtectionEnabled: true,
+  voiceReplyEnabled: false,
+  voiceReplyAutoSend: true,
+  voiceReplyVoiceName: 'Aoede',
+  incomingCaptureEnabled: true,
   conversationRuleMode: 'all',
   selectedConversations: [],
   notificationAccessGranted: false,
@@ -140,6 +146,7 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   adaptiveToneEnabled: true,
   memoryContactsCount: 0,
   logs: [],
+  incomingMessages: [],
 };
 
 function loadAutoReplyState(bridge?: MobileBridge): WhatsAppAutoReplyState {
@@ -330,6 +337,7 @@ export default function MobileApp() {
   const [showStudio, setShowStudio] = useState(false);
   const [showCodingStudio, setShowCodingStudio] = useState(false);
   const [showDeviceDeck, setShowDeviceDeck] = useState(false);
+  const [showWhatsAppHub, setShowWhatsAppHub] = useState(false);
   const [deviceSnapshot, setDeviceSnapshot] = useState<DeviceSnapshot | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [offlineBypass, setOfflineBypass] = useState<boolean>(() => {
@@ -993,6 +1001,16 @@ export default function MobileApp() {
         return;
       }
 
+      if (event.type === 'whatsapp-incoming-msg') {
+        if (event.state) setNativeState({ ...DEFAULT_STATE_FALLBACK, ...event.state });
+        setAutoReplyState(loadAutoReplyState(bridge));
+        setBackgroundStatus(loadBackgroundStatus(bridge));
+        if (event.message?.sender) {
+          recordTrace(`wa-in:${event.message.voiceStatus || 'captured'}:${event.message.sender}`);
+        }
+        return;
+      }
+
       if (event.type === 'voice-input-state') {
         setVoiceInputActive(Boolean(event.active));
         if (event.active) {
@@ -1329,12 +1347,26 @@ export default function MobileApp() {
         };
         setNativeState(next);
         savePreviewNativeState(next);
+        if (typeof payload.voiceName === 'string' && payload.voiceName) {
+          setAutoReplyState((prev) => {
+            const updated = { ...prev, voiceReplyVoiceName: payload.voiceName as string };
+            try {
+              window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(updated));
+            } catch {
+              /* ignore */
+            }
+            return updated;
+          });
+        }
         setSettingsStatus('Saved in browser preview.');
         setGateBusy(false);
         return;
       }
       setSettingsBusy(true);
       bridge.configure(JSON.stringify(payload));
+      if (typeof payload.voiceName === 'string' && payload.voiceName) {
+        setAutoReplyState((prev) => ({ ...prev, voiceReplyVoiceName: payload.voiceName as string }));
+      }
     },
     [bridge],
   );
@@ -2234,8 +2266,12 @@ export default function MobileApp() {
         pausedUntil: nextPausedUntil,
         conversationRuleMode: patch.ruleMode ?? prev.conversationRuleMode ?? 'all',
         selectedConversations: patch.selectedConversations ?? prev.selectedConversations ?? [],
+        voiceReplyVoiceName: patch.voiceReplyVoiceName ?? prev.voiceReplyVoiceName ?? nativeStateRef.current.voiceName ?? 'Aoede',
       };
       setAutoReplyState(next);
+      if (typeof patch.voiceReplyVoiceName === 'string' && patch.voiceReplyVoiceName) {
+        setNativeState((cur) => ({ ...cur, voiceName: patch.voiceReplyVoiceName }));
+      }
       if (bridge?.configureWhatsAppAutoReply) {
         const nativePayload: Record<string, unknown> = {
           enabled: next.enabled,
@@ -2246,6 +2282,10 @@ export default function MobileApp() {
           backgroundServiceEnabled: next.backgroundServiceEnabled !== false,
           autoDetectEnabled: next.autoDetectEnabled !== false,
           duplicateProtectionEnabled: next.duplicateProtectionEnabled !== false,
+          voiceReplyEnabled: Boolean(next.voiceReplyEnabled),
+          voiceReplyAutoSend: next.voiceReplyAutoSend !== false,
+          voiceReplyVoiceName: next.voiceReplyVoiceName || 'Aoede',
+          incomingCaptureEnabled: next.incomingCaptureEnabled !== false,
           smartMemoryEnabled: next.smartMemoryEnabled !== false,
           adaptiveToneEnabled: next.adaptiveToneEnabled !== false,
         };
@@ -2256,7 +2296,19 @@ export default function MobileApp() {
           nativePayload.selectedConversations = patch.selectedConversations;
         }
         bridge.configureWhatsAppAutoReply(JSON.stringify(nativePayload));
-        if (nextPaused) {
+        if (typeof patch.voiceReplyEnabled === 'boolean') {
+          if (patch.voiceReplyEnabled) {
+            if (!nativeStateRef.current.keyConfigured) {
+              setNoticeText('AI Voice Auto-Reply ON — add your Gemini API key in Settings so voice replies can synthesize.');
+            } else if (!next.notificationAccessGranted) {
+              setNoticeText('AI Voice Auto-Reply ON — grant Notification Access in Settings to capture incoming WhatsApp messages.');
+            } else {
+              setNoticeText(`AI Voice Auto-Reply ON (${next.voiceReplyVoiceName || 'Aoede'}).`);
+            }
+          } else {
+            setNoticeText('AI Voice Auto-Reply switched OFF.');
+          }
+        } else if (nextPaused) {
           setNoticeText(
             nextPausedUntil > 0
               ? `Auto-Reply paused for ${patch.pauseMinutes} min.`
@@ -2296,6 +2348,24 @@ export default function MobileApp() {
         }
         return next;
       });
+    }
+  }, [bridge]);
+
+  const handleClearIncomingMessages = useCallback(() => {
+    if (bridge?.clearWhatsAppIncomingMessages) {
+      bridge.clearWhatsAppIncomingMessages();
+      setNoticeText('Cleared captured WhatsApp incoming messages.');
+    } else {
+      setAutoReplyState((prev) => {
+        const next = { ...prev, incomingMessages: [] };
+        try {
+          window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+        } catch {
+          /* ignore */
+        }
+        return next;
+      });
+      setNoticeText('Cleared captured WhatsApp incoming messages.');
     }
   }, [bridge]);
 
@@ -2959,6 +3029,44 @@ export default function MobileApp() {
             </button>
           </div>
 
+          {/* Independent AI Voice Auto-Reply ON/OFF + Incoming WhatsApp Messages Hub */}
+          <div className="grid grid-cols-2 gap-1.5 w-full" role="group" aria-label="WhatsApp Voice Auto-Reply and Incoming Viewer">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(autoReplyState.voiceReplyEnabled)}
+              onClick={() =>
+                handleConfigureAutoReply({ voiceReplyEnabled: !autoReplyState.voiceReplyEnabled })
+              }
+              className={`cyber-3d-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-2 py-1.5 text-[10px] font-mono font-semibold tracking-wide whitespace-nowrap cursor-pointer ${
+                autoReplyState.voiceReplyEnabled
+                  ? 'border-cyan-500/55 bg-cyan-500/18 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
+              }`}
+            >
+              <Mic size={13} className="shrink-0" />
+              <span className="truncate">
+                {autoReplyState.voiceReplyEnabled
+                  ? `VOICE AUTO: ON (${autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede'})`
+                  : 'VOICE AUTO: OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                refreshBackgroundStatus();
+                setShowWhatsAppHub(true);
+              }}
+              className="cyber-3d-btn flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2 py-1.5 text-[10px] font-mono font-semibold tracking-wide text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 whitespace-nowrap cursor-pointer"
+            >
+              <MessageSquare size={13} className="shrink-0" />
+              <span className="truncate">
+                WA MESSAGES ({(autoReplyState.incomingMessages || []).length})
+              </span>
+            </button>
+          </div>
+
           {/* Read aloud / Stop / History quick line */}
           {(textBusy || localSpeaking || modelCaption || nativeState.history.length > 0) && (
             <div className="flex w-full items-center justify-between gap-2 px-1 text-[11px]">
@@ -3143,6 +3251,17 @@ export default function MobileApp() {
                     className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-3 py-2 text-left font-medium hover:border-cyan-500/40 cursor-pointer"
                   >
                     Open WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeviceDeck(false);
+                      refreshBackgroundStatus();
+                      setShowWhatsAppHub(true);
+                    }}
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-2 text-left font-medium text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                  >
+                    WhatsApp Messages &amp; Voice Hub
                   </button>
                   <button
                     type="button"
@@ -3529,10 +3648,33 @@ export default function MobileApp() {
           onRefreshBackgroundStatus={refreshBackgroundStatus}
           onGrantFullPermissions={handleGrantFullPermissions}
           onTestAiVoice={handleTestAiVoice}
+          onOpenWhatsAppHub={() => {
+            setShowSettings(false);
+            refreshBackgroundStatus();
+            setShowWhatsAppHub(true);
+          }}
           onLockNow={() => {
             setLockPinInput('');
             setLockPinError(null);
             setIsVaultLocked(true);
+          }}
+        />
+
+        <WhatsAppHubModal
+          isOpen={showWhatsAppHub}
+          onClose={() => setShowWhatsAppHub(false)}
+          autoReplyState={autoReplyState}
+          nativeState={nativeState}
+          onConfigureAutoReply={handleConfigureAutoReply}
+          onConfigure={handleConfigure}
+          onClearAutoReplyLog={handleClearAutoReplyLog}
+          onClearIncomingMessages={handleClearIncomingMessages}
+          onTestAiVoice={handleTestAiVoice}
+          onOpenPermissions={() => {
+            setShowWhatsAppHub(false);
+            refreshBackgroundStatus();
+            setSettingsSection('permissions');
+            setShowSettings(true);
           }}
         />
 

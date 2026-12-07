@@ -19,6 +19,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -142,6 +143,22 @@ public class MainActivity extends Activity {
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
     }
   };
+  private final BroadcastReceiver incomingMsgReceiver = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) {
+      JSONObject entry = null;
+      if (intent != null) {
+        String raw = intent.getStringExtra("entry");
+        if (raw != null && !raw.isEmpty()) {
+          try { entry = new JSONObject(raw); } catch (JSONException ignored) {}
+        }
+      }
+      JSONObject evt = json("type", "whatsapp-incoming-msg", "data", whatsAppAutoReplyStateJson(), "state", state());
+      if (entry != null) {
+        try { evt.put("entry", entry); } catch (JSONException ignored) {}
+      }
+      emit(evt);
+    }
+  };
   private final BroadcastReceiver termuxResultReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       if (intent == null) return;
@@ -189,6 +206,7 @@ public class MainActivity extends Activity {
   private final AtomicInteger ttsGeneration = new AtomicInteger();
   private final Object audioTrackLock = new Object();
   private volatile AudioTrack activeAudioTrack;
+  private volatile MediaPlayer activeMediaPlayer;
   private volatile HttpsURLConnection activeTtsConnection;
   private volatile boolean foreground;
   private volatile HttpsURLConnection activeConnection;
@@ -269,11 +287,13 @@ public class MainActivity extends Activity {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+      registerReceiver(incomingMsgReceiver, new IntentFilter(AutoReplyBrain.ACTION_INCOMING_MESSAGE), Context.RECEIVER_NOT_EXPORTED);
       registerReceiver(termuxResultReceiver, new IntentFilter(ACTION_TERMUX_RESULT), Context.RECEIVER_EXPORTED);
     } else {
       registerReceiver(stopLiveReceiver, new IntentFilter(LiveVoiceService.STOP));
       registerReceiver(autoReplyReceiver, new IntentFilter(WhatsAppAutoReplyService.ACTION_AUTO_REPLY_EVENT));
       registerReceiver(autoReplyFgReceiver, new IntentFilter(AutoReplyForegroundService.ACTION_STATE_CHANGED));
+      registerReceiver(incomingMsgReceiver, new IntentFilter(AutoReplyBrain.ACTION_INCOMING_MESSAGE));
       registerReceiver(termuxResultReceiver, new IntentFilter(ACTION_TERMUX_RESULT));
     }
     createWebView();
@@ -537,7 +557,10 @@ public class MainActivity extends Activity {
   }
 
   private void requestNotificationListenerRebindIfEnabled() {
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true) || !AutoReplyBrain.isNotificationReplyEnabled(prefs)) return;
+    boolean textOn = prefs.getBoolean("whatsappAutoReplyEnabled", true) && AutoReplyBrain.isNotificationReplyEnabled(prefs);
+    boolean voiceOn = AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
+    boolean captureOn = AutoReplyBrain.isIncomingCaptureEnabled(prefs);
+    if (!textOn && !voiceOn && !captureOn) return;
     if (Build.VERSION.SDK_INT >= 24 && WhatsAppAutoReplyService.isNotificationAccessEnabled(this)) {
       try {
         NotificationListenerService.requestRebind(new ComponentName(this, WhatsAppAutoReplyService.class));
@@ -547,11 +570,12 @@ public class MainActivity extends Activity {
 
   private void syncAutoReplyForegroundService() {
     boolean autoReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
+    boolean voiceAutoReplyEnabled = AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
     boolean bgEnabled = AutoReplyBrain.isBackgroundServiceEnabled(prefs);
     Intent serviceIntent = new Intent(this, AutoReplyForegroundService.class);
-    if (!autoReplyEnabled || !bgEnabled) {
+    if ((!autoReplyEnabled && !voiceAutoReplyEnabled) || !bgEnabled) {
       try { stopService(serviceIntent); } catch (Exception ignored) {}
-      if (autoReplyEnabled) requestNotificationListenerRebindIfEnabled();
+      requestNotificationListenerRebindIfEnabled();
       return;
     }
     requestNotificationListenerRebindIfEnabled();
@@ -663,6 +687,10 @@ public class MainActivity extends Activity {
       "whatsappAutoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs),
       "whatsappDuplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
       "whatsappBackgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs),
+      "whatsappVoiceAutoReplyEnabled", AutoReplyBrain.isVoiceAutoReplyEnabled(prefs),
+      "whatsappVoiceAutoReplyAutoSend", AutoReplyBrain.isVoiceAutoReplyAutoSend(prefs),
+      "whatsappVoiceReplyVoiceName", AutoReplyBrain.resolveVoiceReplyName(prefs),
+      "whatsappIncomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs),
       "notificationAccessGranted", notifGranted,
       "directReplyAccessGranted", directGranted,
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
@@ -690,6 +718,10 @@ public class MainActivity extends Activity {
       "duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
       "smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs),
       "adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs),
+      "voiceReplyEnabled", AutoReplyBrain.isVoiceAutoReplyEnabled(prefs),
+      "voiceReplyAutoSend", AutoReplyBrain.isVoiceAutoReplyAutoSend(prefs),
+      "voiceReplyVoiceName", AutoReplyBrain.resolveVoiceReplyName(prefs),
+      "incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs),
       "memoryContactsCount", AutoReplyBrain.getContactMemoryCount(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "personalityMode", AutoReplyBrain.getPersonalityMode(prefs),
@@ -709,6 +741,8 @@ public class MainActivity extends Activity {
     } catch (Exception ignored) {}
     try { obj.put("logs", new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]"))); }
     catch (Exception ignored) { try { obj.put("logs", new JSONArray()); } catch (Exception unused) {} }
+    try { obj.put("incomingMessages", AutoReplyBrain.getIncomingMessagesArray(prefs)); }
+    catch (Exception ignored) { try { obj.put("incomingMessages", new JSONArray()); } catch (Exception unused) {} }
     return obj;
   }
 
@@ -768,6 +802,7 @@ public class MainActivity extends Activity {
                   .putBoolean("incomingVoiceRecognition", incomingVoiceRecognition)
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
+                  .putString(AutoReplyBrain.KEY_VOICE_REPLY_NAME, voiceName)
                   .putString("speakingStyle", speakingStyle)
                   .putString("personalityMode", personalityMode)
                   .putString("proactivity", proactivity)
@@ -779,8 +814,13 @@ public class MainActivity extends Activity {
               if (verified && (!checkOnly || key.isEmpty())) edit.putLong("keyVerifiedAt", System.currentTimeMillis()).putString("verifiedModel", model).remove("providerErrorCode");
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
             }
-            if (settingsGeneration.get() == token) emit(json("type", "settings", "status", checkOnly ? "checked" : "saved", "state", state(),
-              "message", checkOnly ? "Google accepted the key and this model supports text chat. Send a message to test replies." : "Settings saved."));
+            if (settingsGeneration.get() == token) {
+              emit(json("type", "settings", "status", checkOnly ? "checked" : "saved", "state", state(),
+                "message", checkOnly ? "Google accepted the key and this model supports text chat. Send a message to test replies." : "Settings saved."));
+              if (!checkOnly) {
+                emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+              }
+            }
           } catch (Exception failure) {
             if (settingsGeneration.get() == token) {
               GeminiAccess.Failure issue = failure instanceof GeminiAccess.Failure ? (GeminiAccess.Failure) failure : null;
@@ -977,6 +1017,9 @@ public class MainActivity extends Activity {
         boolean duplicateProtectionEnabled = input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
         boolean smartMemoryEnabled = input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
         boolean adaptiveToneEnabled = input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
+        boolean voiceReplyEnabled = input.optBoolean("voiceReplyEnabled", AutoReplyBrain.isVoiceAutoReplyEnabled(prefs));
+        boolean voiceReplyAutoSend = input.optBoolean("voiceReplyAutoSend", AutoReplyBrain.isVoiceAutoReplyAutoSend(prefs));
+        boolean incomingCaptureEnabled = input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
@@ -987,7 +1030,18 @@ public class MainActivity extends Activity {
           .putBoolean(AutoReplyBrain.KEY_AUTO_DETECT_ENABLED, autoDetectEnabled)
           .putBoolean(AutoReplyBrain.KEY_DUPLICATE_PROTECTION_ENABLED, duplicateProtectionEnabled)
           .putBoolean(AutoReplyBrain.KEY_SMART_MEMORY_ENABLED, smartMemoryEnabled)
-          .putBoolean(AutoReplyBrain.KEY_ADAPTIVE_TONE_ENABLED, adaptiveToneEnabled);
+          .putBoolean(AutoReplyBrain.KEY_ADAPTIVE_TONE_ENABLED, adaptiveToneEnabled)
+          .putBoolean(AutoReplyBrain.KEY_VOICE_AUTOREPLY_ENABLED, voiceReplyEnabled)
+          .putBoolean(AutoReplyBrain.KEY_VOICE_AUTOREPLY_AUTOSEND, voiceReplyAutoSend)
+          .putBoolean(AutoReplyBrain.KEY_INCOMING_CAPTURE_ENABLED, incomingCaptureEnabled);
+
+        if (input.has("voiceReplyVoiceName")) {
+          String rawVoice = input.optString("voiceReplyVoiceName", "Aoede").trim();
+          if (rawVoice.matches("[A-Za-z0-9_-]{1,40}")) {
+            edit.putString(AutoReplyBrain.KEY_VOICE_REPLY_NAME, rawVoice);
+            edit.putString("voiceName", rawVoice);
+          }
+        }
 
         if (input.has("pausedUntil")) {
           edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, input.optLong("pausedUntil", 0L));
@@ -1031,7 +1085,7 @@ public class MainActivity extends Activity {
         edit.commit();
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
-          if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+          if ((enabled || voiceReplyEnabled) && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             pendingPermissionCode = FULL_PERMISSIONS_REQUEST;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, FULL_PERMISSIONS_REQUEST);
           }
@@ -1049,6 +1103,138 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void clearWhatsAppContactMemory() {
       AutoReplyBrain.clearAllContactMemory(prefs);
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void clearWhatsAppIncomingMessages() {
+      AutoReplyBrain.clearIncomingMessages(MainActivity.this, prefs);
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void playWhatsAppVoiceClip(final String fileName) {
+      if (fileName == null || fileName.trim().isEmpty()) return;
+      final File audioFile = VoiceAudioContentProvider.resolveSafeFile(MainActivity.this, fileName.trim());
+      if (audioFile == null || !audioFile.exists() || !audioFile.isFile()) {
+        error("tts", "Generated voice audio clip was not found on this device.", null);
+        return;
+      }
+      final int token = stopActiveSpeechInternal();
+      ttsExecutor.execute(() -> {
+        if (ttsGeneration.get() != token || !foreground) return;
+        MediaPlayer player = new MediaPlayer();
+        try {
+          player.setAudioAttributes(new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build());
+          player.setDataSource(audioFile.getAbsolutePath());
+          player.prepare();
+          synchronized (audioTrackLock) {
+            if (ttsGeneration.get() != token) {
+              player.release();
+              return;
+            }
+            activeMediaPlayer = player;
+          }
+          requestTtsFocus();
+          emit(json("type", "speech", "active", true));
+          player.setOnCompletionListener(mp -> {
+            synchronized (audioTrackLock) {
+              if (activeMediaPlayer == mp) activeMediaPlayer = null;
+            }
+            try { mp.release(); } catch (Exception ignored) {}
+            abandonTtsFocus();
+            emit(json("type", "speech", "active", false));
+          });
+          player.setOnErrorListener((mp, what, extra) -> {
+            synchronized (audioTrackLock) {
+              if (activeMediaPlayer == mp) activeMediaPlayer = null;
+            }
+            try { mp.release(); } catch (Exception ignored) {}
+            abandonTtsFocus();
+            emit(json("type", "speech", "active", false));
+            return true;
+          });
+          player.start();
+        } catch (Exception err) {
+          try { player.release(); } catch (Exception ignored) {}
+          abandonTtsFocus();
+          emit(json("type", "speech", "active", false));
+          error("tts", "Could not play voice reply audio clip.", null);
+        }
+      });
+    }
+    @JavascriptInterface public void sendPreparedWhatsAppVoiceClip(final String incomingId, final String fileName, final String pkg) {
+      runOnUiThread(() -> {
+        File audioFile = VoiceAudioContentProvider.resolveSafeFile(MainActivity.this, fileName == null ? "" : fileName.trim());
+        if (audioFile == null || !audioFile.exists() || !audioFile.isFile()) {
+          error("tts", "Audio file missing. Generate AI Voice Reply first.", null);
+          return;
+        }
+        String cleanPkg = "com.whatsapp.w4b".equals(pkg) ? "com.whatsapp.w4b" : "com.whatsapp";
+        String mimeType = audioFile.getName().toLowerCase(Locale.ROOT).endsWith(".wav") ? "audio/wav" : "audio/mp4";
+        Uri contentUri = VoiceAudioContentProvider.buildContentUri(audioFile.getName());
+        JSONObject record = AutoReplyBrain.findIncomingMessageByFile(prefs, audioFile.getName());
+        String targetSender = record != null ? record.optString("sender", "") : "";
+        String voiceUsed = record != null ? record.optString("voiceName", AutoReplyBrain.resolveVoiceReplyName(prefs)) : AutoReplyBrain.resolveVoiceReplyName(prefs);
+        String spoken = record != null ? record.optString("voiceReplyText", "") : "";
+        if (!targetSender.isEmpty()) {
+          AutoReplyBrain.setPendingVoiceDispatch(new AutoReplyBrain.PendingVoiceDispatch(
+            incomingId == null ? (record != null ? record.optString("id", "") : "") : incomingId,
+            targetSender,
+            cleanPkg,
+            audioFile.getName(),
+            voiceUsed,
+            spoken,
+            System.currentTimeMillis() + 20000L
+          ));
+        }
+        try {
+          grantUriPermission(cleanPkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+          Intent share = new Intent(Intent.ACTION_SEND);
+          share.setType(mimeType);
+          share.putExtra(Intent.EXTRA_STREAM, contentUri);
+          share.setPackage(cleanPkg);
+          share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+          startActivity(share);
+        } catch (Exception e) {
+          AutoReplyBrain.clearPendingVoiceDispatch();
+          error("whatsapp", "WhatsApp could not be opened for voice audio sharing.", null);
+        }
+      });
+    }
+    @JavascriptInterface public void generateWhatsAppVoiceReplyNow(final String incomingId, final String sender, final String incomingText, final String pkg) {
+      final String safeSender = sender == null ? "" : sender.trim();
+      final String safeMsg = incomingText == null ? "" : incomingText.trim();
+      if (safeSender.isEmpty() || safeMsg.isEmpty()) return;
+      ttsExecutor.execute(() -> {
+        String selectedVoice = AutoReplyBrain.resolveVoiceReplyName(prefs);
+        try {
+          AutoReplyBrain.updateIncomingVoiceResult(MainActivity.this, prefs, incomingId, "pending", "", selectedVoice, "", 0L, "Generating " + selectedVoice + " neural voice reply…");
+          emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+          String reply = AutoReplyBrain.generateSmartReply(MainActivity.this, prefs, null, safeSender, safeMsg, false, null, null);
+          WhatsAppVoiceSynthesizer.Result audioResult = WhatsAppVoiceSynthesizer.synthesizeVoiceReply(MainActivity.this, prefs, provider, reply, selectedVoice);
+          String readyNote = "Real " + audioResult.voiceName + " voice clip generated (" + (audioResult.durationMs / 1000.0) + "s). Tap Play or Send to WhatsApp.";
+          AutoReplyBrain.updateIncomingVoiceResult(MainActivity.this, prefs, incomingId, "prepared", audioResult.spokenText, audioResult.voiceName, audioResult.fileName, audioResult.durationMs, readyNote);
+          AutoReplyBrain.recordEvent(MainActivity.this, prefs, safeSender, safeMsg, "[Voice · " + audioResult.voiceName + "] " + audioResult.spokenText, "prepared", readyNote);
+          emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+        } catch (Exception err) {
+          String errMsg = err.getMessage() == null ? "Could not synthesize AI voice reply." : err.getMessage();
+          AutoReplyBrain.updateIncomingVoiceResult(MainActivity.this, prefs, incomingId, "failed", "", selectedVoice, "", 0L, errMsg);
+          emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+        }
+      });
+    }
+    @JavascriptInterface public void openWhatsAppChat(final String pkg, final String sender) {
+      runOnUiThread(() -> {
+        try {
+          String cleanPkg = "com.whatsapp.w4b".equals(pkg) ? "com.whatsapp.w4b" : "com.whatsapp";
+          Intent launch = getPackageManager().getLaunchIntentForPackage(cleanPkg);
+          if (launch == null) launch = getPackageManager().getLaunchIntentForPackage("com.whatsapp");
+          if (launch == null) launch = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/"));
+          launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          startActivity(launch);
+        } catch (Exception ignored) {
+          error("whatsapp", "WhatsApp is not installed on this device.", null);
+        }
+      });
     }
     @JavascriptInterface public void openNotificationAccessSettings() {
       runOnUiThread(() -> {
@@ -2581,6 +2767,12 @@ public class MainActivity extends Activity {
         try { track.stop(); } catch (Exception ignored) {}
         try { track.release(); } catch (Exception ignored) {}
       }
+      MediaPlayer mp = activeMediaPlayer;
+      activeMediaPlayer = null;
+      if (mp != null) {
+        try { mp.stop(); } catch (Exception ignored) {}
+        try { mp.release(); } catch (Exception ignored) {}
+      }
     }
     if (tts != null) {
       try { tts.stop(); } catch (Exception ignored) {}
@@ -3061,6 +3253,7 @@ public class MainActivity extends Activity {
     try { unregisterReceiver(stopLiveReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(autoReplyReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(autoReplyFgReceiver); } catch (IllegalArgumentException ignored) {}
+    try { unregisterReceiver(incomingMsgReceiver); } catch (IllegalArgumentException ignored) {}
     try { unregisterReceiver(termuxResultReceiver); } catch (IllegalArgumentException ignored) {}
     cancelLive();
     liveNetwork.shutdownNow();

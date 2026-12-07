@@ -21,6 +21,24 @@ export interface WhatsAppAutoReplyLogItem {
   note: string;
 }
 
+export interface WhatsAppIncomingMessageItem {
+  id: string;
+  at: number;
+  pkg: string;
+  sender: string;
+  isGroup: boolean;
+  message: string;
+  hasImage?: boolean;
+  textStatus: 'none' | 'sent' | 'prepared' | 'failed';
+  voiceStatus: 'none' | 'sent' | 'prepared' | 'failed';
+  textReply?: string;
+  voiceReplyText?: string;
+  voiceName?: string;
+  audioFile?: string;
+  audioDurationMs?: number;
+  note?: string;
+}
+
 export interface WhatsAppAutoReplyState {
   enabled: boolean;
   paused?: boolean;
@@ -32,6 +50,10 @@ export interface WhatsAppAutoReplyState {
   backgroundServiceEnabled?: boolean;
   autoDetectEnabled?: boolean;
   duplicateProtectionEnabled?: boolean;
+  voiceReplyEnabled?: boolean;
+  voiceReplyAutoSend?: boolean;
+  voiceReplyVoiceName?: string;
+  incomingCaptureEnabled?: boolean;
   conversationRuleMode?: 'all' | 'only_selected' | 'except_selected';
   selectedConversations?: string[];
   notificationAccessGranted: boolean;
@@ -46,6 +68,7 @@ export interface WhatsAppAutoReplyState {
   memoryContactsCount?: number;
   personalityMode?: PersonalityMode;
   logs: WhatsAppAutoReplyLogItem[];
+  incomingMessages?: WhatsAppIncomingMessageItem[];
 }
 
 export interface BackgroundStatus {
@@ -110,6 +133,10 @@ export interface AutoReplyPatch {
   backgroundServiceEnabled?: boolean;
   autoDetectEnabled?: boolean;
   duplicateProtectionEnabled?: boolean;
+  voiceReplyEnabled?: boolean;
+  voiceReplyAutoSend?: boolean;
+  voiceReplyVoiceName?: string;
+  incomingCaptureEnabled?: boolean;
   pausedUntil?: number;
   pauseMinutes?: number;
   ruleMode?: 'all' | 'only_selected' | 'except_selected';
@@ -151,6 +178,10 @@ export interface NativeState {
   whatsappAutoDetectEnabled?: boolean;
   whatsappDuplicateProtectionEnabled?: boolean;
   whatsappBackgroundServiceEnabled?: boolean;
+  whatsappVoiceAutoReplyEnabled?: boolean;
+  whatsappVoiceAutoReplyAutoSend?: boolean;
+  whatsappVoiceReplyVoiceName?: string;
+  whatsappIncomingCaptureEnabled?: boolean;
   notificationAccessGranted?: boolean;
   directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
@@ -189,6 +220,11 @@ export interface MobileBridge {
   getWhatsAppAutoReplyState?(): string;
   clearWhatsAppAutoReplyLog?(): void;
   clearWhatsAppContactMemory?(): void;
+  clearWhatsAppIncomingMessages?(): void;
+  playWhatsAppVoiceClip?(fileName: string): void;
+  sendPreparedWhatsAppVoiceClip?(incomingId: string, fileName: string, pkg: string): void;
+  generateWhatsAppVoiceReplyNow?(incomingId: string, sender: string, incomingText: string, pkg: string): void;
+  openWhatsAppChat?(pkg: string, sender: string): void;
   openNotificationAccessSettings?(): void;
   openAccessibilitySettings?(): void;
   openBatteryOptimizationSettings?(): void;
