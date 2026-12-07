@@ -2678,6 +2678,25 @@ export function MobileSettingsPanel({
                   </Row>
                 </Group>
 
+                <Group
+                  title="Third-Party Open-Source Attributions"
+                  hint="Compatible architecture and safeguards adapted with required attribution."
+                >
+                  <Row
+                    label="MARK LVIII (58) — JARVIS"
+                    description="By FatihMakes · Licensed under CC BY-NC 4.0 (Non-Commercial Attribution). Referenced for dependency-ordered multi-file autonomous builds, secret/config safeguards, reversible undo snapshots, citation checks, and HUD telemetry ring design."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl('https://github.com/FatihMakes/Mark-LVIII')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                    >
+                      <span>GitHub</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </Row>
+                </Group>
+
                 {actionHint && <Note>{actionHint}</Note>}
                 <Note tone="warn">
                   <AlertTriangle size={12} className="mr-1 inline" />

@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileCheck2,
+  Globe,
   ImagePlus,
   Loader2,
   Maximize2,
@@ -20,7 +22,11 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { extractWorkspaceOperations, type WorkspaceOperations } from './aiProtocol';
+import {
+  extractWorkspaceOperations,
+  type DeepResearchResult,
+  type WorkspaceOperations,
+} from './aiProtocol';
 import type {
   CodingMessage,
   ProposedFilePatch,
@@ -45,6 +51,11 @@ interface CodingAssistantPaneProps {
   hasSelection: boolean;
   hasDiagnostics: boolean;
   isMaximized?: boolean;
+  canUndo?: boolean;
+  undoLabel?: string;
+  researchLoading?: boolean;
+  researchResult?: DeepResearchResult | null;
+  researchError?: string | null;
   referenceImages?: ReferenceImageItem[];
   draftVoiceText?: string | null;
   onConsumeDraftVoiceText?: () => void;
@@ -62,6 +73,9 @@ interface CodingAssistantPaneProps {
   onUpdateModel: (model: string) => void;
   onDismissClarification: () => void;
   onRunQuickFix: () => void;
+  onUndoWorkspace?: () => void;
+  onRunResearch?: (query: string) => void;
+  onClearResearch?: () => void;
 }
 
 const QUICK_ACTIONS = [
@@ -115,6 +129,11 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   hasSelection,
   hasDiagnostics,
   isMaximized,
+  canUndo = false,
+  undoLabel = '',
+  researchLoading = false,
+  researchResult = null,
+  researchError = null,
   referenceImages = [],
   draftVoiceText,
   onConsumeDraftVoiceText,
@@ -132,6 +151,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   onUpdateModel,
   onDismissClarification,
   onRunQuickFix,
+  onUndoWorkspace,
+  onRunResearch,
+  onClearResearch,
 }) => {
   const [input, setInput] = useState('');
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
@@ -204,6 +226,19 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
             <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
           </select>
+
+          {canUndo && onUndoWorkspace && (
+            <button
+              type="button"
+              onClick={onUndoWorkspace}
+              title={undoLabel ? `Undo: ${undoLabel}` : 'Undo last AI edit'}
+              aria-label="Undo last AI edit"
+              className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-1.5 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+            >
+              <RotateCcw size={11} />
+              <span className="hidden sm:inline">Undo</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -344,6 +379,20 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             Fix Errors
           </button>
         )}
+        {onRunResearch && (
+          <button
+            type="button"
+            disabled={busy || researchLoading}
+            onClick={() => {
+              const q = input.trim() || lastUserPrompt || 'Best practices and up-to-date docs for this project stack';
+              onRunResearch(q);
+            }}
+            className="cyber-3d-btn inline-flex items-center gap-1 rounded-md border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-indigo-700 dark:text-indigo-200 shrink-0 disabled:opacity-40 cursor-pointer"
+          >
+            {researchLoading ? <Loader2 size={10} className="animate-spin" /> : <Globe size={10} />}
+            <span>Research</span>
+          </button>
+        )}
         {QUICK_ACTIONS.map((qa) => (
           <button
             key={qa.label}
@@ -361,6 +410,50 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           </button>
         ))}
       </div>
+
+      {(researchLoading || researchResult || researchError) && (
+        <div className="border-b border-indigo-500/30 bg-indigo-500/5 px-3 py-2 text-xs space-y-1.5 shrink-0 max-h-48 overflow-y-auto">
+          <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+            <span className="inline-flex items-center gap-1.5">
+              {researchLoading ? <Loader2 size={11} className="animate-spin" /> : <Globe size={11} />}
+              <span>{researchLoading ? 'Running Grounded Web Research...' : researchResult?.summary || 'Research Brief'}</span>
+            </span>
+            {onClearResearch && !researchLoading && (
+              <button
+                type="button"
+                onClick={onClearResearch}
+                className="text-slate-500 hover:text-rose-500 cursor-pointer"
+                aria-label="Close research brief"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          {researchError && <div className="text-[11px] font-mono text-rose-600 dark:text-rose-300">{researchError}</div>}
+          {researchResult?.report && (
+            <div className="whitespace-pre-wrap text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+              {researchResult.report}
+            </div>
+          )}
+          {researchResult?.sources && researchResult.sources.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {researchResult.sources.map((src) => (
+                <a
+                  key={src.index}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded border border-indigo-500/35 bg-white dark:bg-[#0d1424] px-2 py-0.5 text-[10px] font-mono text-indigo-700 dark:text-indigo-200 hover:border-cyan-500/50"
+                >
+                  <span>[{src.index}]</span>
+                  <span className="max-w-[140px] truncate">{src.title}</span>
+                  <ExternalLink size={9} />
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Chat Conversation Stream */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">

@@ -1400,10 +1400,11 @@ async function startServer() {
         `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
         "Workflow discipline:",
         "1. Understand complete requirements first: if a critical architectural detail or ambiguous request is missing clarity, ask 1–2 brief targeted questions before writing code; otherwise state a crisp 1-sentence plan and immediately generate the complete implementation.",
-        "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' placeholders).",
-        "3. Image-to-Code & UI Cloning: When the user attaches reference UI screenshots or photos, analyze the exact layout, typography, colors, spacing, components, and responsive behavior and reconstruct clean HTML/CSS/JS (or Android XML/Kotlin if requested) matching the visual structure. Be honest if proprietary branding, fonts, or stock photos are locally approximated.",
-        "4. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Kotlin, Python, Java, C, and C++ programs.",
-        "5. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.",
+        "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' or '// remaining code unchanged' placeholders).",
+        "3. Cross-file & config integrity: Ensure every import path, function signature, DOM selector, CSS class, and data key matches across all project files. Never silently drop existing keys from package.json/JSON/YAML/TOML files, and never modify protected secret files (.env, *.key, *.pem, credentials).",
+        "4. Image-to-Code & UI Cloning: When the user attaches reference UI screenshots or photos, analyze the exact layout, typography, colors, spacing, components, and responsive behavior and reconstruct clean HTML/CSS/JS (or Android XML/Kotlin if requested) matching the visual structure. Be honest if proprietary branding, fonts, or stock photos are locally approximated.",
+        "5. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Kotlin, Python, Java, C, and C++ programs.",
+        "6. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.",
         "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).",
         "Workspace mutation directives:",
         "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
@@ -1445,6 +1446,397 @@ async function startServer() {
     } catch (e: any) {
       logError(`CODING_STUDIO_CHAT_ERROR: ${redactSecrets(String(e?.message || e))}`);
       res.status(502).json({ error: redactSecrets(String(e?.message || "Coding Studio AI request failed.")) });
+    }
+  });
+
+  app.post("/api/coding-studio/autonomous-build", async (req, res) => {
+    const stripFences = (raw: string): string => {
+      let cleaned = String(raw || "")
+        .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "")
+        .trim();
+      cleaned = cleaned.replace(/^```[A-Za-z0-9+-]*\r?\n?/, "");
+      cleaned = cleaned.replace(/\r?\n?```\s*$/, "");
+      return cleaned.trim();
+    };
+    const isSecretProtectedFile = (rel: string): boolean =>
+      /(^|\/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks)|.*(secret|credential|password|passwd|token|api[_-]?keys?).*\.(json|ya?ml|toml|ini|cfg|conf|txt|env|properties|xml))$/i.test(
+        rel,
+      );
+
+    try {
+      const prompt = String(req.body?.prompt || "").trim().slice(0, 8000);
+      if (!prompt) {
+        return res.status(400).json({ error: "Build description is required." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({
+          error: "Gemini API key is not configured on the preview server. Configure it in DARK MASK AI Settings.",
+        });
+      }
+
+      const existingFiles = Array.isArray(req.body?.files) ? req.body.files.slice(0, 60) : [];
+      const existingMap = new Map<string, string>();
+      for (const f of existingFiles) {
+        const p = String(f?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (p && !p.includes("..") && !isSecretProtectedFile(p)) {
+          existingMap.set(p, String(f?.content || "").slice(0, 24_000));
+        }
+      }
+
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("X-Accel-Buffering", "no");
+
+      const sendEvent = (obj: Record<string, unknown>) => {
+        if (!res.writableEnded) {
+          res.write(`${JSON.stringify(obj)}\n`);
+        }
+      };
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      const fileTreeList = Array.from(existingMap.entries())
+        .map(([p, c]) => `- ${p} (${c.length}B)`)
+        .join("\n");
+
+      sendEvent({ type: "phase", phase: "planning", message: "Designing dependency-ordered project architecture..." });
+
+      const planResp = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: [
+          `Request: ${prompt}`,
+          fileTreeList ? `Existing workspace files:\n${fileTreeList}` : "Empty starter workspace.",
+        ].join("\n\n"),
+        config: {
+          systemInstruction: [
+            "You are DARK MASK AI Autonomous Software Architect (inspired by MARK LVIII dependency-ordered planner).",
+            "Return ONLY a JSON object describing the minimal, complete set of files to create or update.",
+            "Rules:",
+            "1. Order files by dependency — shared modules/styles/configs first, entry files (index.html, main.py, app.js) last.",
+            "2. Never rename or delete existing user files, and never target secret files (.env, *.key, credentials).",
+            "3. Maximum 7 files in one build pass. Use clean forward-slash relative paths.",
+          ].join("\n"),
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              entryPoint: { type: Type.STRING },
+              files: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    path: { type: Type.STRING },
+                    action: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    imports: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: ["path", "action", "description"],
+                },
+              },
+            },
+            required: ["summary", "entryPoint", "files"],
+          },
+        },
+      });
+
+      const rawPlan = JSON.parse((planResp.text || "{}").trim()) as {
+        summary?: string;
+        entryPoint?: string;
+        files?: Array<{ path: string; action?: string; description?: string; imports?: string[] }>;
+      };
+
+      const plannedFiles = (Array.isArray(rawPlan.files) ? rawPlan.files : [])
+        .map((f) => ({
+          path: String(f.path || "").replace(/\\/g, "/").replace(/^\/+/, ""),
+          action: f.action === "create" ? "create" : "edit",
+          description: String(f.description || ""),
+          imports: Array.isArray(f.imports) ? f.imports.map(String) : [],
+        }))
+        .filter((f) => f.path && !f.path.includes("..") && !isSecretProtectedFile(f.path))
+        .slice(0, 7)
+        .sort((a, b) => a.imports.length - b.imports.length);
+
+      sendEvent({
+        type: "plan",
+        summary: String(rawPlan.summary || "Executing autonomous multi-file build."),
+        entryPoint: String(rawPlan.entryPoint || plannedFiles[plannedFiles.length - 1]?.path || "index.html"),
+        files: plannedFiles,
+      });
+
+      if (!plannedFiles.length) {
+        sendEvent({
+          type: "done",
+          ok: true,
+          summary: String(rawPlan.summary || "No file modifications were needed."),
+          files: [],
+          reviewProblems: [],
+        });
+        return res.end();
+      }
+
+      sendEvent({ type: "phase", phase: "writing", message: `Synthesizing ${plannedFiles.length} file(s) in dependency order...` });
+      const written: Record<string, string> = {};
+
+      for (const spec of plannedFiles) {
+        sendEvent({ type: "file_state", path: spec.path, state: "writing" });
+
+        const alreadyWrittenContext = Object.entries(written)
+          .map(([p, text]) => `=== ${p} (ALREADY WRITTEN — match exact exports, IDs, selectors & keys) ===\n${text.slice(0, 8000)}`)
+          .join("\n\n");
+
+        const existingContent = existingMap.get(spec.path) || "";
+        const writerPrompt = [
+          `Overall goal: ${prompt}`,
+          `Target file: ${spec.path} (${spec.action})`,
+          `Purpose: ${spec.description}`,
+          spec.imports.length ? `Imports/Dependencies: ${spec.imports.join(", ")}` : "",
+          alreadyWrittenContext ? `\nWritten sibling modules:\n${alreadyWrittenContext}` : "",
+          existingContent ? `\nExisting content of ${spec.path}:\n${existingContent.slice(0, 12_000)}` : "",
+          "Output ONLY the complete raw file content with ZERO markdown fences, ZERO commentary, and ZERO '...rest unchanged' placeholders.",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const writeResp = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: writerPrompt,
+          config: {
+            systemInstruction:
+              "You are a senior full-stack developer writing one complete, self-contained file. Never output triple backticks or placeholders.",
+            maxOutputTokens: 8192,
+          },
+        });
+        const code = stripFences(writeResp.text || "");
+        if (code) {
+          written[spec.path] = code;
+          sendEvent({ type: "file_state", path: spec.path, state: "done", bytes: code.length });
+        } else {
+          sendEvent({ type: "file_state", path: spec.path, state: "failed" });
+        }
+      }
+
+      // Cross-file consistency review pass (adapted from Mark-LVIII _review_cross_file_consistency)
+      const reviewTargets = Object.keys(written);
+      const reviewProblems: Array<{ path: string; problem: string }> = [];
+      if (reviewTargets.length > 1) {
+        sendEvent({ type: "phase", phase: "reviewing", message: "Running cross-file import, DOM selector & API consistency audit..." });
+        const reviewBundle = reviewTargets
+          .map((p) => `=== ${p} ===\n${written[p].slice(0, 9000)}`)
+          .join("\n\n");
+
+        try {
+          const revResp = await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: `Request: ${prompt}\n\n${reviewBundle}`,
+            config: {
+              systemInstruction:
+                "Check ONLY whether these files work together cleanly: matching relative paths, DOM IDs/classes, imports/exports, function signatures, and JSON/config keys. Report actual mismatches in JSON.",
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  problems: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        path: { type: Type.STRING },
+                        problem: { type: Type.STRING },
+                      },
+                      required: ["path", "problem"],
+                    },
+                  },
+                },
+                required: ["problems"],
+              },
+            },
+          });
+          const revParsed = JSON.parse((revResp.text || "{}").trim()) as {
+            problems?: Array<{ path: string; problem: string }>;
+          };
+          for (const item of revParsed.problems || []) {
+            if (item?.path && written[item.path] && item?.problem) {
+              reviewProblems.push({ path: item.path, problem: item.problem });
+            }
+          }
+        } catch {
+          /* skip review failure gracefully */
+        }
+
+        if (reviewProblems.length > 0) {
+          sendEvent({ type: "phase", phase: "fixing", message: `Fixing ${reviewProblems.length} cross-file mismatch(es)...` });
+          for (const prob of reviewProblems.slice(0, 4)) {
+            sendEvent({ type: "file_state", path: prob.path, state: "fixing" });
+            const fixResp = await ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: [
+                `Fix this cross-file issue in ${prob.path}: ${prob.problem}`,
+                `Current ${prob.path}:\n${written[prob.path]}`,
+                Object.entries(written)
+                  .filter(([k]) => k !== prob.path)
+                  .map(([k, v]) => `Sibling ${k}:\n${v.slice(0, 5000)}`)
+                  .join("\n\n"),
+                "Return ONLY complete corrected raw code for this file without markdown fences.",
+              ].join("\n\n"),
+              config: { maxOutputTokens: 8192 },
+            });
+            const fixedCode = stripFences(fixResp.text || "");
+            if (fixedCode) {
+              written[prob.path] = fixedCode;
+              sendEvent({ type: "file_state", path: prob.path, state: "done", bytes: fixedCode.length });
+            }
+          }
+        }
+      }
+
+      const finalFiles = Object.entries(written).map(([filePath, content]) => ({
+        path: filePath,
+        content,
+      }));
+      sendEvent({
+        type: "done",
+        ok: true,
+        summary: String(rawPlan.summary || `Generated ${finalFiles.length} file(s).`),
+        files: finalFiles,
+        reviewProblems,
+      });
+      res.end();
+    } catch (e: any) {
+      logError(`CODING_AUTONOMOUS_BUILD_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      const msg = redactSecrets(String(e?.message || "Autonomous build failed."));
+      if (!res.headersSent) {
+        return res.status(502).json({ ok: false, error: msg });
+      }
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify({ type: "error", error: msg })}\n`);
+        res.end();
+      }
+    }
+  });
+
+  app.post("/api/coding-studio/deep-research", async (req, res) => {
+    try {
+      const mode = String(req.body?.mode || "review").trim().toLowerCase() === "research" ? "research" : "review";
+      const query = String(req.body?.query || "").trim().slice(0, 4000);
+      const context = String(req.body?.context || "").trim().slice(0, 38_000);
+      if (!query && mode === "research") {
+        return res.status(400).json({ error: "Research query is required." });
+      }
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        return res.status(401).json({
+          error: "Gemini API key is not configured on the preview server. Configure it in DARK MASK AI Settings.",
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
+      if (mode === "review") {
+        const reviewResp = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: [
+            context ? `[WORKSPACE]\n${context}` : "",
+            query ? `[FOCUS]\n${query}` : "Perform a structured principal-engineer code quality, security, and bug audit across all files.",
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          config: {
+            systemInstruction:
+              "You are DARK MASK AI Structured Code Reviewer (inspired by MARK LVIII). Return crisp actionable JSON findings with exact file paths, line numbers, severity (critical|warning|info), concrete issue, and fixHint.",
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: { type: Type.STRING },
+                findings: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      path: { type: Type.STRING },
+                      line: { type: Type.INTEGER },
+                      severity: { type: Type.STRING },
+                      issue: { type: Type.STRING },
+                      fixHint: { type: Type.STRING },
+                    },
+                    required: ["path", "severity", "issue", "fixHint"],
+                  },
+                },
+              },
+              required: ["summary", "findings"],
+            },
+          },
+        });
+        const parsed = JSON.parse((reviewResp.text || "{}").trim()) as {
+          summary?: string;
+          findings?: Array<{ path: string; line?: number; severity: string; issue: string; fixHint: string }>;
+        };
+        return res.json({
+          ok: true,
+          mode: "review",
+          summary: String(parsed.summary || "Code audit complete."),
+          findings: Array.isArray(parsed.findings) ? parsed.findings.slice(0, 20) : [],
+        });
+      }
+
+      // Citation-verified deep research (Mark-LVIII fix_citations discipline)
+      const researchResp = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: `${context ? `Workspace Context:\n${context.slice(0, 6000)}\n\n` : ""}Research Question:\n${query}`,
+        config: {
+          tools: [{ googleSearch: {} }],
+          systemInstruction:
+            "You are DARK MASK AI Technical Researcher. Ground answers in verified web search sources. Cite sources inline using [1], [2] matching real grounding chunks; never invent citation numbers or URLs.",
+          maxOutputTokens: 4096,
+        },
+      });
+
+      const rawChunks =
+        (researchResp.candidates?.[0] as any)?.groundingMetadata?.groundingChunks || [];
+      const sources: Array<{ index: number; title: string; url: string }> = [];
+      for (const ch of rawChunks) {
+        const uri = ch?.web?.uri;
+        if (typeof uri === "string" && /^https?:\/\//i.test(uri)) {
+          sources.push({
+            index: sources.length + 1,
+            title: String(ch?.web?.title || uri).slice(0, 120),
+            url: uri,
+          });
+        }
+      }
+      const validSet = new Set(sources.map((s) => s.index));
+      const sanitizedReport = String(researchResp.text || "").replace(
+        /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g,
+        (_full, inner: string) => {
+          const checked = inner
+            .split(",")
+            .map((p) => {
+              const n = Number(p.trim());
+              return Number.isInteger(n) && validSet.has(n) ? p.trim() : "?";
+            });
+          return `[${checked.join(", ")}]`;
+        },
+      );
+
+      return res.json({
+        ok: true,
+        mode: "research",
+        summary: `Verified technical brief (${sources.length} cited source${sources.length === 1 ? "" : "s"}).`,
+        report: sanitizedReport.trim(),
+        sources,
+      });
+    } catch (e: any) {
+      logError(`CODING_DEEP_RESEARCH_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      return res.status(502).json({ ok: false, error: redactSecrets(String(e?.message || "Deep research failed.")) });
     }
   });
 

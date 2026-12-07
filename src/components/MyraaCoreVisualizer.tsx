@@ -108,6 +108,7 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
   const [webglFailed, setWebglFailed] = useState(false);
   const [internalExploded, setInternalExploded] = useState(false);
   const [resetNonce, setResetNonce] = useState(0);
+  const [hudScene, setHudScene] = useState<"grid" | "hex" | "stars">("grid");
 
   const isExploded = controlledExploded ?? internalExploded;
   const setExploded = useCallback(
@@ -552,9 +553,27 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     return "ready";
   }, [statusLabel, characterState, state]);
 
+  const hudArcColor =
+    state === "listening"
+      ? "#10b981"
+      : characterState === "talking" || characterState === "thinking"
+        ? "#f59e0b"
+        : isDarkMode
+          ? "#22d3ee"
+          : "#0284c7";
+
+  const hudArcDash =
+    characterState === "talking"
+      ? "280 565"
+      : state === "listening"
+        ? "220 565"
+        : isExploded
+          ? "360 565"
+          : "155 565";
+
   return (
     <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden select-none">
-      {/* Subtle radial gold & cyan depth glow behind 3D reactor */}
+      {/* Subtle radial gold & cyan depth glow + Mark-LVIII HUD Arc Core bearing ring */}
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
         <div
           className={`w-[280px] h-[280px] sm:w-[400px] sm:h-[400px] rounded-full blur-[95px] transition-opacity duration-700 ${
@@ -563,6 +582,65 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
               : "bg-[radial-gradient(circle,rgba(2,132,199,0.15)_0%,rgba(217,119,6,0.1)_48%,transparent_75%)] opacity-80"
           }`}
         />
+        <svg
+          viewBox="0 0 400 400"
+          aria-hidden="true"
+          className="absolute inset-0 h-full w-full opacity-65"
+        >
+          <defs>
+            <pattern id="arcHudGrid" width="26" height="26" patternUnits="userSpaceOnUse">
+              <path
+                d="M 26 0 L 0 0 0 26"
+                fill="none"
+                stroke={isDarkMode ? "rgba(34,211,238,0.06)" : "rgba(15,23,42,0.05)"}
+                strokeWidth="0.7"
+              />
+            </pattern>
+            <pattern id="arcHudHex" width="28" height="24" patternUnits="userSpaceOnUse">
+              <polygon
+                points="14,1 27,7 27,17 14,23 1,17 1,7"
+                fill="none"
+                stroke={isDarkMode ? "rgba(217,155,38,0.08)" : "rgba(15,23,42,0.06)"}
+                strokeWidth="0.7"
+              />
+            </pattern>
+          </defs>
+          {hudScene === "grid" && <rect width="400" height="400" fill="url(#arcHudGrid)" />}
+          {hudScene === "hex" && <rect width="400" height="400" fill="url(#arcHudHex)" />}
+          {hudScene === "stars" &&
+            [
+              [40, 48], [94, 34], [312, 42], [358, 72], [58, 326], [118, 362],
+              [298, 344], [352, 294], [24, 184], [374, 212], [188, 22], [220, 376],
+            ].map(([sx, sy], idx) => (
+              <circle
+                key={idx}
+                cx={sx}
+                cy={sy}
+                r={idx % 2 === 0 ? 1.4 : 0.9}
+                fill={isDarkMode ? "rgba(165,243,252,0.42)" : "rgba(2,132,199,0.35)"}
+              />
+            ))}
+          <circle
+            cx="200"
+            cy="194"
+            r="142"
+            fill="none"
+            stroke={isDarkMode ? "rgba(34,211,238,0.16)" : "rgba(2,132,199,0.16)"}
+            strokeWidth="0.9"
+            strokeDasharray="2 7"
+          />
+          <circle
+            cx="200"
+            cy="194"
+            r="152"
+            fill="none"
+            stroke={hudArcColor}
+            strokeOpacity="0.48"
+            strokeWidth="2"
+            strokeDasharray={hudArcDash}
+            transform="rotate(-90 200 194)"
+          />
+        </svg>
       </div>
 
       {/* Top-left crisp core specification panel (Video 2 inspired, solid/alpha no blur over WebGL) */}
@@ -675,6 +753,18 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
           >
             <RotateCcw size={11} />
             <span className="hidden sm:inline">RESET</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setHudScene((cur) => (cur === "grid" ? "hex" : cur === "hex" ? "stars" : "grid"))
+            }
+            aria-label="Switch HUD background pattern"
+            title="Switch HUD Backdrop (Grid / Hex / Stars)"
+            className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
+          >
+            {hudScene}
           </button>
         </div>
 

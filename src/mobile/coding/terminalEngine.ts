@@ -27,6 +27,7 @@ export interface TerminalCommandResult {
   nextProject?: StudioProject;
   clearTerminal?: boolean;
   openFilePath?: string;
+  triggerUndo?: boolean;
   exitCode?: number;
   durationMs?: number;
 }
@@ -228,6 +229,15 @@ export async function runTerminalCommand(
     return { entries: [], nextCwd: cwd, clearTerminal: true };
   }
 
+  if (cmd === 'undo' || cmd === 'rollback') {
+    return {
+      nextCwd: cwd,
+      triggerUndo: true,
+      exitCode: 0,
+      entries: [{ kind: 'info', text: 'Reverting last AI/workspace snapshot...' }],
+    };
+  }
+
   if (cmd === 'help') {
     return {
       nextCwd: cwd,
@@ -240,6 +250,7 @@ export async function runTerminalCommand(
             '  ls / cd / pwd / cat / touch / mkdir / mv / rm / grep / find',
             '  check [file]          Run syntax & structural checks on files',
             '  lint / debug          Scan entire workspace for errors & warnings',
+            '  undo                  Revert last AI/workspace edit snapshot cleanly',
             '  pkg install <tool>    Track Android Termux toolchain (python, nodejs, git, php, openjdk-17)',
             '  pkg ls / pkg update   Inspect or refresh declared Termux packages',
             '  npm install <pkg>     Add ESM dependency to package.json (live in Preview)',

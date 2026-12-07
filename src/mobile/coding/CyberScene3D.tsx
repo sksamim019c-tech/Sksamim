@@ -10,10 +10,15 @@ export type CyberSceneMode =
   | 'error'
   | 'success';
 
+export type CyberHudBackdrop = 'grid' | 'hex' | 'stars';
+
 interface CyberScene3DProps {
   mode: CyberSceneMode;
   voiceLevel?: number;
   compact?: boolean;
+  hudBackdrop?: CyberHudBackdrop;
+  fileCount?: number;
+  errorCount?: number;
   className?: string;
 }
 
@@ -55,6 +60,9 @@ export const CyberScene3D: React.FC<CyberScene3DProps> = ({
   mode,
   voiceLevel = 0,
   compact = false,
+  hudBackdrop = 'grid',
+  fileCount,
+  errorCount,
   className = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -528,14 +536,107 @@ export const CyberScene3D: React.FC<CyberScene3DProps> = ({
     );
   }
 
+  const ringStroke =
+    mode === 'voice-listening'
+      ? '#10b981'
+      : mode === 'voice-speaking' || mode === 'generating'
+        ? '#f59e0b'
+        : mode === 'error'
+          ? '#fb7185'
+          : '#22d3ee';
+
+  const ringSweepDeg = Math.round(
+    mode === 'generating'
+      ? 280
+      : mode === 'voice-listening' || mode === 'voice-speaking'
+        ? 110 + Math.min(1, voiceLevel || 0) * 210
+        : mode === 'error'
+          ? 320
+          : 155,
+  );
+
   return (
     <div
-      ref={containerRef}
-      data-allow-3d-touch="true"
-      aria-label="3D Cyber Neural Engine"
       className={`relative w-full overflow-hidden rounded-xl border border-cyan-500/30 bg-[#030712] ${
         compact ? 'h-40 sm:h-48' : 'h-60 sm:h-72'
       } ${className}`}
-    />
+    >
+      {/* Mark-LVIII HUD Backdrop Pattern (grid | hex | stars) & Bearing Reticle Overlay */}
+      <svg
+        viewBox="0 0 320 200"
+        preserveAspectRatio="xMidYMid slice"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full z-10 opacity-75"
+      >
+        <defs>
+          <pattern id="cyberHudGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+            <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(34,211,238,0.08)" strokeWidth="0.6" />
+          </pattern>
+          <pattern id="cyberHudHex" width="24" height="21" patternUnits="userSpaceOnUse">
+            <polygon
+              points="12,1 23,6 23,15 12,20 1,15 1,6"
+              fill="none"
+              stroke="rgba(56,189,248,0.1)"
+              strokeWidth="0.6"
+            />
+          </pattern>
+        </defs>
+        {hudBackdrop === 'grid' && <rect width="320" height="200" fill="url(#cyberHudGrid)" />}
+        {hudBackdrop === 'hex' && <rect width="320" height="200" fill="url(#cyberHudHex)" />}
+        {hudBackdrop === 'stars' &&
+          [
+            [26, 22], [68, 44], [112, 18], [218, 28], [272, 48], [294, 24],
+            [42, 146], [88, 174], [244, 168], [286, 134], [18, 92], [302, 86],
+          ].map(([sx, sy], idx) => (
+            <circle key={idx} cx={sx} cy={sy} r={idx % 3 === 0 ? 1.2 : 0.7} fill="rgba(165,243,252,0.45)" />
+          ))}
+
+        {/* Corner Brackets */}
+        <path d="M8,20 L8,8 L20,8" fill="none" stroke={ringStroke} strokeOpacity="0.65" strokeWidth="1.2" />
+        <path d="M300,8 L312,8 L312,20" fill="none" stroke={ringStroke} strokeOpacity="0.65" strokeWidth="1.2" />
+        <path d="M8,180 L8,192 L20,192" fill="none" stroke={ringStroke} strokeOpacity="0.65" strokeWidth="1.2" />
+        <path d="M300,192 L312,192 L312,180" fill="none" stroke={ringStroke} strokeOpacity="0.65" strokeWidth="1.2" />
+
+        {/* Outer Bearing Ring + Dynamic Telemetry Arc */}
+        <circle
+          cx="160"
+          cy="100"
+          r="76"
+          fill="none"
+          stroke="rgba(34,211,238,0.18)"
+          strokeWidth="0.8"
+          strokeDasharray="3 5"
+        />
+        <circle
+          cx="160"
+          cy="100"
+          r="82"
+          fill="none"
+          stroke={ringStroke}
+          strokeOpacity="0.6"
+          strokeWidth="1.8"
+          strokeDasharray={`${Math.round((ringSweepDeg / 360) * 515)} 515`}
+          transform="rotate(-90 160 100)"
+        />
+      </svg>
+
+      {(typeof fileCount === 'number' || typeof errorCount === 'number') && (
+        <div className="pointer-events-none absolute top-2 left-2.5 z-20 flex items-center gap-2 font-mono text-[9px] uppercase tracking-wider text-cyan-200/85 tabular-nums">
+          {typeof fileCount === 'number' && <span>{fileCount} Files</span>}
+          {typeof errorCount === 'number' && (
+            <span className={errorCount > 0 ? 'text-rose-300' : 'text-emerald-300'}>
+              {errorCount} Err
+            </span>
+          )}
+        </div>
+      )}
+
+      <div
+        ref={containerRef}
+        data-allow-3d-touch="true"
+        aria-label="3D Cyber Neural Engine"
+        className="relative z-0 h-full w-full"
+      />
+    </div>
   );
 };

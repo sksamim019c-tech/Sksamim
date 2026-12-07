@@ -1,4 +1,9 @@
 import { getMobileBridge } from '../mobileTypes';
+import {
+  buildProjectBriefSummary,
+  isProtectedPath,
+  validatePatchSafety,
+} from './codeChecks';
 import { analyzeCodeDiagnostics } from './diagnostics';
 import {
   createStarterProject,
@@ -39,6 +44,7 @@ export function buildWorkspaceContext(
 
   const parts: string[] = [
     `Project: ${project.name} (template: ${project.template}, totalFiles: ${files.length})`,
+    buildProjectBriefSummary(project),
     `Files:\n${fileTree || '(empty project)'}`,
   ];
 
@@ -231,6 +237,7 @@ export function applyWorkspaceOperations(
   let activePath = updated.activePath;
 
   for (const ren of ops.renames) {
+    if (isProtectedPath(ren.from).protected || isProtectedPath(ren.to).protected) continue;
     if (nodes.some((n) => n.path === ren.from)) {
       nodes = renameVirtualNode(nodes, ren.from, ren.to);
       openPaths = openPaths.map((p) => (p === ren.from ? ren.to : p));
@@ -239,6 +246,7 @@ export function applyWorkspaceOperations(
   }
 
   for (const del of ops.deletes) {
+    if (isProtectedPath(del).protected) continue;
     if (nodes.some((n) => n.path === del)) {
       nodes = deleteVirtualNode(nodes, del);
       const prefix = `${del}/`;
@@ -273,11 +281,12 @@ export function applyPatchesToProject(
   project: StudioProject,
   patches: ProposedFilePatch[],
 ): StudioProject {
+  const { accepted } = validatePatchSafety(project, patches);
   let nodes = [...project.nodes];
   const openPaths = [...project.openPaths];
   let lastPath = project.activePath;
 
-  for (const patch of patches) {
+  for (const patch of accepted) {
     const safePath = normalizeVirtualPath(patch.path);
     if (!safePath) continue;
     nodes = upsertVirtualNode(nodes, safePath, 'file', patch.content);
@@ -382,7 +391,15 @@ export async function executeOfficeWorkspaceAction(
     if (operation === 'write_file') {
       const safePath = normalizeVirtualPath(String(args?.path || ''));
       if (!safePath) return { ok: false, error: 'File path is required for write_file.' };
+      const prot = isProtectedPath(safePath);
+      if (prot.protected) return { ok: false, error: prot.reason };
       const content = String(args?.content ?? '');
+      const safety = validatePatchSafety(project, [
+        { path: safePath, language: inferLanguageFromPath(safePath), content },
+      ]);
+      if (safety.blocked.length > 0) {
+        return { ok: false, error: safety.blocked[0].reason };
+      }
       const nextNodes = upsertVirtualNode(project.nodes, safePath, 'file', content);
       const nextOpen = project.openPaths.includes(safePath)
         ? project.openPaths
@@ -410,6 +427,8 @@ export async function executeOfficeWorkspaceAction(
 
     if (operation === 'delete_file') {
       const safePath = normalizeVirtualPath(String(args?.path || ''));
+      const prot = isProtectedPath(safePath);
+      if (prot.protected) return { ok: false, error: prot.reason };
       if (!safePath || !project.nodes.some((n) => n.path === safePath)) {
         return { ok: false, error: `Path "${safePath}" not found.` };
       }
@@ -430,6 +449,9 @@ export async function executeOfficeWorkspaceAction(
     if (operation === 'rename_file') {
       const oldPath = normalizeVirtualPath(String(args?.path || ''));
       const newPath = normalizeVirtualPath(String(args?.new_path || ''));
+      if (isProtectedPath(oldPath).protected || isProtectedPath(newPath).protected) {
+        return { ok: false, error: 'Protected secret/credential files cannot be renamed.' };
+      }
       const nextNodes = renameVirtualNode(project.nodes, oldPath, newPath);
       const nextOpen = project.openPaths.map((p) => (p === oldPath ? newPath : p));
       hooks.setProject(
@@ -704,3 +726,171 @@ export async function resolveNaturalLanguageWorkspaceAction(
   }
   return { action: 'chat_or_code', explanation: '' };
 }
+
+export interface AutonomousBuildPlanFile {
+  path: string;
+  action: 'create' | 'edit';
+  description: string;
+  imports?: string[];
+}
+
+export type AutonomousBuildEvent =
+  | { type: 'phase'; phase: string; message: string }
+  | { type: 'plan'; summary: string; entryPoint: string; files: AutonomousBuildPlanFile[] }
+  | {
+      type: 'file_state';
+      path: string;
+      state: 'waiting' | 'writing' | 'done' | 'fixing' | 'failed';
+      bytes?: number;
+    }
+  | {
+      type: 'done';
+      ok: boolean;
+      summary: string;
+      files: Array<{ path: string; content: string }>;
+      reviewProblems: Array<{ path: string; problem: string }>;
+    }
+  | { type: 'error'; error: string };
+
+export async function requestAutonomousBuild(params: {
+  prompt: string;
+  project: StudioProject;
+  onEvent?: (ev: AutonomousBuildEvent) => void;
+  signal?: AbortSignal;
+}): Promise<{
+  summary: string;
+  files: ProposedFilePatch[];
+  reviewProblems: Array<{ path: string; problem: string }>;
+}> {
+  const existingFiles = params.project.nodes
+    .filter((n) => n.kind === 'file' && !n.path.startsWith('dist/') && !isProtectedPath(n.path).protected)
+    .slice(0, 60)
+    .map((n) => ({ path: n.path, content: (n.content || '').slice(0, 24_000) }));
+
+  const resp = await fetch('/api/coding-studio/autonomous-build', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: params.signal,
+    body: JSON.stringify({
+      prompt: params.prompt,
+      files: existingFiles,
+    }),
+  });
+
+  if (!resp.ok) {
+    const payload = await resp.json().catch(() => ({}));
+    throw new Error(payload?.error || `Autonomous build failed (HTTP ${resp.status}).`);
+  }
+
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    throw new Error('Streaming response unavailable for autonomous build.');
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalDone: Extract<AutonomousBuildEvent, { type: 'done' }> | null = null;
+  let errorMsg = '';
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const ev = JSON.parse(trimmed) as AutonomousBuildEvent;
+      params.onEvent?.(ev);
+      if (ev.type === 'done') finalDone = ev;
+      if (ev.type === 'error') errorMsg = ev.error || 'Autonomous build failed.';
+    } catch {
+      /* ignore partial line */
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl = buffer.indexOf('\n');
+    while (nl !== -1) {
+      processLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+      nl = buffer.indexOf('\n');
+    }
+  }
+  if (buffer.trim()) {
+    processLine(buffer);
+  }
+
+  if (errorMsg) {
+    throw new Error(errorMsg);
+  }
+  if (!finalDone) {
+    throw new Error('Autonomous build stream ended without completion payload.');
+  }
+
+  const patches: ProposedFilePatch[] = [];
+  for (const f of finalDone.files || []) {
+    try {
+      const cleanPath = normalizeVirtualPath(f.path);
+      if (!cleanPath || isProtectedPath(cleanPath).protected) continue;
+      patches.push({
+        path: cleanPath,
+        language: inferLanguageFromPath(cleanPath),
+        content: String(f.content || ''),
+      });
+    } catch {
+      /* skip invalid path */
+    }
+  }
+
+  return {
+    summary: finalDone.summary || `Generated ${patches.length} file(s).`,
+    files: patches,
+    reviewProblems: Array.isArray(finalDone.reviewProblems) ? finalDone.reviewProblems : [],
+  };
+}
+
+export interface CodeReviewFinding {
+  path: string;
+  line?: number;
+  severity: string;
+  issue: string;
+  fixHint: string;
+}
+
+export interface DeepResearchResult {
+  mode: 'review' | 'research';
+  summary: string;
+  findings?: CodeReviewFinding[];
+  report?: string;
+  sources?: Array<{ index: number; title: string; url: string }>;
+}
+
+export async function requestDeepResearchOrReview(params: {
+  mode: 'review' | 'research';
+  query: string;
+  project: StudioProject;
+  runtimeLogs?: string[];
+}): Promise<DeepResearchResult> {
+  const context = buildWorkspaceContext(params.project, '', [], params.runtimeLogs || []);
+  const resp = await fetch('/api/coding-studio/deep-research', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: params.mode,
+      query: params.query,
+      context,
+    }),
+  });
+  const payload = await resp.json().catch(() => ({}));
+  if (!resp.ok || !payload?.ok) {
+    throw new Error(payload?.error || `Request failed (HTTP ${resp.status}).`);
+  }
+  return {
+    mode: payload.mode === 'research' ? 'research' : 'review',
+    summary: String(payload.summary || ''),
+    findings: Array.isArray(payload.findings) ? payload.findings : [],
+    report: typeof payload.report === 'string' ? payload.report : undefined,
+    sources: Array.isArray(payload.sources) ? payload.sources : [],
+  };
+}
+

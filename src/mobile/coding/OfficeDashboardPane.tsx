@@ -2,20 +2,24 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Bot,
   Box,
+  CheckCircle2,
   Code2,
   Download,
   EyeOff,
   FileCode2,
   FolderUp,
   Globe,
+  Loader2,
   Package,
   PhoneCall,
   Plus,
+  RotateCcw,
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { CyberScene3D, type CyberSceneMode } from './CyberScene3D';
+import { CyberScene3D, type CyberHudBackdrop, type CyberSceneMode } from './CyberScene3D';
 import { analyzeCodeDiagnostics } from './diagnostics';
 import type {
   OfficeSectionId,
@@ -25,14 +29,36 @@ import type {
 } from './types';
 import { parsePackageDependencies } from './zipService';
 
+export interface AutoBuildPanelState {
+  running: boolean;
+  phase: string;
+  message: string;
+  summary: string;
+  files: Array<{
+    path: string;
+    action: string;
+    state: 'waiting' | 'writing' | 'done' | 'fixing' | 'failed';
+    bytes?: number;
+  }>;
+  reviewProblems: Array<{ path: string; problem: string }>;
+  error: string | null;
+}
+
 interface OfficeDashboardPaneProps {
   projects: StudioProject[];
   activeProject: StudioProject;
   runtimeLogs: PreviewConsoleLine[];
   aiBusy: boolean;
+  hudBackdrop: CyberHudBackdrop;
+  canUndo: boolean;
+  undoLabel: string;
+  autoBuildState: AutoBuildPanelState;
+  onChangeHudBackdrop: (backdrop: CyberHudBackdrop) => void;
+  onUndoWorkspace: () => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, template: ProjectTemplateId) => void;
   onBuildWithAi: (prompt: string) => void;
+  onAutonomousBuild: (prompt: string) => void;
   onNavigateSection: (section: OfficeSectionId) => void;
   onImportFiles: (files: FileList, inspectAfterUpload: boolean) => void;
   onImportZip: (file: File, inspectAfterUpload: boolean) => void;
@@ -120,9 +146,16 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
   activeProject,
   runtimeLogs,
   aiBusy,
+  hudBackdrop,
+  canUndo,
+  undoLabel,
+  autoBuildState,
+  onChangeHudBackdrop,
+  onUndoWorkspace,
   onSelectProject,
   onCreateProject,
   onBuildWithAi,
+  onAutonomousBuild,
   onNavigateSection,
   onImportFiles,
   onImportZip,
@@ -131,6 +164,7 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
 }) => {
   const [aiPrompt, setAiPrompt] = useState('');
   const [inspectAfterUpload, setInspectAfterUpload] = useState(true);
+  const [useAutonomousAgent, setUseAutonomousAgent] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [showCyberStage, setShowCyberStage] = useState(true);
 
@@ -171,10 +205,14 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
     const trimmed = aiPrompt.trim();
     if (!trimmed) return;
     setAiPrompt('');
-    onBuildWithAi(trimmed);
+    if (useAutonomousAgent) {
+      onAutonomousBuild(trimmed);
+    } else {
+      onBuildWithAi(trimmed);
+    }
   };
 
-  const cyberMode: CyberSceneMode = aiBusy
+  const cyberMode: CyberSceneMode = aiBusy || autoBuildState.running
     ? 'generating'
     : stats.errors > 0 || stats.runtimeErrors > 0
       ? 'error'
@@ -253,14 +291,32 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
 
             {showCyberStage && (
               <div className="lg:col-span-5 space-y-1.5">
-                <CyberScene3D mode={cyberMode} />
-                <div className="flex items-center justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:text-cyan-300/80 tabular-nums">
+                <CyberScene3D
+                  mode={cyberMode}
+                  hudBackdrop={hudBackdrop}
+                  fileCount={stats.filesCount}
+                  errorCount={stats.errors}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:text-cyan-300/80 tabular-nums">
                   <span>
                     ENGINE · {cyberMode === 'generating' ? 'SYNTHESIZING CODE' : cyberMode === 'error' ? 'DIAGNOSTIC ALERT' : 'NEURAL STANDBY'}
                   </span>
-                  <span>
-                    {stats.filesCount} FILES · {stats.errors} ERR
-                  </span>
+                  <div className="flex items-center gap-1" role="group" aria-label="3D HUD backdrop style">
+                    {(['grid', 'hex', 'stars'] as const).map((bg) => (
+                      <button
+                        key={bg}
+                        type="button"
+                        onClick={() => onChangeHudBackdrop(bg)}
+                        className={`rounded border px-1.5 py-0.5 text-[9px] font-mono uppercase cursor-pointer ${
+                          hudBackdrop === bg
+                            ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 font-bold'
+                            : 'border-slate-300 dark:border-white/15 text-slate-500 dark:text-slate-400 hover:border-cyan-500/40'
+                        }`}
+                      >
+                        {bg}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -340,9 +396,24 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
         {/* AI Natural-Language Project Builder + Upload & Inspect */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Sparkles size={16} className="text-cyan-500" />
-              <h3 className="font-display text-sm font-bold">Ask AI to Build or Upgrade Any Project</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bot size={16} className="text-cyan-500" />
+                <h3 className="font-display text-sm font-bold">Ask AI to Build or Upgrade Any Project</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {canUndo && (
+                  <button
+                    type="button"
+                    onClick={onUndoWorkspace}
+                    title={undoLabel ? `Undo: ${undoLabel}` : 'Undo last AI change'}
+                    className="cyber-3d-btn inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1 text-[10px] font-mono font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-500/22 cursor-pointer"
+                  >
+                    <RotateCcw size={11} />
+                    <span>Undo Last AI Edit</span>
+                  </button>
+                )}
+              </div>
             </div>
             <form onSubmit={handleAiBuildSubmit} className="space-y-2.5">
               <textarea
@@ -353,27 +424,95 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
                 className="w-full rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0b1220] p-3 text-xs outline-none focus:border-cyan-500"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  Generates multi-file updates ready to apply cleanly
-                </span>
+                <label className="flex items-center gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useAutonomousAgent}
+                    onChange={(e) => setUseAutonomousAgent(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  <span>Autonomous Multi-File Agent (Plan → Write → Cross-Check)</span>
+                </label>
                 <button
                   type="submit"
-                  disabled={aiBusy || !aiPrompt.trim()}
+                  disabled={aiBusy || autoBuildState.running || !aiPrompt.trim()}
                   className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/18 px-4 text-xs font-mono font-bold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/28 disabled:opacity-40 cursor-pointer"
                 >
-                  <Sparkles size={14} />
-                  <span>{aiBusy ? 'Working...' : 'Build With AI'}</span>
+                  {autoBuildState.running ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  <span>
+                    {autoBuildState.running
+                      ? 'Building...'
+                      : aiBusy
+                        ? 'Working...'
+                        : useAutonomousAgent
+                          ? 'Auto Agent Build'
+                          : 'Build With AI'}
+                  </span>
                 </button>
               </div>
             </form>
+
+            {(autoBuildState.running || autoBuildState.files.length > 0 || autoBuildState.error) && (
+              <div className="rounded-xl border border-cyan-500/30 bg-slate-50 dark:bg-[#050a14] p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider">
+                  <span className="text-cyan-700 dark:text-cyan-300 font-bold">
+                    {autoBuildState.phase ? `PHASE: ${autoBuildState.phase}` : 'AGENT BUILD'}
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400 truncate">
+                    {autoBuildState.message}
+                  </span>
+                </div>
+                {autoBuildState.summary && (
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    {autoBuildState.summary}
+                  </p>
+                )}
+                {autoBuildState.files.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {autoBuildState.files.map((f) => (
+                      <div
+                        key={f.path}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a1120] px-2.5 py-1.5 font-mono text-[10px]"
+                      >
+                        <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                          {f.path}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 shrink-0 uppercase ${
+                            f.state === 'done'
+                              ? 'text-emerald-600 dark:text-emerald-300'
+                              : f.state === 'failed'
+                                ? 'text-rose-600 dark:text-rose-300'
+                                : f.state === 'fixing'
+                                  ? 'text-amber-600 dark:text-amber-300'
+                                  : 'text-cyan-600 dark:text-cyan-300'
+                          }`}
+                        >
+                          {(f.state === 'writing' || f.state === 'fixing') && (
+                            <Loader2 size={10} className="animate-spin" />
+                          )}
+                          {f.state === 'done' && <CheckCircle2 size={10} />}
+                          <span>{f.state}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {autoBuildState.error && (
+                  <div className="text-[11px] font-mono text-rose-600 dark:text-rose-300">
+                    {autoBuildState.error}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5 pt-1">
               {QUICK_AI_BUILDS.map((p) => (
                 <button
                   key={p}
                   type="button"
-                  disabled={aiBusy}
-                  onClick={() => onBuildWithAi(p)}
+                  disabled={aiBusy || autoBuildState.running}
+                  onClick={() => (useAutonomousAgent ? onAutonomousBuild(p) : onBuildWithAi(p))}
                   className="cyber-card-hover block w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0a101d] px-3 py-2 text-left text-[11px] text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 cursor-pointer"
                 >
                   {p}

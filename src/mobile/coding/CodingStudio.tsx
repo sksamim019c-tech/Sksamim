@@ -18,6 +18,7 @@ import {
   PhoneCall,
   PhoneOff,
   Play,
+  RotateCcw,
   Save,
   SlidersHorizontal,
   SplitSquareHorizontal,
@@ -37,18 +38,25 @@ import {
   buildWorkspaceContext,
   executeOfficeWorkspaceAction,
   extractWorkspaceOperations,
+  requestAutonomousBuild,
   requestCodingAssistant,
+  requestDeepResearchOrReview,
   resolveNaturalLanguageWorkspaceAction,
+  type AutonomousBuildEvent,
+  type CodeReviewFinding,
+  type DeepResearchResult,
   type OfficeToolExecutionHooks,
   type WorkspaceOperations,
 } from './aiProtocol';
+import { validatePatchSafety } from './codeChecks';
 import { CodeEditorPane } from './CodeEditorPane';
 import { CodingAssistantPane } from './CodingAssistantPane';
 import { CodingOfficeTransport } from './CodingOfficeTransport';
+import type { CyberHudBackdrop } from './CyberScene3D';
 import { DebuggerPane } from './DebuggerPane';
 import { analyzeCodeDiagnostics } from './diagnostics';
 import { FileExplorerPane } from './FileExplorerPane';
-import { OfficeDashboardPane } from './OfficeDashboardPane';
+import { OfficeDashboardPane, type AutoBuildPanelState } from './OfficeDashboardPane';
 import { PackagesAndBuildPane } from './PackagesAndBuildPane';
 import { PreviewPane, type QuickStudioAction } from './PreviewPane';
 import {
@@ -62,6 +70,12 @@ import {
   saveCodingStudioState,
   upsertVirtualNode,
 } from './storage';
+import {
+  canUndoProject,
+  peekUndoLabel,
+  pushUndoSnapshot,
+  undoLastSnapshot,
+} from './undoStack';
 import {
   classifyVoiceConfirmation,
   createTerminalEntry,
@@ -501,6 +515,204 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
     [],
   );
 
+  // Mark-LVIII HUD Backdrop, Undo Stack, Autonomous Build, Deep Review & Grounded Research
+  const [hudBackdrop, setHudBackdrop] = useState<CyberHudBackdrop>('grid');
+  const [undoTick, setUndoTick] = useState(0);
+  const canUndo = useMemo(() => {
+    void undoTick;
+    return canUndoProject(activeProject.id);
+  }, [activeProject.id, undoTick]);
+  const undoLabel = useMemo(() => {
+    void undoTick;
+    return peekUndoLabel(activeProject.id);
+  }, [activeProject.id, undoTick]);
+
+  const [autoBuildState, setAutoBuildState] = useState<AutoBuildPanelState>({
+    running: false,
+    phase: '',
+    message: '',
+    summary: '',
+    files: [],
+    reviewProblems: [],
+    error: null,
+  });
+  const [deepReviewState, setDeepReviewState] = useState<{
+    loading: boolean;
+    summary: string;
+    findings: CodeReviewFinding[];
+    error: string | null;
+  }>({ loading: false, summary: '', findings: [], error: null });
+  const [researchState, setResearchState] = useState<{
+    loading: boolean;
+    result: DeepResearchResult | null;
+    error: string | null;
+  }>({ loading: false, result: null, error: null });
+
+  const recordUndoSnapshot = useCallback((project: StudioProject, label: string) => {
+    pushUndoSnapshot(project, label);
+    setUndoTick((t) => t + 1);
+  }, []);
+
+  const handleUndoWorkspace = useCallback((): { ok: boolean; message: string } => {
+    const current =
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0];
+    const outcome = undoLastSnapshot(current);
+    setUndoTick((t) => t + 1);
+    if (!outcome) {
+      showToast('Nothing to undo in this project.');
+      return { ok: false, message: 'No workspace snapshots available to undo.' };
+    }
+    updateProject(current.id, () => outcome.restored);
+    const msg = `Undid "${outcome.label}" (${outcome.detail}).`;
+    showToast(msg);
+    return { ok: true, message: msg };
+  }, [showToast, updateProject]);
+
+  const handleAutonomousBuild = useCallback(
+    async (rawPrompt: string) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt || autoBuildState.running) return;
+      const current =
+        stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+        stateRef.current.projects[0];
+
+      setAutoBuildState({
+        running: true,
+        phase: 'planning',
+        message: 'Designing dependency-ordered architecture...',
+        summary: '',
+        files: [],
+        reviewProblems: [],
+        error: null,
+      });
+
+      try {
+        const result = await requestAutonomousBuild({
+          prompt,
+          project: current,
+          onEvent: (ev: AutonomousBuildEvent) => {
+            if (ev.type === 'phase') {
+              setAutoBuildState((prev) => ({
+                ...prev,
+                phase: ev.phase,
+                message: ev.message,
+              }));
+            } else if (ev.type === 'plan') {
+              setAutoBuildState((prev) => ({
+                ...prev,
+                summary: ev.summary,
+                files: ev.files.map((f) => ({
+                  path: f.path,
+                  action: f.action,
+                  state: 'waiting',
+                })),
+              }));
+            } else if (ev.type === 'file_state') {
+              setAutoBuildState((prev) => ({
+                ...prev,
+                files: prev.files.map((f) =>
+                  f.path === ev.path ? { ...f, state: ev.state, bytes: ev.bytes } : f,
+                ),
+              }));
+            } else if (ev.type === 'done') {
+              setAutoBuildState((prev) => ({
+                ...prev,
+                running: false,
+                phase: 'complete',
+                message: 'Autonomous build verified.',
+                summary: ev.summary,
+                reviewProblems: ev.reviewProblems || [],
+              }));
+            }
+          },
+        });
+
+        const latest =
+          stateRef.current.projects.find((p) => p.id === current.id) || current;
+        if (result.files.length > 0) {
+          recordUndoSnapshot(latest, `Auto Build: ${prompt.slice(0, 48)}`);
+          const safety = validatePatchSafety(latest, result.files);
+          const nextProj = applyPatchesToProject(latest, safety.accepted);
+          updateProject(latest.id, () => nextProj);
+          if (safety.blocked.length > 0) {
+            showToast(
+              `Auto Build applied ${safety.accepted.length} file(s); blocked ${safety.blocked.length} unsafe rewrite(s).`,
+            );
+          } else {
+            showToast(`Autonomous Build generated ${safety.accepted.length} file(s) & cross-checked.`);
+          }
+          setActiveSection('ide');
+          setShowPreviewSplitDesktop(true);
+        }
+        setAutoBuildState((prev) => ({
+          ...prev,
+          running: false,
+          phase: 'complete',
+          message: `Completed (${result.files.length} files).`,
+        }));
+      } catch (err: any) {
+        setAutoBuildState((prev) => ({
+          ...prev,
+          running: false,
+          phase: 'error',
+          message: 'Autonomous build stopped.',
+          error: err?.message || 'Autonomous build failed.',
+        }));
+      }
+    },
+    [autoBuildState.running, recordUndoSnapshot, showToast, updateProject],
+  );
+
+  const handleRunDeepReview = useCallback(async () => {
+    const current =
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0];
+    setDeepReviewState({ loading: true, summary: '', findings: [], error: null });
+    try {
+      const res = await requestDeepResearchOrReview({
+        mode: 'review',
+        query: 'Audit code correctness, edge cases, security, and cross-file contracts.',
+        project: current,
+        runtimeLogs: runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
+      });
+      setDeepReviewState({
+        loading: false,
+        summary: res.summary,
+        findings: res.findings || [],
+        error: null,
+      });
+    } catch (err: any) {
+      setDeepReviewState({
+        loading: false,
+        summary: '',
+        findings: [],
+        error: err?.message || 'Deep AI audit failed.',
+      });
+    }
+  }, []);
+
+  const handleRunResearch = useCallback(async (query: string) => {
+    const current =
+      stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
+      stateRef.current.projects[0];
+    setResearchState({ loading: true, result: null, error: null });
+    try {
+      const res = await requestDeepResearchOrReview({
+        mode: 'research',
+        query,
+        project: current,
+      });
+      setResearchState({ loading: false, result: res, error: null });
+    } catch (err: any) {
+      setResearchState({
+        loading: false,
+        result: null,
+        error: err?.message || 'Web research failed.',
+      });
+    }
+  }, []);
+
   const appendChatMessages = useCallback(
     (projectId: string, ...items: CodingMessage[]) => {
       setStudioState((prev) => {
@@ -560,6 +772,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
       stateRef.current.projects[0],
     setProject: (nextProj, opSummary) => {
+      const prevProj =
+        stateRef.current.projects.find((p) => p.id === nextProj.id) || stateRef.current.projects[0];
+      if (
+        prevProj &&
+        opSummary &&
+        (opSummary.operation === 'write_file' ||
+          opSummary.operation === 'delete_file' ||
+          opSummary.operation === 'rename_file')
+      ) {
+        recordUndoSnapshot(prevProj, `${opSummary.operation}: ${opSummary.detail}`);
+      }
       setStudioState((prev) => ({
         ...prev,
         projects: prev.projects.map((p) => (p.id === nextProj.id ? nextProj : p)),
@@ -785,8 +1008,34 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         return ops;
       }
 
-      const appliedProject = applyWorkspaceOperations(latestProject, ops);
-      const primaryPatch = ops.patches.find((p) => p.path === 'index.html') || ops.patches[0];
+      const safety = validatePatchSafety(latestProject, ops.patches);
+      if (safety.blocked.length > 0) {
+        showToast(
+          `Blocked ${safety.blocked.length} unsafe edit(s): ${safety.blocked[0].path} (${safety.blocked[0].reason})`,
+        );
+      }
+
+      const safeOps: WorkspaceOperations = {
+        ...ops,
+        patches: safety.accepted,
+      };
+      if (
+        safeOps.patches.length === 0 &&
+        safeOps.deletes.length === 0 &&
+        safeOps.renames.length === 0 &&
+        safeOps.installs.length === 0
+      ) {
+        return safeOps;
+      }
+
+      recordUndoSnapshot(
+        latestProject,
+        isAutoFixPass
+          ? 'AI Auto-Fix'
+          : `AI Edit (${safeOps.patches[0]?.path || safeOps.renames[0]?.to || 'workspace'})`,
+      );
+      const appliedProject = applyWorkspaceOperations(latestProject, safeOps);
+      const primaryPatch = safeOps.patches.find((p) => p.path === 'index.html') || safeOps.patches[0];
       const focusedProject: StudioProject = primaryPatch
         ? {
             ...appliedProject,
@@ -1203,6 +1452,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         setClarificationPrompt(clarity.clarificationPrompt || 'Please repeat your coding request clearly.');
         if (stateRef.current.settings.voice.speakReplies && clarity.clarificationPrompt) {
           speakCodingAnswer(clarity.clarificationPrompt);
+        }
+        return;
+      }
+
+      if (/^(?:undo|undo\s+last(?:\s+(?:edit|change))?|revert)$/i.test(cleaned)) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
+        const outcome = handleUndoWorkspace();
+        if (stateRef.current.settings.voice.speakReplies) {
+          speakCodingAnswer(outcome.message);
         }
         return;
       }
@@ -1975,6 +2235,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             running: false,
           };
         });
+        if (res.triggerUndo) {
+          const outcome = handleUndoWorkspace();
+          updateTermuxSession(sessionId, (s) => ({
+            ...s,
+            entries: [
+              ...s.entries,
+              createTerminalEntry(outcome.ok ? 'success' : 'info', outcome.message, sessionCwd),
+            ],
+          }));
+        }
         if (res.nextProject) {
           updateProject(project.id, () => res.nextProject!);
         }
@@ -2579,13 +2849,25 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   };
 
   const handleApplyPatches = (patches: ProposedFilePatch[]) => {
-    updateProject(activeProject.id, (prev) => applyPatchesToProject(prev, patches));
-    showToast(`Applied ${patches.length} file update(s).`);
+    const safety = validatePatchSafety(activeProject, patches);
+    if (safety.blocked.length > 0) {
+      showToast(`Skipped ${safety.blocked.length} unsafe patch(es): ${safety.blocked[0].reason}`);
+    }
+    if (!safety.accepted.length) return;
+    recordUndoSnapshot(activeProject, `Apply ${safety.accepted.length} patch(es)`);
+    updateProject(activeProject.id, (prev) => applyPatchesToProject(prev, safety.accepted));
+    showToast(`Applied ${safety.accepted.length} file update(s).`);
   };
 
   const handleApplyOperations = (ops: WorkspaceOperations) => {
-    updateProject(activeProject.id, (prev) => applyWorkspaceOperations(prev, ops));
-    const total = ops.patches.length + ops.deletes.length + ops.renames.length + ops.installs.length;
+    const safety = validatePatchSafety(activeProject, ops.patches);
+    if (safety.blocked.length > 0) {
+      showToast(`Blocked ${safety.blocked.length} unsafe patch(es): ${safety.blocked[0].reason}`);
+    }
+    const safeOps: WorkspaceOperations = { ...ops, patches: safety.accepted };
+    recordUndoSnapshot(activeProject, 'Apply AI Workspace Ops');
+    updateProject(activeProject.id, (prev) => applyWorkspaceOperations(prev, safeOps));
+    const total = safeOps.patches.length + safeOps.deletes.length + safeOps.renames.length + safeOps.installs.length;
     showToast(`Applied ${total} workspace update(s).`);
   };
 
@@ -2816,6 +3098,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
         showToast(`Copied ${srcPath} -> ${dstPath}`);
       }}
       onDeleteNode={(path) => {
+        recordUndoSnapshot(activeProject, `Delete ${path}`);
         updateProject(activeProject.id, (prev) => {
           const nextNodes = deleteVirtualNode(prev.nodes, path);
           const prefix = `${path}/`;
@@ -3078,6 +3361,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       hasSelection={Boolean(selectedCode.trim())}
       hasDiagnostics={activeDiagnostics.length > 0}
       isMaximized={maximizedPane === 'assistant'}
+      canUndo={canUndo}
+      undoLabel={undoLabel}
+      researchLoading={researchState.loading}
+      researchResult={researchState.result}
+      researchError={researchState.error}
       referenceImages={referenceImages}
       draftVoiceText={draftVoiceText}
       onConsumeDraftVoiceText={() => setDraftVoiceText(null)}
@@ -3131,6 +3419,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }
       onDismissClarification={() => setClarificationPrompt(null)}
       onRunQuickFix={() => handleAskAiFix(activeDiagnostics)}
+      onUndoWorkspace={() => handleUndoWorkspace()}
+      onRunResearch={(q) => void handleRunResearch(q)}
+      onClearResearch={() => setResearchState({ loading: false, result: null, error: null })}
     />
   );
 
@@ -3397,6 +3688,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               activeProject={activeProject}
               runtimeLogs={runtimeLogs}
               aiBusy={aiBusy}
+              hudBackdrop={hudBackdrop}
+              canUndo={canUndo}
+              undoLabel={undoLabel}
+              autoBuildState={autoBuildState}
+              onChangeHudBackdrop={setHudBackdrop}
+              onUndoWorkspace={() => handleUndoWorkspace()}
               onSelectProject={(projectId) => {
                 setStudioState((prev) => ({
                   ...prev,
@@ -3439,6 +3736,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
                 setMobilePane('assistant');
                 void handleSendCodingPrompt(prompt, 'text');
               }}
+              onAutonomousBuild={(prompt) => void handleAutonomousBuild(prompt)}
               onNavigateSection={(sec) => {
                 setActiveSection(sec);
                 setMaximizedPane('none');
@@ -3490,6 +3788,13 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               project={activeProject}
               runtimeLogs={runtimeLogs}
               aiBusy={aiBusy}
+              canUndo={canUndo}
+              deepReviewLoading={deepReviewState.loading}
+              deepReviewSummary={deepReviewState.summary}
+              deepReviewFindings={deepReviewState.findings}
+              deepReviewError={deepReviewState.error}
+              onRunDeepReview={() => void handleRunDeepReview()}
+              onUndoWorkspace={() => handleUndoWorkspace()}
               onJumpToLocation={handleJumpToLocation}
               onFixWithAi={(summaryPrompt) => {
                 setActiveSection('ide');
@@ -3832,6 +4137,18 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             >
               <Package size={13} className="text-cyan-500" />
               <span>PACKAGES</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={() => {
+                setControlsOpen(false);
+                handleUndoWorkspace();
+              }}
+              className="cyber-3d-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/12 px-2 text-[11px] font-mono font-bold text-amber-800 dark:text-amber-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw size={13} />
+              <span>UNDO</span>
             </button>
           </div>
         </div>
