@@ -79,13 +79,19 @@ import {
 import {
   classifyVoiceConfirmation,
   createTerminalEntry,
+  createTermuxSession,
   downloadTermuxFile,
   executeHostShellCommand,
   executeHostShellCommandStream,
   executeNativeBridgeShell,
   fetchTermuxEnvironmentStatus,
+  inspectIntegrationCredential,
+  inspectPackageBeforeInstall,
   isAndroidApkWebView,
+  isTermuxApiCommandName,
   looksLikeNaturalLanguageTerminalPrompt,
+  readTermuxBridgeDiagnostics,
+  requestAndroidTermuxPermission,
   requestTerminalAiPlan,
   requestTerminalErrorExplanation,
   runTerminalCommand,
@@ -156,26 +162,6 @@ function formatCallDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function createTermuxSession(index = 1): TermuxSession {
-  return {
-    id: `termux_${makeNodeId()}`,
-    title: `Termux ${index}`,
-    cwd: '',
-    entries: [
-      createTerminalEntry(
-        'info',
-        `DARK MASK AI TERMUX Session ${index} initialized. Type "help" for commands or ask in natural language.`,
-      ),
-    ],
-    commandHistory: [],
-    running: false,
-    planning: false,
-    pendingPlan: null,
-    aiMode: 'natural',
-    createdAt: Date.now(),
-  };
 }
 
 function resolveSessionsForProject(
@@ -389,6 +375,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
   const [terminalInstallHistory, setTerminalInstallHistory] = useState<TerminalInstallRecord[]>([]);
   const [terminalMicActive, setTerminalMicActive] = useState(false);
   const [hostEnv, setHostEnv] = useState<HostToolchainStatus | null>(null);
+  const [termuxPermTick, setTermuxPermTick] = useState(0);
+  const termuxDiagnostics = useMemo(() => {
+    void termuxPermTick;
+    return readTermuxBridgeDiagnostics(hostEnv);
+  }, [hostEnv, termuxPermTick]);
   const speakTerminalResultRef = useRef(false);
 
   useEffect(() => {
@@ -1830,8 +1821,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       if (event.type === 'termux-exec-status') {
         const msg = String(event.message || 'Dispatched command to Termux.');
         const sid = activeTermuxIdRef.current;
+        if (event.permissionMissing) {
+          setTermuxPermTick((t) => t + 1);
+        }
         updateTermuxSession(sid, (s) => ({
           ...s,
+          running: event.ok ? s.running : false,
           entries: [
             ...s.entries,
             createTerminalEntry(event.ok ? 'info' : 'stderr', msg),
@@ -2110,6 +2105,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
               }));
               return nativeRes.exitCode === 0;
             }
+          } else if (isTermuxApiCommandName(cmdWord)) {
+            const apiRes = await runTerminalCommand(cmd, project, sessionCwd, sessionSnap?.commandHistory || []);
+            updateTermuxSession(sessionId, (s) => ({
+              ...s,
+              running: false,
+              entries: [
+                ...s.entries,
+                ...apiRes.entries.map((e) => createTerminalEntry(e.kind, e.text, sessionCwd, e.failedCommand)),
+              ],
+            }));
+            return (apiRes.exitCode ?? 0) === 0;
           } else if (TERMUX_APP_CMDS.has(cmdWord)) {
             const installed = Boolean(bridge?.isTermuxInstalled?.());
             if (!installed) {
@@ -2288,6 +2294,26 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       const sessionCwd = sessionSnap?.cwd || '';
       const useAi = sessionSnap ? sessionSnap.aiMode === 'natural' : true;
 
+      if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+        const report = inspectIntegrationCredential(trimmed);
+        updateTermuxSession(sessionId, (s) => ({
+          ...s,
+          entries: [
+            ...s.entries,
+            createTerminalEntry('input', trimmed, sessionCwd),
+            createTerminalEntry(
+              'info',
+              `${report.summary}\n${report.guidance}`,
+              sessionCwd,
+            ),
+          ],
+        }));
+        if (shouldSpeak || stateRef.current.settings.voice.speakReplies) {
+          speakCodingAnswer(`${report.summary} ${report.guidance}`);
+        }
+        return;
+      }
+
       if (useAi && looksLikeNaturalLanguageTerminalPrompt(trimmed)) {
         const project =
           stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
@@ -2327,6 +2353,20 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
             fetchTermuxEnvironmentStatus(),
           ]);
           if (freshEnv) setHostEnv(freshEnv);
+
+          if (
+            (plan.action === 'install' || plan.action === 'setup' || plan.action === 'check' || plan.action === 'search') &&
+            plan.packages.length > 0 &&
+            (plan.packageManager === 'pkg' || plan.packageManager === 'npm' || plan.packageManager === 'pip')
+          ) {
+            const preflightReports = await Promise.all(
+              plan.packages
+                .slice(0, 4)
+                .map((pkg) => inspectPackageBeforeInstall(pkg, plan.packageManager, freshEnv || hostEnv, project)),
+            );
+            plan.preflightReports = preflightReports;
+          }
+
           updateTermuxSession(sessionId, (s) => ({ ...s, planning: false }));
 
           if (plan.action === 'build_code') {
@@ -3281,6 +3321,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
 
   const terminalNode = (
     <TerminalPane
+      project={activeProject}
       projectName={activeProject.name}
       cwd={cwd}
       entries={terminalEntries}
@@ -3334,6 +3375,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({ onClose }) => {
       }}
       onTriggerFileUpload={(files) => void handleImportFiles(files, true)}
       hostEnv={hostEnv}
+      termuxDiagnostics={termuxDiagnostics}
+      onRequestTermuxPermission={async () => {
+        const res = await requestAndroidTermuxPermission();
+        setTermuxPermTick((t) => t + 1);
+        return res;
+      }}
+      onInspectPackage={(pkgName) =>
+        inspectPackageBeforeInstall(pkgName, 'pkg', hostEnv, activeProject)
+      }
       onExplainError={(entry) => void handleExplainTerminalError(entry)}
       onLaunchTermux={handleLaunchTermux}
       sessions={termuxSessions}

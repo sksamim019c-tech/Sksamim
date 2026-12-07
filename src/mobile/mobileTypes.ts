@@ -215,8 +215,13 @@ export interface MobileBridge {
   terminalDiscoverPackage?(id: string, manager: string, query: string, packageName: string): void;
   launchTermuxCommand?(command: string): boolean;
   runTermuxShellCommand?(id: string, command: string, workdir: string): void;
+  runTermuxApiCommand?(id: string, apiCommand: string, argsJson: string): void;
   execNativeShell?(id: string, command: string, workdir: string): void;
   isTermuxInstalled?(): boolean;
+  isTermuxApiInstalled?(): boolean;
+  getTermuxEnvironmentInfo?(): string;
+  requestTermuxPermission?(): void;
+  verifySha256Hex?(candidateText: string, expectedDigestHex: string): boolean;
 }
 
 export interface MobileExtendedSettings {

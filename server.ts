@@ -1922,11 +1922,10 @@ async function startServer() {
         "- Autonomous multi-file website/app building: set action='build_code' when user asks to create/build/generate a website, web app, portfolio, landing page, calculator, game, or Android UI.",
         "- Real file downloads: set action='download' when user asks to download a file from a trusted HTTPS URL.",
         "Rules:",
-        "1. Listen carefully and check first: for package installations/updates/removals or destructive changes, set requiresConfirmation=true. Speak naturally in the user's language in understoodIntent and explanation.",
-        "2. Example Hindi/Hinglish flow: if user says 'Termux mein Python aur Git install kar do', check first and explain naturally in Hindi/Hinglish (e.g. 'ठीक है, मैं पहले चेक कर रहा हूँ कि Python और Git पहले से इंस्टॉल हैं या नहीं। अगर नहीं हैं तो इन्हें install कर दूँ?'), include commands ['which python3 git', 'pkg install -y python git', 'python3 --version && git --version'], and set requiresConfirmation=true.",
+        "1. Before installing any package, ALWAYS identify: (a) exact official package name (e.g. 'nodejs' for Node.js, 'python' for Python, 'openssh' for ssh), (b) whether it might already be installed (include a pre-check command like 'which python3 git' or 'python3 --version'), (c) what it does and its dependencies, and set requiresConfirmation=true.",
+        "2. Example Hindi/Hinglish flow: if user says 'Termux mein Python aur Git install kar do', explain naturally in Hindi/Hinglish what Python and Git do, check whether they are installed first, and ask confirmation with commands ['which python3 git', 'pkg install -y python git', 'python3 --version && git --version'] and requiresConfirmation=true.",
         "3. Ambiguity & Voice Typos: If the user asks to install an unrecognized/ambiguous name (e.g. 'Call Remix install kar', 'Kaliremix'), DO NOT invent a fake package. Return action='clarify' and ask one clear question in explanation.",
-        "4. OS Honesty: Android Termux runs ARM Linux userspace (no root, cannot boot full Windows OS natively; Linux distros require 'proot-distro' non-root container). When asked for Windows or Kali Linux, honestly explain Android/Termux limits and suggest proot-distro or SSH/VNC.",
-        "5. Never invent fake packages or dangerous rm -rf / commands.",
+        "4. OS Honesty & Security: Android Termux runs ARM Linux userspace (no root; distros need 'proot-distro'). Never treat a 64-char SHA-256 hex digest as a live Termux API key or invent fake packages or dangerous rm -rf / commands.",
       ].join("\n");
 
       const contentsPrompt = [
@@ -2143,9 +2142,11 @@ async function startServer() {
           rust: { version: "1.8x (Termux)", description: "Rust cargo & rustc toolchain.", deps: ["clang", "lld"], compat: "Android Termux aarch64 native package (pkg install rust)" },
           "proot-distro": { version: "4.x (Termux)", description: "Manage non-root Linux distributions (Ubuntu, Debian, Alpine) inside Termux.", deps: ["proot", "tar", "wget"], compat: "Android Termux non-root Linux container (cannot boot Windows/macOS; no kernel modules)" },
           tigervnc: { version: "1.14 (Termux)", description: "VNC server for lightweight GUI sessions inside Termux X11.", deps: ["xorg-xauth", "openssl"], compat: "Android Termux GUI via VNC Viewer client" },
+          "termux-api": { version: "0.59+ (Termux)", description: "CLI bridges to Android hardware/API (battery, clipboard, toast, notification, wifi).", deps: ["termux-tools"], compat: "Requires com.termux.api companion APK + pkg install termux-api" },
           ffmpeg: { version: "7.x (Termux)", description: "Audio/video encoder, decoder, and converter.", deps: ["libx264", "openssl"], compat: "Android Termux native package (pkg install ffmpeg)" },
         };
         const qLower = query.toLowerCase();
+        const exactSlug = (packageName || qLower.split(/\s+/)[0]).replace(/[^a-z0-9._-]/g, "");
         const matches = Object.entries(TERMUX_CATALOG)
           .filter(([k, v]) => k.includes(qLower) || v.description.toLowerCase().includes(qLower))
           .map(([k, v]) => ({
@@ -2158,10 +2159,53 @@ async function startServer() {
             installCommand: `pkg install ${k === "java" ? "openjdk-17" : k}`,
             runtimeCompatibility: v.compat,
           }));
+
+        // Live official Termux packages repository check (github.com/termux/termux-packages build.sh)
+        let liveSourceUsed = false;
+        if (exactSlug && /^[a-z0-9][a-z0-9._-]{0,60}$/.test(exactSlug)) {
+          try {
+            const ghPkgUrl = `https://raw.githubusercontent.com/termux/termux-packages/master/packages/${encodeURIComponent(exactSlug)}/build.sh`;
+            const liveResp = await fetch(ghPkgUrl, {
+              headers: { "User-Agent": "DarkMaskAI-Termux/1.0" },
+              signal: AbortSignal.timeout(4500),
+            });
+            if (liveResp.ok) {
+              const buildSh = await liveResp.text();
+              const verMatch = buildSh.match(/TERMUX_PKG_VERSION=(?:"([^"]+)"|'([^']+)'|([^\s\n]+))/);
+              const descMatch = buildSh.match(/TERMUX_PKG_DESCRIPTION=(?:"([^"]+)"|'([^']+)'|([^\n]+))/);
+              const licMatch = buildSh.match(/TERMUX_PKG_LICENSE=(?:"([^"]+)"|'([^']+)'|([^\n]+))/);
+              const homeMatch = buildSh.match(/TERMUX_PKG_HOMEPAGE=(?:"([^"]+)"|'([^']+)'|([^\n]+))/);
+              const depMatch = buildSh.match(/TERMUX_PKG_DEPENDS=(?:"([^"]+)"|'([^']+)'|([^\n]+))/);
+              const ver = (verMatch?.[1] || verMatch?.[2] || verMatch?.[3] || "latest").trim();
+              const desc = (descMatch?.[1] || descMatch?.[2] || descMatch?.[3] || `Official Termux package ${exactSlug}`).trim();
+              const lic = (licMatch?.[1] || licMatch?.[2] || licMatch?.[3] || "Open Source").trim();
+              const home = (homeMatch?.[1] || homeMatch?.[2] || homeMatch?.[3] || `https://github.com/termux/termux-packages/tree/master/packages/${exactSlug}`).trim();
+              const depsRaw = (depMatch?.[1] || depMatch?.[2] || depMatch?.[3] || "").trim();
+              const deps = depsRaw ? depsRaw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 12) : [];
+              const liveItem = {
+                name: exactSlug,
+                version: ver,
+                description: desc,
+                license: lic,
+                homepage: home,
+                dependencies: deps,
+                installCommand: `pkg install ${exactSlug}`,
+                runtimeCompatibility: `Official Termux repository (termux-packages aarch64/arm, v${ver})`,
+              };
+              const existingIdx = matches.findIndex((m) => m.name === exactSlug);
+              if (existingIdx >= 0) matches[existingIdx] = liveItem;
+              else matches.unshift(liveItem);
+              liveSourceUsed = true;
+            }
+          } catch {
+            /* graceful fallback to verified Termux catalog */
+          }
+        }
+
         return res.json({
           ok: true,
           manager: "pkg",
-          trustedSource: "packages.termux.dev (manifest catalog)",
+          trustedSource: liveSourceUsed ? "github.com/termux/termux-packages (official live)" : "packages.termux.dev (manifest catalog)",
           verified: matches.length > 0,
           items: matches,
         });
@@ -2527,6 +2571,12 @@ async function startServer() {
     ["rm", "rm"],
     ["grep", "grep"],
     ["find", "find"],
+    ["stat", "stat"],
+    ["du", "du"],
+    ["df", "df"],
+    ["id", "id"],
+    ["date", "date"],
+    ["printenv", "printenv"],
   ]);
 
   const LONG_TIMEOUT_CMDS = new Set(["npm", "pip", "pip3", "curl", "wget", "git"]);
@@ -2625,6 +2675,8 @@ async function startServer() {
         tarInfo,
         bashInfo,
         sshInfo,
+        pkgInfo,
+        aptInfo,
       ] = await Promise.all([
         probeHostBinary("node", ["-v"]),
         probeHostBinary("npm", ["-v"]),
@@ -2643,6 +2695,8 @@ async function startServer() {
         probeHostBinary("tar", ["--version"]),
         probeHostBinary("bash", ["--version"]),
         probeHostBinary("ssh", ["-V"]),
+        probeHostBinary("pkg", ["--version"]),
+        probeHostBinary("apt", ["--version"]),
       ]);
       const resolvedPython = pythonDirectInfo.available
         ? pythonDirectInfo
@@ -2654,11 +2708,12 @@ async function startServer() {
         : python3Info.available
           ? { available: true, version: "python3-zipfile fallback" }
           : zipInfo;
+      const onTermuxHost = fs.existsSync("/data/data/com.termux/files/usr/bin/pkg");
       res.json({
         ok: true,
         platform: process.platform,
         arch: process.arch,
-        hostMode: "server-sandbox",
+        hostMode: onTermuxHost ? "termux-host" : "server-sandbox",
         tools: {
           node: nodeInfo,
           npm: npmInfo,
@@ -2677,6 +2732,8 @@ async function startServer() {
           tar: tarInfo,
           bash: bashInfo,
           ssh: sshInfo,
+          pkg: pkgInfo,
+          apt: aptInfo,
         },
       });
     } catch (e: any) {

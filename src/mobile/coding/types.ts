@@ -166,6 +166,20 @@ export interface TerminalAiPlan {
   requiresConfirmation: boolean;
   riskLevel: 'low' | 'medium' | 'high';
   discovery?: TerminalDiscoveryResult | null;
+  preflightReports?: Array<{
+    requestedName: string;
+    officialPkgName: string;
+    availableInRepo: boolean;
+    repoSource: string;
+    version: string;
+    description: string;
+    dependencies: string[];
+    compatibility: string;
+    alreadyInstalled: boolean;
+    installedVersion: string;
+    verifyCommand: string;
+    installCommand: string;
+  }>;
 }
 
 export interface TermuxSession {

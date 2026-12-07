@@ -20,6 +20,37 @@ import type {
   TerminalPackageManager,
 } from './types';
 import { buildPreviewHtmlFromProject } from './zipService';
+import {
+  TERMUX_API_TOOLS,
+  inspectIntegrationCredential,
+  isTermuxApiCommandName,
+  readTermuxBridgeDiagnostics,
+  requestAndroidTermuxPermission,
+  verifyTextMatchesSha256Hex,
+} from './termux/termuxApiBridge';
+import {
+  inspectPackageBeforeInstall,
+  resolveOfficialPackageName,
+} from './termux/packageManager';
+import {
+  autocompleteTerminalInput,
+  createTermuxSession,
+  formatTermuxPromptPath,
+} from './termux/sessionManager';
+
+export {
+  TERMUX_API_TOOLS,
+  autocompleteTerminalInput,
+  createTermuxSession,
+  formatTermuxPromptPath,
+  inspectIntegrationCredential,
+  inspectPackageBeforeInstall,
+  isTermuxApiCommandName,
+  readTermuxBridgeDiagnostics,
+  requestAndroidTermuxPermission,
+  resolveOfficialPackageName,
+  verifyTextMatchesSha256Hex,
+};
 
 export interface TerminalCommandResult {
   entries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>>;
@@ -251,8 +282,10 @@ export async function runTerminalCommand(
             '  check [file]          Run syntax & structural checks on files',
             '  lint / debug          Scan entire workspace for errors & warnings',
             '  undo                  Revert last AI/workspace edit snapshot cleanly',
-            '  pkg install <tool>    Track Android Termux toolchain (python, nodejs, git, php, openjdk-17)',
+            '  pkg search/show <pkg> Query live official Termux package repository',
+            '  pkg install <tool>    Install/track Android Termux toolchain (python, nodejs, git, php, openjdk-17)',
             '  pkg ls / pkg update   Inspect or refresh declared Termux packages',
+            '  termux-battery-status / termux-device-info / termux-toast   Run Termux:API bridges (Android)',
             '  npm install <pkg>     Add ESM dependency to package.json (live in Preview)',
             '  npm uninstall <pkg>   Remove dependency from package.json',
             '  npm ls / npm run <k>  Inspect dependencies or run build/check/test',
@@ -776,13 +809,36 @@ export async function runTerminalCommand(
       };
     }
 
+    if (sub === 'search' || sub === 'show') {
+      const q = rest.slice(1).join(' ').trim();
+      if (!q) {
+        return { nextCwd: cwd, entries: [{ kind: 'stderr', text: `Usage: ${cmd} ${sub} <package>`, failedCommand: trimmed }] };
+      }
+      const res = await discoverPackagesFromRegistry('pkg', q, sub === 'show' ? q : '');
+      if (!res || res.items.length === 0) {
+        return {
+          nextCwd: cwd,
+          entries: [{ kind: 'info', text: `No matching Termux package metadata found for "${q}". Try exact package name (e.g. python, nodejs, git, php, openssh, clang).` }],
+        };
+      }
+      const lines = res.items.map(
+        (it) =>
+          `${it.name} (${it.version}) [${res.trustedSource}]\n  ${it.description}\n  Dependencies: ${it.dependencies.join(', ') || 'none'}\n  Install: ${it.installCommand} · ${it.runtimeCompatibility}`,
+      );
+      return {
+        nextCwd: cwd,
+        exitCode: 0,
+        entries: [{ kind: 'stdout', text: lines.join('\n\n') }],
+      };
+    }
+
     if (sub === 'update' || sub === 'upgrade') {
       return {
         nextCwd: cwd,
         entries: [
           {
             kind: 'info',
-            text: 'Workspace package registry uses live HTTPS lookup for npm (registry.npmjs.org), PyPI (pypi.org), and Termux catalog. On Android Termux, run: pkg update && pkg upgrade -y',
+            text: 'Workspace package registry uses live HTTPS lookup for npm (registry.npmjs.org), PyPI (pypi.org), and Termux official repository. On Android Termux, run: pkg update && pkg upgrade -y',
           },
         ],
       };
@@ -790,7 +846,45 @@ export async function runTerminalCommand(
 
     return {
       nextCwd: cwd,
-      entries: [{ kind: 'stderr', text: `Supported ${cmd} commands: install <pkg>, uninstall <pkg>, ls, update`, failedCommand: trimmed }],
+      entries: [{ kind: 'stderr', text: `Supported ${cmd} commands: search <q>, show <pkg>, install <pkg>, uninstall <pkg>, ls, update`, failedCommand: trimmed }],
+    };
+  }
+
+  if (isTermuxApiCommandName(cmd)) {
+    const bridge = getMobileBridge();
+    const spec = TERMUX_API_TOOLS.find((t) => t.command === cmd);
+    if (bridge?.runTermuxApiCommand) {
+      if (!bridge.isTermuxInstalled?.() || !bridge.isTermuxApiInstalled?.()) {
+        return {
+          nextCwd: cwd,
+          exitCode: 127,
+          entries: [
+            {
+              kind: 'stderr',
+              text: `${cmd}: Requires both Termux (com.termux) and Termux:API (com.termux.api) Android apps installed + "pkg install termux-api".`,
+              failedCommand: trimmed,
+            },
+          ],
+        };
+      }
+      const reqId = `tapi_${makeNodeId()}`;
+      bridge.runTermuxApiCommand(reqId, cmd, JSON.stringify(rest));
+      return {
+        nextCwd: cwd,
+        exitCode: 0,
+        entries: [{ kind: 'info', text: `Dispatched ${cmd} to Android Termux:API (awaiting PendingIntent response)...` }],
+      };
+    }
+    return {
+      nextCwd: cwd,
+      exitCode: 127,
+      entries: [
+        {
+          kind: 'stderr',
+          text: `${cmd}${spec ? ` (${spec.purpose})` : ''}: Termux:API Android hardware bridge is only available inside the DARK MASK AI Android APK with com.termux + com.termux.api installed.`,
+          failedCommand: trimmed,
+        },
+      ],
     };
   }
 

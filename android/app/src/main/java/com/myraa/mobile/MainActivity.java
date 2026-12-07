@@ -10,7 +10,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -66,6 +68,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -90,6 +93,13 @@ public class MainActivity extends Activity {
   private static final int CODING_EXPORT_REQUEST = 84;
   private static final int FILE_CHOOSER_REQUEST = 85;
   private static final int WEB_PERMISSION_REQUEST = 86;
+  private static final int TERMUX_PERMISSION_REQUEST = 87;
+  private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
+  private static final Set<String> ALLOWED_TERMUX_API_COMMANDS = new java.util.HashSet<>(Arrays.asList(
+    "termux-battery-status", "termux-clipboard-get", "termux-clipboard-set", "termux-device-info",
+    "termux-dialog", "termux-notification", "termux-toast", "termux-tts-engines", "termux-volume",
+    "termux-vibrate", "termux-wifi-connectioninfo", "termux-telephony-deviceinfo", "termux-torch"
+  ));
   private static final String ACTION_TERMUX_RESULT = "com.myraa.mobile.TERMUX_RESULT";
   private static final AtomicInteger termuxReqSeq = new AtomicInteger(100);
 
@@ -1458,12 +1468,104 @@ public class MainActivity extends Activity {
       }
     }
 
+    @JavascriptInterface public boolean isTermuxApiInstalled() {
+      try {
+        getPackageManager().getPackageInfo("com.termux.api", 0);
+        return true;
+      } catch (Exception ex) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public String getTermuxEnvironmentInfo() {
+      JSONObject info = new JSONObject();
+      try {
+        PackageManager pm = getPackageManager();
+        boolean termuxInstalled = isTermuxInstalled();
+        boolean apiInstalled = isTermuxApiInstalled();
+        boolean hasRunPerm = checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        info.put("termuxInstalled", termuxInstalled);
+        info.put("termuxApiInstalled", apiInstalled);
+        info.put("runCommandPermissionGranted", hasRunPerm);
+        info.put("androidSdk", Build.VERSION.SDK_INT);
+        info.put("androidRelease", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+        info.put("supportedAbis", new JSONArray(Arrays.asList(Build.SUPPORTED_ABIS)));
+        if (termuxInstalled) {
+          try {
+            PackageInfo pi = pm.getPackageInfo("com.termux", 0);
+            info.put("termuxVersion", pi.versionName == null ? "installed" : pi.versionName);
+          } catch (Exception ignored) {}
+          String certSha = readPackageCertSha256("com.termux");
+          if (!certSha.isEmpty()) info.put("termuxCertSha256", certSha);
+        }
+        if (apiInstalled) {
+          try {
+            PackageInfo apiPi = pm.getPackageInfo("com.termux.api", 0);
+            info.put("termuxApiVersion", apiPi.versionName == null ? "installed" : apiPi.versionName);
+          } catch (Exception ignored) {}
+        }
+      } catch (Exception ignored) {}
+      return info.toString();
+    }
+
+    @JavascriptInterface public void requestTermuxPermission() {
+      runOnUiThread(() -> {
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+          emit(json("type", "termux-permission", "granted", true, "env", getTermuxEnvironmentInfoJson()));
+          return;
+        }
+        pendingPermissionCode = TERMUX_PERMISSION_REQUEST;
+        requestPermissions(new String[]{TERMUX_RUN_PERMISSION}, TERMUX_PERMISSION_REQUEST);
+      });
+    }
+
+    @JavascriptInterface public boolean verifySha256Hex(final String candidateText, final String expectedDigestHex) {
+      if (candidateText == null || expectedDigestHex == null) return false;
+      String cleanHex = expectedDigestHex.trim().toLowerCase(Locale.ROOT);
+      if (!cleanHex.matches("[0-9a-f]{64}")) return false;
+      try {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(candidateText.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b));
+        return MessageDigest.isEqual(sb.toString().getBytes(StandardCharsets.US_ASCII), cleanHex.getBytes(StandardCharsets.US_ASCII));
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
     @JavascriptInterface public boolean launchTermuxCommand(final String command) {
       return runTermuxShellCommandInternal("direct", command, null, false);
     }
 
     @JavascriptInterface public void runTermuxShellCommand(final String id, final String command, final String workdir) {
       runTermuxShellCommandInternal(id == null ? "termux" : id, command, workdir, true);
+    }
+
+    @JavascriptInterface public void runTermuxApiCommand(final String id, final String apiCommand, final String argsJson) {
+      final String reqId = (id == null || id.trim().isEmpty()) ? "tapi_" + termuxReqSeq.incrementAndGet() : id.trim();
+      final String bin = apiCommand == null ? "" : apiCommand.trim().toLowerCase(Locale.ROOT);
+      if (!ALLOWED_TERMUX_API_COMMANDS.contains(bin)) {
+        emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 126, "stdout", "",
+          "stderr", "Unsupported Termux:API binary: " + bin));
+        return;
+      }
+      if (!isTermuxInstalled() || !isTermuxApiInstalled()) {
+        emit(json("type", "termux-exec-result", "id", reqId, "ok", false, "exitCode", 127, "stdout", "",
+          "stderr", "Both com.termux and com.termux.api must be installed on Android to run " + bin + "."));
+        return;
+      }
+      ArrayList<String> argsList = new ArrayList<>();
+      if (argsJson != null && !argsJson.trim().isEmpty()) {
+        try {
+          JSONArray arr = new JSONArray(argsJson);
+          for (int i = 0; i < Math.min(arr.length(), 16); i++) {
+            String val = arr.optString(i, "").trim();
+            if (!val.isEmpty() && val.length() <= 512) argsList.add(val);
+          }
+        } catch (Exception ignored) {}
+      }
+      runTermuxBinaryCommandInternal(reqId, "/data/data/com.termux/files/usr/bin/" + bin, argsList.toArray(new String[0]), null, true);
     }
 
     @JavascriptInterface public void execNativeShell(final String id, final String command, final String workdir) {
@@ -1568,6 +1670,83 @@ public class MainActivity extends Activity {
     }
   }
 
+  private JSONObject getTermuxEnvironmentInfoJson() {
+    JSONObject info = new JSONObject();
+    try {
+      boolean hasRunPerm = checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+      info.put("termuxInstalled", getPackageManager().getLaunchIntentForPackage("com.termux") != null);
+      boolean apiInstalled = false;
+      try { getPackageManager().getPackageInfo("com.termux.api", 0); apiInstalled = true; } catch (Exception ignored) {}
+      info.put("termuxApiInstalled", apiInstalled);
+      info.put("runCommandPermissionGranted", hasRunPerm);
+    } catch (Exception ignored) {}
+    return info;
+  }
+
+  private String readPackageCertSha256(String pkgName) {
+    try {
+      PackageManager pm = getPackageManager();
+      Signature[] sigs = null;
+      if (Build.VERSION.SDK_INT >= 28) {
+        PackageInfo pi = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES);
+        if (pi.signingInfo != null) {
+          sigs = pi.signingInfo.hasMultipleSigners() ? pi.signingInfo.getApkContentsSigners() : pi.signingInfo.getSigningCertificateHistory();
+        }
+      } else {
+        @SuppressWarnings("deprecation")
+        PackageInfo pi = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES);
+        sigs = pi.signatures;
+      }
+      if (sigs != null && sigs.length > 0 && sigs[0] != null) {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(sigs[0].toByteArray());
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b));
+        return sb.toString();
+      }
+    } catch (Exception ignored) {}
+    return "";
+  }
+
+  private boolean runTermuxBinaryCommandInternal(final String id, final String binaryPath, final String[] args, final String workdir, final boolean captureInBackground) {
+    try {
+      if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+        emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "permissionMissing", true,
+          "message", "Grant com.termux.permission.RUN_COMMAND permission in DARK MASK AI to run commands in Termux."));
+        return false;
+      }
+      Intent runIntent = new Intent("com.termux.RUN_COMMAND");
+      runIntent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
+      runIntent.putExtra("com.termux.RUN_COMMAND_PATH", binaryPath);
+      runIntent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", args == null ? new String[0] : args);
+      String safeWorkdir = (workdir == null || workdir.trim().isEmpty()) ? "/data/data/com.termux/files/home" : workdir.trim();
+      runIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", safeWorkdir);
+      runIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", captureInBackground);
+      if (captureInBackground) {
+        Intent cbIntent = new Intent(ACTION_TERMUX_RESULT);
+        cbIntent.setPackage(getPackageName());
+        cbIntent.putExtra("reqId", id);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 31) piFlags |= PendingIntent.FLAG_MUTABLE;
+        PendingIntent pi = PendingIntent.getBroadcast(this, termuxReqSeq.incrementAndGet(), cbIntent, piFlags);
+        runIntent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi);
+      }
+      if (Build.VERSION.SDK_INT >= 26) startForegroundService(runIntent);
+      else startService(runIntent);
+      emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", captureInBackground ? "RUN_COMMAND_BG" : "RUN_COMMAND_UI",
+        "message", "Executing " + binaryPath + " via Termux RunCommandService..."));
+      return true;
+    } catch (SecurityException secEx) {
+      emit(json("type", "termux-exec-result", "id", id, "ok", false, "exitCode", 126, "stdout", "",
+        "stderr", "Termux blocked direct RUN_COMMAND. Ensure allow-external-apps=true in ~/.termux/termux.properties and permission RUN_COMMAND is granted."));
+      return false;
+    } catch (Exception runEx) {
+      emit(json("type", "termux-exec-result", "id", id, "ok", false, "exitCode", 1, "stdout", "",
+        "stderr", runEx.getMessage() == null ? "Termux RunCommandService failed." : runEx.getMessage()));
+      return false;
+    }
+  }
+
   private boolean runTermuxShellCommandInternal(final String id, final String command, final String workdir, final boolean captureInBackground) {
     final String safeCmd = command == null ? "" : command.trim();
     try {
@@ -1583,6 +1762,15 @@ public class MainActivity extends Activity {
         cm.setPrimaryClip(android.content.ClipData.newPlainText("DARK MASK AI Termux Command", safeCmd));
       }
       if (!safeCmd.isEmpty()) {
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+          emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "permissionMissing", true,
+            "message", "Grant Termux RUN_COMMAND permission when prompted, and set allow-external-apps=true in ~/.termux/termux.properties."));
+          runOnUiThread(() -> {
+            pendingPermissionCode = TERMUX_PERMISSION_REQUEST;
+            requestPermissions(new String[]{TERMUX_RUN_PERMISSION}, TERMUX_PERMISSION_REQUEST);
+          });
+          return false;
+        }
         try {
           Intent runIntent = new Intent("com.termux.RUN_COMMAND");
           runIntent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
@@ -2721,6 +2909,11 @@ public class MainActivity extends Activity {
         if (!granted.isEmpty()) webReq.grant(granted.toArray(new String[0]));
         else webReq.deny();
       }
+      return;
+    }
+    if (request == TERMUX_PERMISSION_REQUEST) {
+      boolean granted = checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+      emit(json("type", "termux-permission", "granted", granted, "env", getTermuxEnvironmentInfoJson()));
       return;
     }
     if (request == WAKE_WORD_REQUEST) {
