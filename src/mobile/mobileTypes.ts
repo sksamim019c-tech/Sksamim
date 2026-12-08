@@ -258,6 +258,9 @@ export interface MobileBridge {
   getTermuxEnvironmentInfo?(): string;
   requestTermuxPermission?(): void;
   verifySha256Hex?(candidateText: string, expectedDigestHex: string): boolean;
+  isBiometricAvailable?(): boolean;
+  authenticateBiometric?(): void;
+  vibrateLight?(): void;
 }
 
 export interface MobileExtendedSettings {
@@ -306,6 +309,7 @@ export interface MobileExtendedSettings {
   themeColor?: MobileThemeAccent;
   appLockEnabled?: boolean;
   appLockPin?: string;
+  biometricLockEnabled?: boolean;
   whatsappChannelUrl?: string;
 }
 
@@ -382,6 +386,7 @@ export const DEFAULT_EXTENDED_SETTINGS: MobileExtendedSettings = {
   themeColor: 'obsidian',
   appLockEnabled: false,
   appLockPin: '',
+  biometricLockEnabled: false,
   whatsappChannelUrl: '',
 };
 

@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { Layers, Minimize2, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronUp, Layers, Minimize2, RotateCcw } from "lucide-react";
 import { MyraaAudioSession, LiveState } from "../lib/audio";
 import type { CharacterActivity } from "../character/behaviour/behaviours";
 import { buildGoldenArcReactor, resolveReactorPalette } from "./reactorGeometry";
@@ -40,10 +40,13 @@ export interface MyraaCoreVisualizerProps {
   exploded?: boolean;
   onExplodedChange?: (exploded: boolean) => void;
   modelName?: string;
+  compactMode?: boolean;
+  hideBottomReadout?: boolean;
 }
 
 const DEFAULT_CAM_POS = new THREE.Vector3(0, 1.35, 4.35);
-const EXPLODED_CAM_POS = new THREE.Vector3(0, 1.15, 5.35);
+const HERO_MOBILE_CAM_POS = new THREE.Vector3(0, 1.2, 3.72);
+const EXPLODED_CAM_POS = new THREE.Vector3(0, 1.15, 5.25);
 const DEFAULT_TARGET = new THREE.Vector3(0, 0, 0);
 
 function detectSoftwareWebGL(): boolean {
@@ -102,6 +105,8 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
   exploded: controlledExploded,
   onExplodedChange,
   modelName,
+  compactMode = false,
+  hideBottomReadout = false,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -109,6 +114,7 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
   const [internalExploded, setInternalExploded] = useState(false);
   const [resetNonce, setResetNonce] = useState(0);
   const [hudScene, setHudScene] = useState<"grid" | "hex" | "stars">("grid");
+  const [arcChipExpanded, setArcChipExpanded] = useState(!compactMode);
 
   const isExploded = controlledExploded ?? internalExploded;
   const setExploded = useCallback(
@@ -229,8 +235,9 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
+    const baseCam = compactMode ? HERO_MOBILE_CAM_POS : DEFAULT_CAM_POS;
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 45);
-    camera.position.copy(liveStateRef.current.isExploded ? EXPLODED_CAM_POS : DEFAULT_CAM_POS);
+    camera.position.copy(liveStateRef.current.isExploded ? EXPLODED_CAM_POS : baseCam);
     camera.lookAt(DEFAULT_TARGET);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -449,7 +456,8 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
 
       // Smooth camera transition for Explode/Assemble or Reset View (cancels if user drags)
       if (cameraLerpActiveRef.current && !userInteracting) {
-        const destCam = targetExp ? EXPLODED_CAM_POS : DEFAULT_CAM_POS;
+        const baseCamPos = compactMode ? HERO_MOBILE_CAM_POS : DEFAULT_CAM_POS;
+        const destCam = targetExp ? EXPLODED_CAM_POS : baseCamPos;
         const alpha = 1 - Math.exp(-4.5 * dt);
         camera.position.lerp(destCam, alpha);
         controls.target.lerp(DEFAULT_TARGET, alpha);
@@ -576,12 +584,22 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
       {/* Subtle radial gold & cyan depth glow + Mark-LVIII HUD Arc Core bearing ring */}
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
         <div
-          className={`w-[280px] h-[280px] sm:w-[400px] sm:h-[400px] rounded-full blur-[95px] transition-opacity duration-700 ${
+          className={`w-[300px] h-[300px] sm:w-[420px] sm:h-[420px] rounded-full blur-[95px] transition-opacity duration-700 ${
             isDarkMode
-              ? "bg-[radial-gradient(circle,rgba(34,211,238,0.18)_0%,rgba(217,155,38,0.14)_45%,transparent_75%)] opacity-90"
+              ? "bg-[radial-gradient(circle,rgba(34,211,238,0.18)_0%,rgba(217,155,38,0.15)_45%,transparent_75%)] opacity-90"
               : "bg-[radial-gradient(circle,rgba(2,132,199,0.15)_0%,rgba(217,119,6,0.1)_48%,transparent_75%)] opacity-80"
           }`}
         />
+        {(characterState === "talking" || state === "listening") && animateBackground && (
+          <div
+            aria-hidden="true"
+            className={`dm-reactor-ripple absolute w-[220px] h-[220px] sm:w-[270px] sm:h-[270px] rounded-full border ${
+              state === "listening"
+                ? "border-cyan-400/55"
+                : "border-amber-400/55"
+            }`}
+          />
+        )}
         <svg
           viewBox="0 0 400 400"
           aria-hidden="true"
@@ -643,38 +661,47 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
         </svg>
       </div>
 
-      {/* Top-left crisp core specification panel (Video 2 inspired, solid/alpha no blur over WebGL) */}
-      <div className="pointer-events-none absolute top-2 left-2 sm:top-3 sm:left-4 z-20 rounded-lg border border-amber-500/25 bg-white/85 dark:bg-[#050911]/82 px-2.5 py-2 text-[10px] font-mono shadow-sm">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-amber-500/20 pb-1 mb-1">
-          <span className="font-semibold tracking-[0.14em] text-amber-700 dark:text-amber-300">
+      {/* Collapsible ARC CORE chip at top-left */}
+      <div className="absolute top-2 left-2 sm:top-3 sm:left-4 z-20">
+        <button
+          type="button"
+          onClick={() => setArcChipExpanded((v) => !v)}
+          aria-expanded={arcChipExpanded}
+          className="dm-press flex items-center gap-2 rounded-lg border border-amber-500/30 bg-white/88 dark:bg-[#060b14]/88 px-2.5 py-1.5 text-left shadow-sm cursor-pointer"
+        >
+          <span className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.75)] shrink-0" />
+          <span className="font-display text-xs font-semibold tracking-wider text-amber-800 dark:text-amber-300">
             ARC CORE
           </span>
-          <span className="text-[9px] tracking-wider text-cyan-700 dark:text-cyan-300 tabular-nums">
-            {isExploded ? "EXPLODED" : "ASSEMBLED"}
+          <span className="font-mono text-[11px] text-cyan-700 dark:text-cyan-300 tabular-nums">
+            {isExploded ? "EXPLODED" : "LIVE"}
           </span>
-        </div>
-        <div className="space-y-0.5 text-[9px] text-slate-600 dark:text-slate-400 tabular-nums">
-          <div className="flex items-center justify-between gap-4">
-            <span>TIERS</span>
-            <span className="text-slate-900 dark:text-slate-200">08 · PBR GOLD</span>
-          </div>
-          {modelName && (
+          {arcChipExpanded ? <ChevronUp size={13} className="text-slate-400" /> : <ChevronDown size={13} className="text-slate-400" />}
+        </button>
+        {arcChipExpanded && (
+          <div className="mt-1.5 rounded-lg border border-amber-500/25 bg-white/92 dark:bg-[#050911]/92 px-3 py-2 text-xs font-mono text-slate-600 dark:text-slate-300 shadow-lg space-y-1 tabular-nums">
             <div className="flex items-center justify-between gap-4">
-              <span>ENGINE</span>
-              <span className="max-w-[90px] truncate text-slate-900 dark:text-cyan-200 uppercase">
-                {modelName}
-              </span>
+              <span className="text-slate-400">TIERS</span>
+              <span className="text-slate-900 dark:text-slate-100">08 · PBR GOLD</span>
             </div>
-          )}
-        </div>
+            {modelName && (
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-slate-400">ENGINE</span>
+                <span className="max-w-[115px] truncate text-cyan-700 dark:text-cyan-300 uppercase">
+                  {modelName}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Desktop / Tablet right-side technical neural architecture panel (hidden on narrow phones so center 3D stays 100% clear) */}
-      <div className="hidden md:block pointer-events-none absolute top-3 right-4 z-20 w-52 rounded-lg border border-cyan-500/20 bg-white/85 dark:bg-[#050911]/82 px-3 py-2.5 text-[10px] font-mono shadow-sm">
-        <div className="border-b border-slate-200 dark:border-cyan-500/20 pb-1 mb-1.5 text-[9px] font-semibold tracking-[0.16em] text-cyan-700 dark:text-cyan-300">
+      {/* Desktop / Tablet right-side technical neural architecture panel (hidden on phones so hero reactor stays uncluttered) */}
+      <div className="hidden md:block pointer-events-none absolute top-3 right-4 z-20 w-52 rounded-lg border border-cyan-500/20 bg-white/85 dark:bg-[#050911]/82 px-3 py-2.5 text-[11px] font-mono shadow-sm">
+        <div className="border-b border-slate-200 dark:border-cyan-500/20 pb-1 mb-1.5 text-[10px] font-semibold tracking-[0.14em] text-cyan-700 dark:text-cyan-300">
           CORE ARCHITECTURE
         </div>
-        <div className="space-y-1 text-[9px] leading-relaxed text-slate-600 dark:text-slate-400 tabular-nums">
+        <div className="space-y-1 text-[10px] leading-relaxed text-slate-600 dark:text-slate-400 tabular-nums">
           <div className="flex justify-between">
             <span>CROWN APERTURE</span>
             <span className="text-amber-700 dark:text-amber-300">TIER 01</span>
@@ -703,45 +730,45 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
         <div
           ref={stageRef}
           data-allow-3d-touch="true"
-          className="relative z-10 w-full flex-1 min-h-[160px] max-w-[540px] cursor-grab active:cursor-grabbing touch-none"
+          className="relative z-10 w-full flex-1 min-h-[200px] max-w-[560px] cursor-grab active:cursor-grabbing touch-none"
         />
       ) : (
         <canvas
           id="myraa-hologram-living-canvas"
           ref={fallbackCanvasRef}
-          className="relative z-10 w-full flex-1 min-h-[160px] max-w-[440px] pointer-events-none"
+          className="relative z-10 w-full flex-1 min-h-[200px] max-w-[460px] pointer-events-none"
         />
       )}
 
-      {/* Video 2-inspired compact control strip + readout cleanly below the 3D reactor */}
+      {/* Compact 3D control strip cleanly below the reactor */}
       <div className="relative z-20 flex flex-col items-center gap-1.5 pb-1 shrink-0">
         <div className="flex items-center gap-1.5" role="group" aria-label="3D core view controls">
           <button
             type="button"
             onClick={() => setExploded(false)}
             aria-pressed={!isExploded}
-            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10px] font-mono font-semibold tracking-wider whitespace-nowrap transition cursor-pointer ${
+            className={`dm-press inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-sans font-medium whitespace-nowrap transition cursor-pointer ${
               !isExploded
                 ? "border-amber-500/60 bg-amber-500/18 text-amber-800 dark:text-amber-200"
                 : "border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 text-slate-700 dark:text-slate-300 hover:border-amber-400/50"
             }`}
           >
-            <Minimize2 size={11} />
-            <span>ASSEMBLE</span>
+            <Minimize2 size={12} />
+            <span>Assemble</span>
           </button>
 
           <button
             type="button"
             onClick={() => setExploded(true)}
             aria-pressed={isExploded}
-            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10px] font-mono font-semibold tracking-wider whitespace-nowrap transition cursor-pointer ${
+            className={`dm-press inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-sans font-medium whitespace-nowrap transition cursor-pointer ${
               isExploded
                 ? "border-cyan-500/65 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200"
                 : "border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 text-slate-700 dark:text-slate-300 hover:border-cyan-400/50"
             }`}
           >
-            <Layers size={11} />
-            <span>EXPLODE</span>
+            <Layers size={12} />
+            <span>Explode</span>
           </button>
 
           <button
@@ -749,10 +776,10 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
             onClick={() => setResetNonce((n) => n + 1)}
             aria-label="Reset 3D camera view"
             title="Reset 3D camera view"
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2 py-1 text-[10px] font-mono tracking-wider text-slate-700 dark:text-slate-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
+            className="dm-press inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2.5 py-1 text-xs font-sans text-slate-700 dark:text-slate-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
           >
-            <RotateCcw size={11} />
-            <span className="hidden sm:inline">RESET</span>
+            <RotateCcw size={12} />
+            <span className="hidden sm:inline">Reset</span>
           </button>
 
           <button
@@ -762,23 +789,25 @@ export const MyraaCoreVisualizer: React.FC<MyraaCoreVisualizerProps> = ({
             }
             aria-label="Switch HUD background pattern"
             title="Switch HUD Backdrop (Grid / Hex / Stars)"
-            className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
+            className="dm-press inline-flex min-h-[34px] items-center rounded-lg border border-slate-300 dark:border-white/15 bg-white/85 dark:bg-[#060b14]/85 px-2.5 py-1 text-xs font-mono uppercase text-cyan-700 dark:text-cyan-300 hover:border-cyan-400/50 whitespace-nowrap transition cursor-pointer"
           >
             {hudScene}
           </button>
         </div>
 
-        <div className="pointer-events-none flex flex-col items-center gap-0.5 text-center">
-          <span
-            className="font-mono text-[10px] tracking-[0.24em] font-medium lowercase"
-            style={{ color: textAccent }}
-          >
-            {computedStatus}
-          </span>
-          <span className="font-display text-[9px] tracking-[0.34em] uppercase text-slate-500 dark:text-amber-200/70">
-            DARK MASK AI
-          </span>
-        </div>
+        {!hideBottomReadout && (
+          <div className="pointer-events-none flex flex-col items-center gap-0.5 text-center">
+            <span
+              className="font-mono text-xs tracking-[0.2em] font-medium lowercase"
+              style={{ color: textAccent }}
+            >
+              {computedStatus}
+            </span>
+            <span className="font-display text-[11px] tracking-[0.3em] uppercase text-slate-500 dark:text-amber-200/70">
+              DARK MASK AI
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

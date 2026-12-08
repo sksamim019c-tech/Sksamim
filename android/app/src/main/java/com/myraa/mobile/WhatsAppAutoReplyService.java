@@ -345,9 +345,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
               startActivity(shareIntent);
               boolean accessibilityActive = WhatsAppDirectReplyService.serviceConnected
                 || WhatsAppDirectReplyService.isAccessibilityEnabled(this);
+              String engineTag = audioResult.fallbackUsed
+                ? "Synthesized via local Android speech fallback (Gemini TTS quota busy)"
+                : ("Real " + audioResult.voiceName + " AI voice");
               String statusNote = accessibilityActive
-                ? "Real " + audioResult.voiceName + " AI voice (.m4a) opened in WhatsApp — Accessibility Send assist active."
-                : "Real " + audioResult.voiceName + " AI voice (.m4a) opened in WhatsApp share sheet; select contact & tap Send.";
+                ? engineTag + " opened in WhatsApp — Accessibility Send assist active."
+                : engineTag + " opened in WhatsApp share sheet; select contact & tap Send.";
               AutoReplyBrain.updateIncomingVoiceResult(
                 this, prefs, incomingId, "prepared", audioResult.spokenText, audioResult.voiceName,
                 audioResult.fileName, audioResult.durationMs, statusNote

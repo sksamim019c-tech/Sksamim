@@ -1238,37 +1238,50 @@ async function startServer() {
         },
       });
 
-      const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+      const ttsModels = [
+        "gemini-2.5-flash-preview-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-3.8-flash-tts",
+      ];
       let lastErr: unknown = null;
       for (const model of ttsModels) {
-        try {
-          const response = await ai.models.generateContent({
-            model,
-            contents: cleanText,
-            config: {
-              responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: activeVoice,
+        for (let retry = 0; retry < 2; retry++) {
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents: cleanText,
+              config: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {
+                      voiceName: activeVoice,
+                    },
                   },
                 },
               },
-            },
-          });
-          const parts = response.candidates?.[0]?.content?.parts || [];
-          const audioPart = parts.find((p) => p?.inlineData?.data);
-          const audioBase64 = audioPart?.inlineData?.data;
-          if (audioBase64) {
-            return res.json({
-              audioBase64,
-              mimeType: audioPart?.inlineData?.mimeType || "audio/pcm;rate=24000",
-              voiceName: activeVoice,
-              model,
             });
+            const parts = response.candidates?.[0]?.content?.parts || [];
+            const audioPart = parts.find((p) => p?.inlineData?.data);
+            const audioBase64 = audioPart?.inlineData?.data;
+            if (audioBase64) {
+              return res.json({
+                audioBase64,
+                mimeType: audioPart?.inlineData?.mimeType || "audio/pcm;rate=24000",
+                voiceName: activeVoice,
+                model,
+              });
+            }
+          } catch (err: any) {
+            lastErr = err;
+            const status = Number(err?.status || err?.code || 0);
+            if ((status === 429 || status === 503) && retry === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 450));
+              continue;
+            }
+            break;
           }
-        } catch (err) {
-          lastErr = err;
         }
       }
       throw lastErr || new Error("Gemini TTS returned no audio data.");

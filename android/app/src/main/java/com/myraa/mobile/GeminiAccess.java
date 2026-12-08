@@ -517,7 +517,10 @@ public final class GeminiAccess {
     if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
     }
-    String cleanText = text == null ? "" : text.trim();
+    String cleanText = text == null ? "" : text.replaceAll("[\\p{So}\\p{Cn}\\u200B-\\u200D\\uFEFF]+", " ").replaceAll("\\s+", " ").trim();
+    if (cleanText.isEmpty() && text != null) {
+      cleanText = text.trim();
+    }
     if (cleanText.isEmpty()) {
       throw new Failure("TTS_TEXT_EMPTY", 400, "No text to speak.");
     }
@@ -525,54 +528,71 @@ public final class GeminiAccess {
       cleanText = cleanText.substring(0, 2400);
     }
     String safeVoice = (voiceName != null && voiceName.matches("[A-Za-z0-9_-]{1,40}")) ? voiceName : "Aoede";
-    List<String> ttsModels = Arrays.asList("gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts");
+    List<String> ttsModels = Arrays.asList(
+      "gemini-2.5-flash-preview-tts",
+      "gemini-3.8-flash-lite-tts",
+      "gemini-2.5-pro-preview-tts",
+      "gemini-3.8-flash-tts"
+    );
     Failure lastFailure = null;
     for (int i = 0; i < ttsModels.size(); i++) {
       String modelId = ttsModels.get(i);
-      HttpsURLConnection connection = null;
-      try {
-        JSONObject voiceConfig = new JSONObject()
-          .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", safeVoice));
-        JSONObject genConfig = new JSONObject()
-          .put("responseModalities", new JSONArray().put("AUDIO"))
-          .put("speechConfig", new JSONObject().put("voiceConfig", voiceConfig));
-        JSONArray contents = new JSONArray().put(
-          new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", cleanText)))
-        );
-        JSONObject request = new JSONObject()
-          .put("contents", contents)
-          .put("generationConfig", genConfig);
+      for (int attempt = 0; attempt < 2; attempt++) {
+        HttpsURLConnection connection = null;
+        try {
+          JSONObject voiceConfig = new JSONObject()
+            .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", safeVoice));
+          JSONObject genConfig = new JSONObject()
+            .put("responseModalities", new JSONArray().put("AUDIO"))
+            .put("speechConfig", new JSONObject().put("voiceConfig", voiceConfig));
+          JSONArray contents = new JSONArray().put(
+            new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", cleanText)))
+          );
+          JSONObject request = new JSONObject()
+            .put("contents", contents)
+            .put("generationConfig", genConfig);
 
-        connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + modelId + ":generateContent"));
-        if (observer != null) observer.opened(connection);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestMethod("POST");
-        connection.setConnectTimeout(6000);
-        connection.setReadTimeout(25000);
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json");
-        connection.setRequestProperty("x-goog-api-key", key);
-        try (OutputStream out = connection.getOutputStream()) {
-          out.write(request.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        int status = connection.getResponseCode();
-        if (status >= 200 && status < 300) {
-          String body = read(connection.getInputStream(), 8 * 1024 * 1024);
-          TtsAudio parsed = extractTtsAudio(body);
-          if (parsed != null && parsed.pcmBytes.length > 0) {
-            return parsed;
+          connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + modelId + ":generateContent"));
+          if (observer != null) observer.opened(connection);
+          connection.setInstanceFollowRedirects(false);
+          connection.setRequestMethod("POST");
+          connection.setConnectTimeout(6000);
+          connection.setReadTimeout(25000);
+          connection.setDoOutput(true);
+          connection.setRequestProperty("Content-Type", "application/json");
+          connection.setRequestProperty("x-goog-api-key", key);
+          try (OutputStream out = connection.getOutputStream()) {
+            out.write(request.toString().getBytes(StandardCharsets.UTF_8));
           }
-          lastFailure = new Failure("EMPTY_TTS_AUDIO", 200, "Gemini TTS returned no audio.");
-          continue;
+          int status = connection.getResponseCode();
+          if (status >= 200 && status < 300) {
+            String body = read(connection.getInputStream(), 8 * 1024 * 1024);
+            TtsAudio parsed = extractTtsAudio(body);
+            if (parsed != null && parsed.pcmBytes.length > 0) {
+              return parsed;
+            }
+            lastFailure = new Failure("EMPTY_TTS_AUDIO", 200, "Gemini TTS returned no audio.");
+            break;
+          }
+          String errBody = read(connection.getErrorStream(), 65536);
+          lastFailure = failure(status, errBody);
+          if (status == 401 || status == 403) throw lastFailure;
+          if ((status == 429 || status == 503 || status == 500) && attempt == 0) {
+            try { Thread.sleep(450L); } catch (InterruptedException ignored) {}
+            continue;
+          }
+          break;
+        } catch (IOException ioError) {
+          lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "TTS network failed." : ioError.getMessage());
+          if (attempt == 0) {
+            try { Thread.sleep(250L); } catch (InterruptedException ignored) {}
+            continue;
+          }
+          break;
+        } finally {
+          if (connection != null) connection.disconnect();
+          if (observer != null) observer.opened(null);
         }
-        String errBody = read(connection.getErrorStream(), 65536);
-        lastFailure = failure(status, errBody);
-        if (status == 401 || status == 403) throw lastFailure;
-      } catch (IOException ioError) {
-        lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "TTS network failed." : ioError.getMessage());
-      } finally {
-        if (connection != null) connection.disconnect();
-        if (observer != null) observer.opened(null);
       }
     }
     throw lastFailure != null ? lastFailure : new Exception("Gemini TTS unavailable.");

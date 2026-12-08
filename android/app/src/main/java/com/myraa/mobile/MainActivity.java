@@ -3,6 +3,7 @@ package com.myraa.mobile;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -14,6 +15,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.graphics.Color;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
@@ -27,6 +30,7 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -52,6 +56,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -95,6 +100,7 @@ public class MainActivity extends Activity {
   private static final int FILE_CHOOSER_REQUEST = 85;
   private static final int WEB_PERMISSION_REQUEST = 86;
   private static final int TERMUX_PERMISSION_REQUEST = 87;
+  private static final int BIOMETRIC_CONFIRM_REQUEST = 88;
   private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
   private static final Set<String> ALLOWED_TERMUX_API_COMMANDS = new java.util.HashSet<>(Arrays.asList(
     "termux-battery-status", "termux-clipboard-get", "termux-clipboard-set", "termux-device-info",
@@ -1012,14 +1018,21 @@ public class MainActivity extends Activity {
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
         boolean notificationReplyEnabled = input.optBoolean("notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs));
         boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
+        boolean wasVoiceReplyEnabled = AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
         boolean backgroundServiceEnabled = input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
         boolean autoDetectEnabled = input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
         boolean duplicateProtectionEnabled = input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
         boolean smartMemoryEnabled = input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
         boolean adaptiveToneEnabled = input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
-        boolean voiceReplyEnabled = input.optBoolean("voiceReplyEnabled", AutoReplyBrain.isVoiceAutoReplyEnabled(prefs));
+        boolean voiceReplyEnabled = input.optBoolean("voiceReplyEnabled", wasVoiceReplyEnabled);
         boolean voiceReplyAutoSend = input.optBoolean("voiceReplyAutoSend", AutoReplyBrain.isVoiceAutoReplyAutoSend(prefs));
         boolean incomingCaptureEnabled = input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
+        if (!wasVoiceReplyEnabled && voiceReplyEnabled) {
+          if (!input.has("voiceReplyAutoSend")) voiceReplyAutoSend = true;
+          if (!input.has("incomingCaptureEnabled")) incomingCaptureEnabled = true;
+          if (!input.has("autoDetectEnabled")) autoDetectEnabled = true;
+          if (!input.has("backgroundServiceEnabled")) backgroundServiceEnabled = true;
+        }
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
@@ -1772,6 +1785,75 @@ public class MainActivity extends Activity {
         return;
       }
       terminalNetwork.execute(() -> runBoundedNativeWorkspaceShell(reqId, rawCmd, workdir));
+    }
+
+    @JavascriptInterface public boolean isBiometricAvailable() {
+      try {
+        if (Build.VERSION.SDK_INT >= 29) {
+          BiometricManager bm = getSystemService(BiometricManager.class);
+          if (bm != null) {
+            int res = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            if (res == BiometricManager.BIOMETRIC_SUCCESS) return true;
+          }
+        }
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        return km != null && km.isDeviceSecure();
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public void authenticateBiometric() {
+      runOnUiThread(() -> {
+        try {
+          if (Build.VERSION.SDK_INT >= 28) {
+            BiometricPrompt.Builder builder = new BiometricPrompt.Builder(MainActivity.this)
+              .setTitle("Unlock DARK MASK AI")
+              .setSubtitle("Verify your identity to access the vault");
+            if (Build.VERSION.SDK_INT >= 30) {
+              builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            } else {
+              builder.setNegativeButton("Use PIN", getMainExecutor(), (dialog, which) -> {
+                emit(json("type", "biometric-auth", "ok", false, "cancelled", true, "message", "Use your Vault PIN."));
+              });
+            }
+            BiometricPrompt prompt = builder.build();
+            CancellationSignal signal = new CancellationSignal();
+            prompt.authenticate(signal, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+              @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                emit(json("type", "biometric-auth", "ok", true, "message", "Unlocked via biometrics."));
+              }
+              @Override public void onAuthenticationError(int errorCode, CharSequence errString) {
+                emit(json("type", "biometric-auth", "ok", false, "message", errString == null ? "Biometric authentication cancelled." : errString.toString()));
+              }
+              @Override public void onAuthenticationFailed() {
+                emit(json("type", "biometric-auth", "ok", false, "message", "Biometric not recognized. Try again."));
+              }
+            });
+            return;
+          }
+          KeyguardManager km = getSystemService(KeyguardManager.class);
+          if (km != null && km.isDeviceSecure()) {
+            Intent confirm = km.createConfirmDeviceCredentialIntent("Unlock DARK MASK AI", "Verify device lock screen credential");
+            if (confirm != null) {
+              pendingPermissionCode = BIOMETRIC_CONFIRM_REQUEST;
+              startActivityForResult(confirm, BIOMETRIC_CONFIRM_REQUEST);
+              return;
+            }
+          }
+          emit(json("type", "biometric-auth", "ok", false, "message", "Biometric unlock is unavailable on this device."));
+        } catch (Exception err) {
+          emit(json("type", "biometric-auth", "ok", false, "message", err.getMessage() == null ? "Biometric prompt failed." : err.getMessage()));
+        }
+      });
+    }
+
+    @JavascriptInterface public void vibrateLight() {
+      runOnUiThread(() -> {
+        try {
+          if (web != null) web.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        } catch (Exception ignored) {}
+      });
     }
   }
 
@@ -3159,6 +3241,12 @@ public class MainActivity extends Activity {
         }
       }
       emit(json("type", "coding-export-result", "ok", false, "filename", name, "message", "Export cancelled."));
+      return;
+    }
+    if (requestCode == BIOMETRIC_CONFIRM_REQUEST) {
+      pendingPermissionCode = 0;
+      boolean unlocked = resultCode == RESULT_OK;
+      emit(json("type", "biometric-auth", "ok", unlocked, "message", unlocked ? "Unlocked via device credential." : "Biometric verification cancelled."));
       return;
     }
     if (requestCode == FILE_CHOOSER_REQUEST) {

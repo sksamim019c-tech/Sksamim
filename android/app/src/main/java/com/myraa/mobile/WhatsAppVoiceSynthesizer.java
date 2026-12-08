@@ -5,8 +5,12 @@ import android.content.SharedPreferences;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.net.Uri;
+import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -15,6 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -26,6 +33,7 @@ public final class WhatsAppVoiceSynthesizer {
   private static final int MAX_CACHED_CLIPS = 25;
   private static final int AAC_BITRATE = 48000;
   private static final Pattern URL_PATTERN = Pattern.compile("https?://\\S+");
+  private static final Pattern EMOJI_OR_CTRL_PATTERN = Pattern.compile("[\\p{So}\\p{Cn}\\u200B-\\u200D\\uFEFF]+");
 
   public static final class Result {
     public final String fileName;
@@ -35,6 +43,7 @@ public final class WhatsAppVoiceSynthesizer {
     public final String voiceName;
     public final long durationMs;
     public final String spokenText;
+    public final boolean fallbackUsed;
 
     public Result(
         String fileName,
@@ -44,6 +53,18 @@ public final class WhatsAppVoiceSynthesizer {
         String voiceName,
         long durationMs,
         String spokenText) {
+      this(fileName, file, contentUri, mimeType, voiceName, durationMs, spokenText, false);
+    }
+
+    public Result(
+        String fileName,
+        File file,
+        Uri contentUri,
+        String mimeType,
+        String voiceName,
+        long durationMs,
+        String spokenText,
+        boolean fallbackUsed) {
       this.fileName = fileName;
       this.file = file;
       this.contentUri = contentUri;
@@ -51,6 +72,7 @@ public final class WhatsAppVoiceSynthesizer {
       this.voiceName = voiceName;
       this.durationMs = durationMs;
       this.spokenText = spokenText;
+      this.fallbackUsed = fallbackUsed;
     }
   }
 
@@ -59,10 +81,12 @@ public final class WhatsAppVoiceSynthesizer {
   public static String sanitizeForNaturalSpeech(String text) {
     if (text == null) return "";
     String cleaned = URL_PATTERN.matcher(text).replaceAll("");
+    cleaned = EMOJI_OR_CTRL_PATTERN.matcher(cleaned).replaceAll(" ");
     cleaned = cleaned.replace("`", "").replace("*", "").replace("#", "");
     cleaned = cleaned.replaceAll("\\s+", " ").trim();
     if (cleaned.length() > 1600) {
-      cleaned = cleaned.substring(0, 1600).trim();
+      int lastSpace = cleaned.lastIndexOf(' ', 1600);
+      cleaned = cleaned.substring(0, lastSpace > 1200 ? lastSpace : 1600).trim();
     }
     return cleaned;
   }
@@ -93,21 +117,48 @@ public final class WhatsAppVoiceSynthesizer {
       voice = "Aoede";
     }
 
+    File dir = VoiceAudioContentProvider.getAudioDirectory(context);
+    pruneOldClips(dir);
+    String safeVoiceSlug = voice.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "");
+    if (safeVoiceSlug.isEmpty()) safeVoiceSlug = "voice";
+    long ts = System.currentTimeMillis();
+
     GeminiAccess engine = gemini != null ? gemini : new GeminiAccess();
-    GeminiAccess.TtsAudio pcmAudio = engine.synthesizeSpeech(key, spoken, voice, null);
+    GeminiAccess.TtsAudio pcmAudio = null;
+    Exception geminiErr = null;
+    try {
+      pcmAudio = engine.synthesizeSpeech(key, spoken, voice, null);
+    } catch (GeminiAccess.Failure failure) {
+      if ("KEY_MISSING".equals(failure.code) || "KEY_FORMAT_INVALID".equals(failure.code)
+          || failure.httpStatus == 401 || failure.httpStatus == 403 || "API_KEY_INVALID".equals(failure.code)) {
+        throw failure;
+      }
+      geminiErr = failure;
+    } catch (Exception err) {
+      geminiErr = err;
+    }
+
     if (pcmAudio == null || pcmAudio.pcmBytes == null || pcmAudio.pcmBytes.length < 32) {
+      File offlineWav = new File(dir, "wa_voice_" + ts + "_" + safeVoiceSlug + "_local.wav");
+      if (synthesizeWithAndroidTtsFile(context, spoken, offlineWav)) {
+        long offlineDuration = probeAudioDurationMs(offlineWav, spoken);
+        return new Result(
+          offlineWav.getName(),
+          offlineWav,
+          VoiceAudioContentProvider.buildContentUri(offlineWav.getName()),
+          "audio/wav",
+          voice,
+          offlineDuration,
+          spoken,
+          true
+        );
+      }
+      if (geminiErr != null) throw geminiErr;
       throw new GeminiAccess.Failure("EMPTY_TTS_AUDIO", 200, "Gemini TTS returned empty audio.");
     }
 
     int sampleRate = pcmAudio.sampleRate >= 8000 && pcmAudio.sampleRate <= 96000 ? pcmAudio.sampleRate : 24000;
     long durationMs = Math.max(400L, Math.round((pcmAudio.pcmBytes.length / (2.0 * sampleRate)) * 1000.0));
-
-    File dir = VoiceAudioContentProvider.getAudioDirectory(context);
-    pruneOldClips(dir);
-
-    String safeVoiceSlug = voice.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "");
-    if (safeVoiceSlug.isEmpty()) safeVoiceSlug = "voice";
-    long ts = System.currentTimeMillis();
 
     File m4aFile = new File(dir, "wa_voice_" + ts + "_" + safeVoiceSlug + ".m4a");
     try {
@@ -120,7 +171,8 @@ public final class WhatsAppVoiceSynthesizer {
           "audio/mp4",
           voice,
           durationMs,
-          spoken
+          spoken,
+          false
         );
       }
     } catch (Exception ignored) {
@@ -136,8 +188,73 @@ public final class WhatsAppVoiceSynthesizer {
       "audio/wav",
       voice,
       durationMs,
-      spoken
+      spoken,
+      false
     );
+  }
+
+  private static boolean synthesizeWithAndroidTtsFile(Context context, String text, File targetWav) {
+    final CountDownLatch initLatch = new CountDownLatch(1);
+    final CountDownLatch doneLatch = new CountDownLatch(1);
+    final AtomicBoolean ready = new AtomicBoolean(false);
+    final AtomicBoolean success = new AtomicBoolean(false);
+    final TextToSpeech[] holder = new TextToSpeech[1];
+    try {
+      holder[0] = new TextToSpeech(context.getApplicationContext(), status -> {
+        ready.set(status == TextToSpeech.SUCCESS);
+        initLatch.countDown();
+      });
+      if (!initLatch.await(4500L, TimeUnit.MILLISECONDS) || !ready.get()) {
+        return false;
+      }
+      holder[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
+        @Override public void onStart(String utteranceId) {}
+        @Override public void onDone(String utteranceId) {
+          success.set(true);
+          doneLatch.countDown();
+        }
+        @Override public void onError(String utteranceId) {
+          success.set(false);
+          doneLatch.countDown();
+        }
+        @Override public void onError(String utteranceId, int errorCode) {
+          success.set(false);
+          doneLatch.countDown();
+        }
+      });
+      String uttId = "wa_local_" + System.currentTimeMillis();
+      Bundle params = new Bundle();
+      int req = holder[0].synthesizeToFile(text, params, targetWav, uttId);
+      if (req != TextToSpeech.SUCCESS) {
+        return false;
+      }
+      doneLatch.await(15000L, TimeUnit.MILLISECONDS);
+      return success.get() && targetWav.exists() && targetWav.length() > 64L;
+    } catch (Exception ignored) {
+      if (targetWav.exists()) targetWav.delete();
+      return false;
+    } finally {
+      if (holder[0] != null) {
+        try { holder[0].stop(); } catch (Exception ignored) {}
+        try { holder[0].shutdown(); } catch (Exception ignored) {}
+      }
+    }
+  }
+
+  private static long probeAudioDurationMs(File file, String spoken) {
+    MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+    try {
+      mmr.setDataSource(file.getAbsolutePath());
+      String raw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+      if (raw != null) {
+        long ms = Long.parseLong(raw.trim());
+        if (ms > 0L) return ms;
+      }
+    } catch (Exception ignored) {
+    } finally {
+      try { mmr.release(); } catch (Exception ignored) {}
+    }
+    return Math.max(900L, spoken.length() * 65L);
   }
 
   private static void encodePcmToM4a(byte[] pcmBytes, int sampleRate, File outputFile) throws IOException {
@@ -164,6 +281,7 @@ public final class WhatsAppVoiceSynthesizer {
       long totalSamplesFed = 0L;
       boolean inputDone = false;
       boolean outputDone = false;
+      int eosWaitSpins = 0;
 
       while (!outputDone) {
         if (!inputDone) {
@@ -197,14 +315,19 @@ public final class WhatsAppVoiceSynthesizer {
 
         int outIdx = codec.dequeueOutputBuffer(info, 10000L);
         if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+          if (inputDone && ++eosWaitSpins > 80) {
+            break;
+          }
           continue;
         } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          eosWaitSpins = 0;
           if (!muxerStarted) {
             trackIndex = muxer.addTrack(codec.getOutputFormat());
             muxer.start();
             muxerStarted = true;
           }
         } else if (outIdx >= 0) {
+          eosWaitSpins = 0;
           ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
           if (outBuf != null && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0 && muxerStarted) {
             outBuf.position(info.offset);

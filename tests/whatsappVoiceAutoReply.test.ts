@@ -130,3 +130,35 @@ test('MainActivity, mobileTypes, Settings, and WhatsAppHubModal keep voice synce
   assert.match(appTsx, /VOICE AUTO: ON/);
   assert.match(appTsx, /WA MESSAGES/);
 });
+
+test('enforces voice TTS fallback, one-tap dependency activation, Settings directory, Home bottom nav, and biometrics', async () => {
+  const synthJava = await fs.readFile(
+    'android/app/src/main/java/com/myraa/mobile/WhatsAppVoiceSynthesizer.java',
+    'utf8',
+  );
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
+  const appTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+  const manifestXml = await fs.readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
+
+  assert.match(manifestXml, /android\.permission\.USE_BIOMETRIC/);
+  assert.match(synthJava, /synthesizeWithAndroidTtsFile/);
+  assert.match(synthJava, /fallbackUsed/);
+
+  assert.match(mainJava, /wasVoiceReplyEnabled/);
+  assert.match(mainJava, /authenticateBiometric/);
+  assert.match(mainJava, /isBiometricAvailable/);
+  assert.match(mainJava, /vibrateLight/);
+
+  assert.match(settingsTsx, /Search settings/);
+  assert.match(settingsTsx, /Advanced Voice Delivery Options/);
+  assert.match(settingsTsx, /Biometric Unlock/);
+  assert.match(settingsTsx, /2800/);
+
+  assert.match(appTsx, /Primary app sections/);
+  assert.match(appTsx, /Suggested prompts/);
+  assert.match(appTsx, /Unlock with Biometrics/);
+  assert.match(appTsx, /PINNED_HISTORY_STORAGE_KEY/);
+  assert.match(appTsx, /Grant Recommended Permissions/);
+});
+

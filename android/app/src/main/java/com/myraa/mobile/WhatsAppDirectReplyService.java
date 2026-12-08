@@ -699,6 +699,33 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       }
     }
 
+    if (!pending.contactSelected && contactMatch == null && !pending.targetSender.isEmpty()) {
+      AccessibilityNodeInfo searchField = findFirstByIds(root, rootPkg, "search_src_text");
+      if (searchField == null) searchField = findFirstByClass(root, "android.widget.EditText");
+      if (searchField != null && searchField.isVisibleToUser()) {
+        CharSequence existing = searchField.getText();
+        String existingStr = existing == null ? "" : existing.toString().trim();
+        if (!AutoReplyBrain.normalizeForDedup(existingStr).equals(normTarget)) {
+          Bundle args = new Bundle();
+          args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pending.targetSender);
+          if (searchField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            lastVoiceDispatchTapAt = now;
+            mainHandler.postDelayed(trailingScanRunnable, 420L);
+            return true;
+          }
+        }
+      } else {
+        AccessibilityNodeInfo searchBtn = findFirstByIds(root, rootPkg, "menuitem_search");
+        if (searchBtn == null) searchBtn = findSearchIconByDescription(root);
+        AccessibilityNodeInfo searchTarget = findClickableSelfOrParent(searchBtn);
+        if (searchTarget != null && searchTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+          lastVoiceDispatchTapAt = now;
+          mainHandler.postDelayed(trailingScanRunnable, 360L);
+          return true;
+        }
+      }
+    }
+
     boolean directHeaderMatches = !normTarget.isEmpty() && !normTitle.isEmpty()
       && (normTitle.equals(normTarget) || normTitle.contains(normTarget));
     if (pending.contactSelected || directHeaderMatches) {
@@ -740,6 +767,22 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     return false;
   }
 
+  private static AccessibilityNodeInfo findSearchIconByDescription(AccessibilityNodeInfo root) {
+    if (root == null) return null;
+    CharSequence desc = root.getContentDescription();
+    if (desc != null && root.isVisibleToUser()) {
+      String lower = desc.toString().toLowerCase(Locale.ROOT).trim();
+      if ("search".equals(lower) || lower.contains("search")) {
+        return root;
+      }
+    }
+    for (int i = 0; i < root.getChildCount(); i++) {
+      AccessibilityNodeInfo match = findSearchIconByDescription(root.getChild(i));
+      if (match != null) return match;
+    }
+    return null;
+  }
+
   private static AccessibilityNodeInfo findMatchingContactRow(AccessibilityNodeInfo root, String normTarget) {
     if (root == null || normTarget == null || normTarget.isEmpty()) return null;
     List<AccessibilityNodeInfo> tvs = new ArrayList<>();
@@ -749,7 +792,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       if (tv == null || !tv.isVisibleToUser() || tv.getText() == null) continue;
       String candidate = AutoReplyBrain.normalizeForDedup(WhatsAppAutoReplyService.canonicalSenderName(tv.getText().toString()));
       if (candidate.isEmpty()) continue;
-      if (candidate.equals(normTarget)) {
+      if (candidate.equals(normTarget) || (normTarget.length() >= 3 && candidate.contains(normTarget))) {
         AccessibilityNodeInfo parentClickable = findClickableSelfOrParent(tv);
         if (parentClickable != null) return tv;
       }
