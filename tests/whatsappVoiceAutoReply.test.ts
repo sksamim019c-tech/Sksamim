@@ -144,6 +144,8 @@ test('enforces voice TTS fallback, one-tap dependency activation, Settings direc
   assert.match(manifestXml, /android\.permission\.USE_BIOMETRIC/);
   assert.match(synthJava, /synthesizeWithAndroidTtsFile/);
   assert.match(synthJava, /fallbackUsed/);
+  assert.match(synthJava, /failure\.status\s*==\s*401/);
+  assert.doesNotMatch(synthJava, /httpStatus/);
 
   assert.match(mainJava, /wasVoiceReplyEnabled/);
   assert.match(mainJava, /authenticateBiometric/);

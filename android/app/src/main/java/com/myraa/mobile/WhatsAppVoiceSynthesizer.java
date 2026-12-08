@@ -130,7 +130,7 @@ public final class WhatsAppVoiceSynthesizer {
       pcmAudio = engine.synthesizeSpeech(key, spoken, voice, null);
     } catch (GeminiAccess.Failure failure) {
       if ("KEY_MISSING".equals(failure.code) || "KEY_FORMAT_INVALID".equals(failure.code)
-          || failure.httpStatus == 401 || failure.httpStatus == 403 || "API_KEY_INVALID".equals(failure.code)) {
+          || failure.status == 401 || failure.status == 403 || "API_KEY_INVALID".equals(failure.code)) {
         throw failure;
       }
       geminiErr = failure;
