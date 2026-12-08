@@ -168,6 +168,7 @@ function WordRevealText({ text, animate = true }: { text: string; animate?: bool
 
 const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   enabled: true,
+  aiMaxEnabled: true,
   paused: false,
   pausedUntil: 0,
   autoSend: true,
@@ -178,6 +179,7 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   autoDetectEnabled: true,
   duplicateProtectionEnabled: true,
   replySpeed: 'instant',
+  personalityMode: 'mirror',
   languageAutoDetect: true,
   catchUpMissedEnabled: true,
   incomingCaptureEnabled: true,
@@ -193,6 +195,59 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   smartMemoryEnabled: true,
   adaptiveToneEnabled: true,
   memoryContactsCount: 0,
+  dailyDigestEnabled: true,
+  dailyDigestText: '0 messages auto-replied today, 0 need review.',
+  retryQueueCount: 0,
+  analytics: {
+    todayDate: '',
+    totalReplied: 0,
+    todayReplied: 0,
+    skippedCount: 0,
+    failedCount: 0,
+    avgLatencyMs: 0,
+    lastLatencyMs: 0,
+    needsReviewCount: 0,
+    retryQueueCount: 0,
+    languageCounts: {},
+  },
+  schedule: {
+    enabled: false,
+    nightEnabled: false,
+    nightStart: '23:00',
+    nightEnd: '07:00',
+    nightAction: 'quiet_reply',
+    nightMessage: "Hey, I'm away for the night — I'll get back to you properly tomorrow morning.",
+    officeEnabled: false,
+    officeStart: '10:00',
+    officeEnd: '18:00',
+    officeAction: 'professional_reply',
+    officeMessage: "Hi, I'm currently tied up with work and will follow up shortly.",
+    customDndEnabled: false,
+    customDndStart: '14:00',
+    customDndEnd: '16:00',
+    customDndAction: 'dnd_skip',
+    customDndMessage: "I'm currently in Do Not Disturb mode — will reply once available.",
+  },
+  quickTemplates: [
+    {
+      id: 'tpl_busy',
+      triggerKeywords: 'busy, call later',
+      replyText: "I'm a bit tied up right now — I'll get back to you properly soon.",
+      enabled: true,
+    },
+    {
+      id: 'tpl_address',
+      triggerKeywords: 'address, location',
+      replyText: "I'll share the exact location details in a moment.",
+      enabled: true,
+    },
+  ],
+  contactRules: {
+    savedContactStyle: 'warm_friendly',
+    unknownBehavior: 'cautious',
+    spamGuardEnabled: true,
+    overrides: {},
+  },
   logs: [],
   incomingMessages: [],
 };
@@ -2338,6 +2393,7 @@ export default function MobileApp() {
   const handleConfigureAutoReply = useCallback(
     (patch: AutoReplyPatch) => {
       const prev = autoReplyStateRef.current;
+      const aiMaxToggle = typeof patch.aiMaxEnabled === 'boolean' ? patch.aiMaxEnabled : undefined;
       let nextPausedUntil = prev.pausedUntil ?? 0;
       let nextPaused = Boolean(prev.paused);
       if (typeof patch.pausedUntil === 'number') {
@@ -2354,12 +2410,77 @@ export default function MobileApp() {
           nextPausedUntil = Date.now() + patch.pauseMinutes * 60000;
           nextPaused = true;
         }
+      } else if (aiMaxToggle === true) {
+        nextPausedUntil = 0;
+        nextPaused = false;
       }
+
+      const resolvedEnabled =
+        aiMaxToggle !== undefined ? aiMaxToggle : typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled;
+      const resolvedAiMax = aiMaxToggle !== undefined ? aiMaxToggle : resolvedEnabled;
+
+      let nextContactRules = patch.contactRules ?? prev.contactRules ?? DEFAULT_AUTOREPLY_STATE.contactRules;
+      if (patch.overrideContact) {
+        const key = patch.overrideContact.trim();
+        if (key) {
+          const currentOverrides = { ...(nextContactRules?.overrides || {}) };
+          const existing = currentOverrides[key] || {
+            displayName: key,
+            paused: false,
+            draftOnly: false,
+            category: '',
+            customNote: '',
+          };
+          currentOverrides[key] = {
+            displayName: existing.displayName || key,
+            paused: patch.overridePaused !== undefined ? patch.overridePaused : existing.paused,
+            draftOnly: patch.overrideDraftOnly !== undefined ? patch.overrideDraftOnly : existing.draftOnly,
+            category: patch.overrideCategory !== undefined ? patch.overrideCategory : existing.category,
+            customNote: patch.overrideNote !== undefined ? patch.overrideNote : existing.customNote,
+          };
+          nextContactRules = {
+            ...(nextContactRules || {
+              savedContactStyle: 'warm_friendly',
+              unknownBehavior: 'cautious',
+              spamGuardEnabled: true,
+              overrides: {},
+            }),
+            overrides: currentOverrides,
+          };
+        }
+      }
+
       const next: WhatsAppAutoReplyState = {
         ...prev,
         ...patch,
+        enabled: resolvedEnabled,
+        aiMaxEnabled: resolvedAiMax,
         paused: nextPaused,
         pausedUntil: nextPausedUntil,
+        notificationReplyEnabled:
+          aiMaxToggle === true ? true : (patch.notificationReplyEnabled ?? prev.notificationReplyEnabled ?? true),
+        directReplyEnabled: aiMaxToggle === true ? true : (patch.directReplyEnabled ?? prev.directReplyEnabled ?? true),
+        autoDetectEnabled: aiMaxToggle === true ? true : (patch.autoDetectEnabled ?? prev.autoDetectEnabled ?? true),
+        duplicateProtectionEnabled:
+          aiMaxToggle === true ? true : (patch.duplicateProtectionEnabled ?? prev.duplicateProtectionEnabled ?? true),
+        backgroundServiceEnabled:
+          aiMaxToggle === true ? true : (patch.backgroundServiceEnabled ?? prev.backgroundServiceEnabled ?? true),
+        smartMemoryEnabled: aiMaxToggle === true ? true : (patch.smartMemoryEnabled ?? prev.smartMemoryEnabled ?? true),
+        adaptiveToneEnabled:
+          aiMaxToggle === true ? true : (patch.adaptiveToneEnabled ?? prev.adaptiveToneEnabled ?? true),
+        languageAutoDetect:
+          aiMaxToggle === true ? true : (patch.languageAutoDetect ?? prev.languageAutoDetect ?? true),
+        catchUpMissedEnabled:
+          aiMaxToggle === true ? true : (patch.catchUpMissedEnabled ?? prev.catchUpMissedEnabled ?? true),
+        incomingCaptureEnabled:
+          aiMaxToggle === true ? true : (patch.incomingCaptureEnabled ?? prev.incomingCaptureEnabled ?? true),
+        dailyDigestEnabled:
+          aiMaxToggle === true ? true : (patch.dailyDigestEnabled ?? prev.dailyDigestEnabled ?? true),
+        replySpeed: aiMaxToggle === true ? (patch.replySpeed ?? prev.replySpeed ?? 'instant') : (patch.replySpeed ?? prev.replySpeed ?? 'instant'),
+        personalityMode: patch.personalityMode ?? prev.personalityMode ?? 'mirror',
+        schedule: patch.schedule ?? prev.schedule ?? DEFAULT_AUTOREPLY_STATE.schedule,
+        quickTemplates: patch.quickTemplates ?? prev.quickTemplates ?? DEFAULT_AUTOREPLY_STATE.quickTemplates,
+        contactRules: nextContactRules,
         conversationRuleMode: patch.ruleMode ?? prev.conversationRuleMode ?? 'all',
         selectedConversations: patch.selectedConversations ?? prev.selectedConversations ?? [],
       };
@@ -2367,6 +2488,7 @@ export default function MobileApp() {
       if (bridge?.configureWhatsAppAutoReply) {
         const nativePayload: Record<string, unknown> = {
           enabled: next.enabled,
+          aiMaxEnabled: next.aiMaxEnabled !== false,
           autoSend: next.autoSend,
           includeGroups: next.includeGroups,
           directReplyEnabled: next.directReplyEnabled !== false,
@@ -2380,6 +2502,7 @@ export default function MobileApp() {
           incomingCaptureEnabled: next.incomingCaptureEnabled !== false,
           smartMemoryEnabled: next.smartMemoryEnabled !== false,
           adaptiveToneEnabled: next.adaptiveToneEnabled !== false,
+          dailyDigestEnabled: next.dailyDigestEnabled !== false,
         };
         if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
@@ -2388,21 +2511,33 @@ export default function MobileApp() {
         if (patch.selectedConversations !== undefined) {
           nativePayload.selectedConversations = patch.selectedConversations;
         }
+        if (patch.schedule !== undefined) nativePayload.schedule = patch.schedule;
+        if (patch.quickTemplates !== undefined) nativePayload.quickTemplates = patch.quickTemplates;
+        if (patch.contactRules !== undefined) nativePayload.contactRules = patch.contactRules;
+        if (patch.overrideContact !== undefined) {
+          nativePayload.overrideContact = patch.overrideContact;
+          if (patch.overridePaused !== undefined) nativePayload.overridePaused = patch.overridePaused;
+          if (patch.overrideDraftOnly !== undefined) nativePayload.overrideDraftOnly = patch.overrideDraftOnly;
+          if (patch.overrideCategory !== undefined) nativePayload.overrideCategory = patch.overrideCategory;
+          if (patch.overrideNote !== undefined) nativePayload.overrideNote = patch.overrideNote;
+        }
         bridge.configureWhatsAppAutoReply(JSON.stringify(nativePayload));
         if (nextPaused) {
           setNoticeText(
             nextPausedUntil > 0
-              ? `Auto-Reply paused for ${patch.pauseMinutes} min.`
-              : 'Auto-Reply paused until you resume.',
+              ? `AI Max paused for ${patch.pauseMinutes} min.`
+              : 'AI Max paused until you resume.',
           );
         } else if (next.enabled) {
           if (!nativeStateRef.current.keyConfigured) {
-            setNoticeText('Auto-Reply ON — add a Gemini API key in Settings so replies can generate.');
+            setNoticeText('AI Max ON — add a Gemini API key in Settings so replies can generate.');
           } else if (
             !(next.notificationReplyEnabled !== false && next.notificationAccessGranted) &&
             !(next.directReplyEnabled !== false && next.directReplyAccessGranted)
           ) {
-            setNoticeText('Auto-Reply ON — open Settings → Permissions to enable Notification or Accessibility access.');
+            setNoticeText('AI Max ON — open Settings → Permissions to enable Notification or Accessibility access.');
+          } else if (aiMaxToggle === true) {
+            setNoticeText('AI Max activated — smart reply, Mood Mirror, memory & safety rules are live.');
           }
         }
       } else {
@@ -2410,6 +2545,9 @@ export default function MobileApp() {
           window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
         } catch {
           /* ignore */
+        }
+        if (aiMaxToggle === true) {
+          setNoticeText('AI Max preview activated — all core and advanced auto-reply modules enabled.');
         }
       }
     },
@@ -2465,6 +2603,124 @@ export default function MobileApp() {
         return next;
       });
       setNoticeText('Cleared saved per-contact WhatsApp AI memory.');
+    }
+  }, [bridge]);
+
+  const handleApproveWhatsAppDraft = useCallback(
+    (incomingId: string, replyText: string) => {
+      if (bridge?.approveWhatsAppDraft) {
+        bridge.approveWhatsAppDraft(incomingId, replyText);
+        setNoticeText('Sending approved AI Max reply…');
+      } else {
+        setAutoReplyState((prev) => {
+          const target = (prev.incomingMessages || []).find((m) => m.id === incomingId);
+          const nextIncoming = (prev.incomingMessages || []).map((m) =>
+            m.id === incomingId
+              ? {
+                  ...m,
+                  replyText: replyText || m.replyText,
+                  textStatus: 'sent' as const,
+                  note: 'Approved & sent (preview).',
+                }
+              : m,
+          );
+          const nextLogs = target
+            ? [
+                {
+                  sender: target.sender,
+                  incoming: target.text,
+                  reply: replyText || target.replyText,
+                  status: 'sent' as const,
+                  via: 'draft_approved',
+                  note: 'Approved from AI Max Draft',
+                  timestamp: Date.now(),
+                },
+                ...(prev.logs || []),
+              ].slice(0, 60)
+            : prev.logs;
+          const next = { ...prev, incomingMessages: nextIncoming, logs: nextLogs };
+          try {
+            window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+          } catch {
+            /* ignore */
+          }
+          return next;
+        });
+        setNoticeText('Draft approved and marked sent.');
+      }
+    },
+    [bridge],
+  );
+
+  const handleToggleWhatsAppChatPause = useCallback(
+    (sender: string, paused: boolean) => {
+      if (bridge?.toggleWhatsAppChatPause) {
+        bridge.toggleWhatsAppChatPause(sender, paused);
+        setNoticeText(paused ? `Paused AI Max for ${sender}.` : `Resumed AI Max for ${sender}.`);
+      } else {
+        handleConfigureAutoReply({ overrideContact: sender, overridePaused: paused });
+        setNoticeText(paused ? `Paused AI Max for ${sender}.` : `Resumed AI Max for ${sender}.`);
+      }
+    },
+    [bridge, handleConfigureAutoReply],
+  );
+
+  const handleToggleWhatsAppChatDraft = useCallback(
+    (sender: string, draftOnly: boolean) => {
+      if (bridge?.toggleWhatsAppChatDraft) {
+        bridge.toggleWhatsAppChatDraft(sender, draftOnly);
+        setNoticeText(draftOnly ? `Draft review enabled for ${sender}.` : `Instant auto-send enabled for ${sender}.`);
+      } else {
+        handleConfigureAutoReply({ overrideContact: sender, overrideDraftOnly: draftOnly });
+        setNoticeText(draftOnly ? `Draft review enabled for ${sender}.` : `Instant auto-send enabled for ${sender}.`);
+      }
+    },
+    [bridge, handleConfigureAutoReply],
+  );
+
+  const handleSendDailyDigestNow = useCallback(() => {
+    if (bridge?.sendWhatsAppDailyDigestNow) {
+      bridge.sendWhatsAppDailyDigestNow();
+      setNoticeText('Daily AI Max summary notification posted.');
+    } else {
+      const todayCount = autoReplyStateRef.current.analytics?.todayReplied ?? 0;
+      const reviewCount = (autoReplyStateRef.current.incomingMessages || []).filter(
+        (m) => m.textStatus === 'prepared' || m.textStatus === 'failed' || m.textStatus === 'pending' || m.textStatus === 'skipped',
+      ).length;
+      setNoticeText(`Daily Summary: ${todayCount} messages auto-replied today, ${reviewCount} need review.`);
+    }
+  }, [bridge]);
+
+  const handleExportAiMaxBackup = useCallback(() => {
+    if (bridge?.exportAiMaxBackupFile) {
+      bridge.exportAiMaxBackupFile();
+      setNoticeText('Choose where to save your AI Max JSON backup.');
+      return;
+    }
+    const snap = autoReplyStateRef.current;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'DARK MASK AI — AI Max',
+      analytics: snap.analytics || {},
+      schedule: snap.schedule || {},
+      quickTemplates: snap.quickTemplates || [],
+      contactRules: snap.contactRules || {},
+      logs: snap.logs || [],
+      incomingMessages: snap.incomingMessages || [],
+    };
+    try {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dark-mask-ai-max-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setNoticeText('AI Max backup exported (.json).');
+    } catch {
+      setNoticeText('Could not export AI Max backup in this browser.');
     }
   }, [bridge]);
 
@@ -3258,7 +3514,7 @@ export default function MobileApp() {
                     if (autoReplyPaused) {
                       handleConfigureAutoReply({ pauseMinutes: 0 });
                     } else {
-                      handleConfigureAutoReply({ enabled: !autoReplyState.enabled });
+                      handleConfigureAutoReply({ aiMaxEnabled: !autoReplyState.enabled });
                     }
                   }}
                   aria-pressed={autoReplyState.enabled && !autoReplyPaused}
@@ -3274,9 +3530,9 @@ export default function MobileApp() {
                     {autoReplyPaused ? <PauseCircle size={17} /> : <Power size={17} />}
                     <span>
                       <span className="block text-sm font-semibold">
-                        {!autoReplyState.enabled ? 'AUTO: OFF' : autoReplyPaused ? 'PAUSED' : 'AUTO: ON'}
+                        {!autoReplyState.enabled ? 'AI MAX: OFF' : autoReplyPaused ? 'PAUSED' : 'AI MAX: ON'}
                       </span>
-                      <span className="block text-xs opacity-80">WhatsApp Text Reply</span>
+                      <span className="block text-xs opacity-80">WhatsApp Auto-Reply</span>
                     </span>
                   </span>
                 </button>
@@ -3985,6 +4241,8 @@ export default function MobileApp() {
             setLockPinError(null);
             setIsVaultLocked(true);
           }}
+          onSendDailyDigest={handleSendDailyDigestNow}
+          onExportBackup={handleExportAiMaxBackup}
         />
 
         <WhatsAppHubModal
@@ -4001,6 +4259,11 @@ export default function MobileApp() {
             setSettingsSection('permissions');
             setShowSettings(true);
           }}
+          onApproveDraft={handleApproveWhatsAppDraft}
+          onToggleChatPause={handleToggleWhatsAppChatPause}
+          onToggleChatDraft={handleToggleWhatsAppChatDraft}
+          onSendDailyDigest={handleSendDailyDigestNow}
+          onExportBackup={handleExportAiMaxBackup}
         />
 
         {/* Dedicated Full-Screen AI Coding Studio */}

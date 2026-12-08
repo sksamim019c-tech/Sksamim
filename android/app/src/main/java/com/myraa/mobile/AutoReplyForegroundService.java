@@ -35,6 +35,7 @@ public final class AutoReplyForegroundService extends Service {
     if (intent != null && ACTION_STOP.equals(intent.getAction())) {
       prefs.edit()
         .putBoolean("whatsappAutoReplyEnabled", false)
+        .putBoolean(AutoReplyBrain.KEY_AI_MAX_ENABLED, false)
         .commit();
       stopImmediately();
       return START_NOT_STICKY;
@@ -51,7 +52,7 @@ public final class AutoReplyForegroundService extends Service {
     if (manager != null) {
       manager.createNotificationChannel(new NotificationChannel(
         CHANNEL_ID,
-        "DARK MASK AI Auto-Reply Background",
+        "DARK MASK AI — AI Max Background",
         NotificationManager.IMPORTANCE_LOW
       ));
     }
@@ -71,10 +72,10 @@ public final class AutoReplyForegroundService extends Service {
 
     Notification notification = new Notification.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_dialog_info)
-      .setContentTitle(paused ? "DARK MASK AI Auto-Reply Paused" : "DARK MASK AI Auto-Reply Active")
+      .setContentTitle(paused ? "DARK MASK AI Auto-Reply Paused" : "DARK MASK AI Auto-Reply — AI Max")
       .setContentText(paused
-        ? "WhatsApp text auto-replies are paused until you resume."
-        : "DARK MASK AI stays ready for fast WhatsApp text replies in the background.")
+        ? "WhatsApp AI Max auto-replies are paused until you resume."
+        : "AI Max stays ready for instant, duplicate-free WhatsApp replies.")
       .setContentIntent(openApp)
       .setOngoing(true)
       .addAction(new Notification.Action.Builder(null, "Turn Off", turnOff).build())

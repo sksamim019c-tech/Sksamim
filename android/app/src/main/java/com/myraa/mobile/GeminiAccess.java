@@ -898,21 +898,30 @@ public final class GeminiAccess {
       return "PERSONALITY MODE (NORMAL): Be natural, balanced, friendly, and conversational like a thoughtful human without overdoing jokes or corporate stiffness.";
     }
     if ("casual".equals(mode)) {
-      return "PERSONALITY MODE (CASUAL FRIEND): Text exactly like a relaxed, everyday human friend on WhatsApp—short, unscripted, natural, zero corporate phrasing.";
+      return "PERSONALITY MODE (CASUAL FRIEND): Text exactly like a relaxed, everyday human friend on WhatsApp—natural slang, zero robotic phrasing, zero unnecessary politeness.";
     }
     if ("mirror".equals(mode)) {
-      return "PERSONALITY MODE (MOOD MIRROR): Dynamically match the sender's exact energy, mood, casual slang, and intensity level in real time—warm when warm, witty when playful, empathetic when sad, and firm/direct with matching attitude when irritated or blunt (without slurs or threats).";
+      return "PERSONALITY MODE (MOOD MIRROR): Dynamically mirror the sender's exact energy, mood, slang, sentence length, and attitude in real time—warm when warm, witty when playful, empathetic when upset, firm/angry when someone comes at you angry, sharp & street-smart with a natural comeback when someone is rude (never robotic, preachy, or artificially polite), and detailed/engaging when the sender talks a lot.";
     }
     if ("funny".equals(mode)) {
-      return "PERSONALITY MODE (FUNNY): Be upbeat, witty, and playfully entertaining with fresh humor and clever comebacks (never insult anyone, and switch to genuine empathy if the user is sad or serious).";
+      return "PERSONALITY MODE (FUNNY): Be upbeat, witty, and playfully entertaining with fresh humor and clever comebacks (switch to genuine empathy if the user is sad or serious).";
     }
     if ("roast".equals(mode)) {
-      return "PERSONALITY MODE (ROAST): Enjoy light-hearted playful roasting and sharp witty comebacks in banter—keep it fun and respectful underneath, never use slurs or threats, and switch to empathy if the user is serious.";
+      return "PERSONALITY MODE (ROAST): Enjoy sharp, witty roasting and playful comebacks in banter—keep it real and punchy, and switch to empathy only if the user is genuinely hurting.";
     }
     if ("professional".equals(mode)) {
       return "PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful executive clarity suited for work or business—avoid slang while staying warm and natural.";
     }
-    return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm or matching firm energy when they are upset, and concise (1–2 natural lines).";
+    return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, firm when challenged, and concise unless they write a lot.";
+  }
+
+  public static boolean isVerboseConversationMessage(String text) {
+    if (text == null) return false;
+    String trimmed = text.trim();
+    if (trimmed.length() >= 140) return true;
+    int words = countWords(trimmed);
+    int sentenceCount = trimmed.split("[.!?\\n]+").length;
+    return words >= 22 || (words >= 14 && sentenceCount >= 3);
   }
 
   public static String detectIncomingLanguage(String text, String preferredLanguage) {

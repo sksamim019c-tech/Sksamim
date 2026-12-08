@@ -17,7 +17,7 @@ export interface WhatsAppAutoReplyLogItem {
   sender: string;
   incoming: string;
   reply: string;
-  status: 'sent' | 'prepared' | 'failed';
+  status: 'sent' | 'prepared' | 'failed' | 'skipped';
   note: string;
 }
 
@@ -32,13 +32,68 @@ export interface WhatsAppIncomingMessageItem {
   isGroup: boolean;
   message: string;
   hasImage?: boolean;
-  textStatus: 'none' | 'pending' | 'sent' | 'prepared' | 'failed';
+  textStatus: 'none' | 'pending' | 'sent' | 'prepared' | 'failed' | 'skipped';
   textReply?: string;
   note?: string;
 }
 
+export interface WhatsAppScheduleConfig {
+  enabled: boolean;
+  nightEnabled: boolean;
+  nightStart: string;
+  nightEnd: string;
+  nightAction: 'quiet_reply' | 'dnd_skip';
+  nightMessage: string;
+  officeEnabled: boolean;
+  officeStart: string;
+  officeEnd: string;
+  officeAction: 'professional_reply' | 'custom_reply';
+  officeMessage: string;
+  customDndEnabled: boolean;
+  customDndStart: string;
+  customDndEnd: string;
+  customDndAction: 'dnd_skip' | 'custom_reply';
+  customDndMessage: string;
+}
+
+export interface WhatsAppQuickTemplate {
+  id: string;
+  triggerKeywords: string;
+  replyText: string;
+  enabled: boolean;
+}
+
+export interface WhatsAppContactOverride {
+  displayName: string;
+  paused?: boolean;
+  draftOnly?: boolean;
+  category?: string;
+  customNote?: string;
+}
+
+export interface WhatsAppContactRules {
+  savedContactStyle: 'warm_friendly' | 'normal' | 'professional';
+  unknownBehavior: 'cautious' | 'draft_only' | 'ignore' | 'normal';
+  spamGuardEnabled: boolean;
+  overrides: Record<string, WhatsAppContactOverride>;
+}
+
+export interface WhatsAppAnalytics {
+  todayDate?: string;
+  totalReplied: number;
+  todayReplied: number;
+  skippedCount: number;
+  failedCount: number;
+  avgLatencyMs: number;
+  lastLatencyMs: number;
+  needsReviewCount: number;
+  retryQueueCount: number;
+  languageCounts: Record<string, number>;
+}
+
 export interface WhatsAppAutoReplyState {
   enabled: boolean;
+  aiMaxEnabled?: boolean;
   paused?: boolean;
   pausedUntil?: number;
   autoSend: boolean;
@@ -52,6 +107,9 @@ export interface WhatsAppAutoReplyState {
   languageAutoDetect?: boolean;
   catchUpMissedEnabled?: boolean;
   incomingCaptureEnabled?: boolean;
+  dailyDigestEnabled?: boolean;
+  dailyDigestText?: string;
+  retryQueueCount?: number;
   conversationRuleMode?: 'all' | 'only_selected' | 'except_selected';
   selectedConversations?: string[];
   notificationAccessGranted: boolean;
@@ -65,6 +123,10 @@ export interface WhatsAppAutoReplyState {
   adaptiveToneEnabled?: boolean;
   memoryContactsCount?: number;
   personalityMode?: WhatsAppToneStyle;
+  analytics?: WhatsAppAnalytics;
+  schedule?: WhatsAppScheduleConfig;
+  quickTemplates?: WhatsAppQuickTemplate[];
+  contactRules?: WhatsAppContactRules;
   logs: WhatsAppAutoReplyLogItem[];
   incomingMessages?: WhatsAppIncomingMessageItem[];
 }
@@ -124,6 +186,7 @@ export interface PermissionStatus {
 
 export interface AutoReplyPatch {
   enabled?: boolean;
+  aiMaxEnabled?: boolean;
   autoSend?: boolean;
   includeGroups?: boolean;
   notificationReplyEnabled?: boolean;
@@ -135,6 +198,7 @@ export interface AutoReplyPatch {
   languageAutoDetect?: boolean;
   catchUpMissedEnabled?: boolean;
   incomingCaptureEnabled?: boolean;
+  dailyDigestEnabled?: boolean;
   pausedUntil?: number;
   pauseMinutes?: number;
   ruleMode?: 'all' | 'only_selected' | 'except_selected';
@@ -142,6 +206,14 @@ export interface AutoReplyPatch {
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
   personalityMode?: WhatsAppToneStyle;
+  schedule?: WhatsAppScheduleConfig;
+  quickTemplates?: WhatsAppQuickTemplate[];
+  contactRules?: WhatsAppContactRules;
+  overrideContact?: string;
+  overridePaused?: boolean;
+  overrideDraftOnly?: boolean;
+  overrideCategory?: string;
+  overrideNote?: string;
 }
 
 export interface NativeState {
@@ -167,6 +239,7 @@ export interface NativeState {
   proactivity?: 'quiet' | 'balanced' | 'lively';
   backgroundModel?: string;
   whatsappAutoReplyEnabled?: boolean;
+  whatsappAiMaxEnabled?: boolean;
   whatsappAutoReplyPaused?: boolean;
   whatsappAutoReplyPausedUntil?: number;
   whatsappAutoSend?: boolean;
@@ -221,6 +294,12 @@ export interface MobileBridge {
   clearWhatsAppIncomingMessages?(): void;
   catchUpWhatsAppBacklog?(): void;
   replyToWhatsAppMessageNow?(incomingId: string, sender: string, incomingText: string, pkg: string): void;
+  approveWhatsAppDraft?(incomingId: string, customReplyText: string): void;
+  toggleWhatsAppChatPause?(sender: string, paused: boolean): void;
+  toggleWhatsAppChatDraft?(sender: string, draftOnly: boolean): void;
+  sendWhatsAppDailyDigestNow?(): void;
+  exportWhatsAppBackupJson?(): string;
+  exportAiMaxBackupFile?(): void;
   openWhatsAppChat?(pkg: string, sender: string): void;
   openNotificationAccessSettings?(): void;
   openAccessibilitySettings?(): void;
@@ -514,6 +593,7 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   dndManual: false,
   fallbackAllowed: true,
   whatsappAutoReplyEnabled: true,
+  whatsappAiMaxEnabled: true,
   whatsappAutoSend: true,
   whatsappNotificationReplyEnabled: true,
   whatsappDirectReplyEnabled: true,

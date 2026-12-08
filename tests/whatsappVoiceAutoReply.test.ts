@@ -29,7 +29,7 @@ test('Android Java sources stay strictly Java 8 & AndroidX-free and remove Auto 
   }
 });
 
-test('Auto Voice Reply is completely removed across Android, Bridge, Settings, Hub, and MobileApp while preserving main AI Voice', async () => {
+test('Auto Voice Reply remains completely removed while preserving main AI Voice & Biometrics', async () => {
   const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
   const fgJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyForegroundService.java', 'utf8');
   const listenerJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8');
@@ -47,83 +47,117 @@ test('Auto Voice Reply is completely removed across Android, Bridge, Settings, H
     assert.doesNotMatch(content, forbiddenVoiceAutoReply);
   }
 
-  // Preserved DARK MASK AI main Live Voice & Voice Settings
   assert.match(mainJava, /testAiVoice/);
   assert.match(mainJava, /authenticateBiometric/);
   assert.match(mainJava, /isBiometricAvailable/);
   assert.match(mainJava, /vibrateLight/);
 });
 
-test('WhatsApp Text Auto-Reply implements backlog catch-up, near-instant speed, strict language matching, and mood mirroring', async () => {
+test('Task 1 & 3: Zero duplicate/missed reply engine, retry queue, skip logs, and Mood Mirror conversation quality', async () => {
   const geminiJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8');
   const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
   const listenerJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8');
   const directJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppDirectReplyService.java', 'utf8');
-  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
 
-  // Instant Flash-Lite routing & fast timeouts
+  // Instant Flash-Lite routing, Mood Mirror & verbose long-conversation helper
   assert.match(geminiJava, /buildAutoReplyCandidateModels/);
   assert.match(geminiJava, /boolean\s+instantAutoReply/);
   assert.match(geminiJava, /BANGLISH_REGEX/);
   assert.match(geminiJava, /detectSenderBehavior/);
   assert.match(geminiJava, /"mirror"\.equals/);
   assert.match(geminiJava, /"casual"\.equals/);
+  assert.match(geminiJava, /"funny"\.equals/);
+  assert.match(geminiJava, /"roast"\.equals/);
+  assert.match(geminiJava, /isVerboseConversationMessage\(/);
 
-  // Reliability & backlog catch-up + zero false sender cooldown drops
-  assert.match(brainJava, /KEY_REPLY_SPEED/);
-  assert.match(brainJava, /KEY_LANGUAGE_AUTO_DETECT/);
-  assert.match(brainJava, /KEY_CATCH_UP_MISSED/);
-  assert.match(brainJava, /shouldCatchUpOpenChat/);
+  // Persistent dedup fingerprints + exponential retry queue + skip logs + Mood Mirror default
+  assert.match(brainJava, /DEFAULT_AUTOREPLY_TONE\s*=\s*"mirror"/);
+  assert.match(brainJava, /KEY_REPLIED_IDS_JSON/);
+  assert.match(brainJava, /KEY_RETRY_QUEUE_JSON/);
+  assert.match(brainJava, /buildMessageFingerprint\(/);
   assert.match(brainJava, /wasMessageAlreadyReplied/);
+  assert.match(brainJava, /recordRepliedFingerprintLocked/);
+  assert.match(brainJava, /enqueueRetryItem/);
+  assert.match(brainJava, /popDueRetryItems/);
+  assert.match(brainJava, /removeFromRetryQueue/);
+  assert.match(brainJava, /getRetryQueueCount/);
+  assert.match(brainJava, /recordSkipEvent/);
   assert.doesNotMatch(brainJava, /SENDER_COOLDOWN_MS/);
 
+  // Listener: backlog scan + retry scheduler + oldest-first sorting + 1-tap Draft Approve
   assert.match(listenerJava, /ACTION_SCAN_BACKLOG/);
+  assert.match(listenerJava, /ACTION_APPROVE_DRAFT/);
   assert.match(listenerJava, /scanActiveNotificationsForBacklog/);
+  assert.match(listenerJava, /drainRetryQueue/);
+  assert.match(listenerJava, /Arrays\.sort\(/);
   assert.match(listenerJava, /Executors\.newFixedThreadPool\(5\)/);
   assert.match(listenerJava, /RemoteInput\.addResultsToIntent/);
 
+  // Direct reply: unread divider + catch-up + skip checks + retry enqueue + draft gating
   assert.match(directJava, /hasUnreadDividerAbove/);
   assert.match(directJava, /shouldCatchUpOpenChat/);
-  assert.match(directJava, /35L/);
-  assert.match(directJava, /40L/);
-
-  assert.match(mainJava, /catchUpWhatsAppBacklog\(/);
-  assert.match(mainJava, /replyToWhatsAppMessageNow\(/);
-  assert.match(mainJava, /openWhatsAppChat\(/);
-  assert.match(mainJava, /clearWhatsAppIncomingMessages\(/);
-  assert.match(mainJava, /triggerWhatsAppBacklogScan\(/);
+  assert.match(directJava, /recordSkipEvent/);
+  assert.match(directJava, /enqueueRetryItem/);
+  assert.match(directJava, /isChatDraftOnly/);
 });
 
-test('WhatsAppHubModal, MobileSettingsPanel, and MobileApp expose polished Text Auto-Reply UI & controls', async () => {
+test('Task 2: AI Max master system across Android Bridge, Settings, Hub, and MobileApp', async () => {
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+  const fgJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyForegroundService.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
   const typesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
   const hubTsx = await fs.readFile('src/mobile/WhatsAppHubModal.tsx', 'utf8');
   const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
   const appTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
 
-  assert.match(typesTs, /type WhatsAppReplySpeed = 'instant' \| 'balanced' \| 'thoughtful'/);
-  assert.match(typesTs, /languageAutoDetect\?:\s*boolean/);
-  assert.match(typesTs, /catchUpMissedEnabled\?:\s*boolean/);
-  assert.match(typesTs, /catchUpWhatsAppBacklog\?\(\):\s*void/);
-  assert.match(typesTs, /replyToWhatsAppMessageNow\?\(/);
+  // Android AI Max engine & bridge
+  assert.match(brainJava, /KEY_AI_MAX_ENABLED/);
+  assert.match(brainJava, /matchQuickTemplate\(/);
+  assert.match(brainJava, /getActiveScheduleSkipReason\(/);
+  assert.match(brainJava, /isUnknownSpamFlood\(/);
+  assert.match(brainJava, /buildDailyDigestText\(/);
+  assert.match(brainJava, /buildExportBackupJson\(/);
+  assert.match(fgJava, /KEY_AI_MAX_ENABLED/);
+  assert.match(mainJava, /approveWhatsAppDraft\(/);
+  assert.match(mainJava, /toggleWhatsAppChatPause\(/);
+  assert.match(mainJava, /toggleWhatsAppChatDraft\(/);
+  assert.match(mainJava, /sendWhatsAppDailyDigestNow\(/);
+  assert.match(mainJava, /exportAiMaxBackupFile\(/);
+  assert.match(mainJava, /exportWhatsAppBackupJson\(/);
 
-  assert.match(hubTsx, /WhatsApp Text Auto-Reply/);
+  // Types & UI contracts
+  assert.match(typesTs, /'sent'\s*\|\s*'prepared'\s*\|\s*'failed'\s*\|\s*'skipped'/);
+  assert.match(typesTs, /aiMaxEnabled\?:\s*boolean/);
+  assert.match(typesTs, /WhatsAppScheduleConfig/);
+  assert.match(typesTs, /WhatsAppQuickTemplate/);
+  assert.match(typesTs, /WhatsAppContactRules/);
+  assert.match(typesTs, /WhatsAppAnalytics/);
+  assert.match(typesTs, /approveWhatsAppDraft\?\(/);
+  assert.match(typesTs, /exportAiMaxBackupFile\?\(\):\s*void/);
+
+  assert.match(hubTsx, /AI Max/);
+  assert.match(hubTsx, /Approve &amp; Send/);
+  assert.match(hubTsx, /Pause Chat/);
+  assert.match(hubTsx, /Draft Mode/);
   assert.match(hubTsx, /Catch Up Missed Messages/);
-  assert.match(hubTsx, /Reply Now/);
-  assert.match(hubTsx, /Open in WhatsApp/);
+  assert.match(hubTsx, /Open Chat/);
 
   assert.match(settingsTsx, /Search settings/);
-  assert.match(settingsTsx, /Enable WhatsApp Text Auto-Reply/);
-  assert.match(settingsTsx, /Reply Speed/);
-  assert.match(settingsTsx, /Auto-detect & match sender language/);
-  assert.match(settingsTsx, /Catch up missed & unread messages/);
+  assert.match(settingsTsx, /aria-label="AI Max"/);
   assert.match(settingsTsx, /Tone Style/);
   assert.match(settingsTsx, /Mood Mirror/);
+  assert.match(settingsTsx, /Schedules &amp; Quick Reply Templates/);
+  assert.match(settingsTsx, /Contact Rules, Spam Guard &amp; Memory/);
+  assert.match(settingsTsx, /Reply Analytics, Daily Digest &amp; Backup/);
   assert.match(settingsTsx, /Biometric Unlock/);
   assert.match(settingsTsx, /2800/);
 
   assert.match(appTsx, /WhatsAppHubModal/);
+  assert.match(appTsx, /AI MAX: ON/);
   assert.match(appTsx, /CATCH UP/);
   assert.match(appTsx, /WA MESSAGES/);
+  assert.match(appTsx, /handleApproveWhatsAppDraft/);
+  assert.match(appTsx, /handleExportAiMaxBackup/);
   assert.match(appTsx, /Primary app sections/);
   assert.match(appTsx, /Suggested prompts/);
   assert.match(appTsx, /Unlock with Biometrics/);

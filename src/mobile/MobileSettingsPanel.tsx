@@ -29,10 +29,16 @@ import {
   Play,
   ArrowLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Search,
   Fingerprint,
   Moon,
   Clock,
+  BarChart3,
+  CalendarClock,
+  Download,
+  Plus,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -73,7 +79,6 @@ import {
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
-  type WhatsAppReplySpeed,
   type WhatsAppToneStyle,
 } from './mobileTypes';
 
@@ -125,13 +130,15 @@ interface MobileSettingsPanelProps {
   onTestAiVoice: (sampleText: string) => void;
   onOpenWhatsAppHub?: () => void;
   onLockNow?: () => void;
+  onSendDailyDigest?: () => void;
+  onExportBackup?: () => void;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; subtitle: string; group: 'Core' | 'Intelligence & Safety' | 'System & Community'; keywords: string; icon: typeof Power }[] = [
   { id: 'general', label: 'General', subtitle: 'Theme, accents, personality & interface', group: 'Core', keywords: 'theme dark light accent personality proactivity dnd hide ui', icon: Power },
   { id: 'ai', label: 'AI models & keys', subtitle: 'Gemini API key, models & fallback routing', group: 'Core', keywords: 'api key gemini model live background quota test', icon: Brain },
   { id: 'voice', label: 'Voice', subtitle: 'Speech language, voice tone, wake word & mic', group: 'Core', keywords: 'language tts voice speed pitch wake word mic test', icon: Mic },
-  { id: 'agent', label: 'PC control & safety', subtitle: 'WhatsApp Text Auto-Reply, speed, language & logs', group: 'Intelligence & Safety', keywords: 'whatsapp auto reply text incoming hub filter memory logs speed language catch up', icon: ShieldCheck },
+  { id: 'agent', label: 'PC control & safety', subtitle: 'AI Max WhatsApp engine, Tone Style, rules & logs', group: 'Intelligence & Safety', keywords: 'ai max whatsapp auto reply text incoming hub filter memory logs speed language catch up schedule templates analytics', icon: ShieldCheck },
   { id: 'permissions', label: 'Permissions', subtitle: 'Microphone, contacts, notifications & accessibility', group: 'Intelligence & Safety', keywords: 'permissions mic contacts notifications accessibility overlay battery', icon: KeyRound },
   { id: 'privacy', label: 'Privacy', subtitle: 'PIN vault, biometric unlock & device sensing', group: 'Intelligence & Safety', keywords: 'privacy pin lock biometric fingerprint face history clipboard', icon: Lock },
   { id: 'presence', label: 'Presence', subtitle: 'Away detection & automatic Do Not Disturb', group: 'Intelligence & Safety', keywords: 'away checkin greeting fullscreen meetings recording dnd', icon: Bell },
@@ -381,6 +388,8 @@ export function MobileSettingsPanel({
   onTestAiVoice,
   onOpenWhatsAppHub,
   onLockNow,
+  onSendDailyDigest,
+  onExportBackup,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -397,6 +406,15 @@ export function MobileSettingsPanel({
   const [spokenDraft, setSpokenDraft] = useState<boolean>(nativeState.spokenReplies);
   const [actionHint, setActionHint] = useState<string | null>(null);
   const [contactsDraft, setContactsDraft] = useState((autoReplyState.selectedConversations || []).join(', '));
+  const [aiMaxPanel, setAiMaxPanel] = useState<'analytics' | 'contacts' | 'schedule' | null>(null);
+  const [logFilter, setLogFilter] = useState<'all' | 'sent' | 'prepared' | 'failed' | 'skipped'>('all');
+  const [overrideNameDraft, setOverrideNameDraft] = useState('');
+  const [overrideNoteDraft, setOverrideNoteDraft] = useState('');
+  const [overrideCategoryDraft, setOverrideCategoryDraft] = useState('');
+  const [overrideDraftMode, setOverrideDraftMode] = useState(false);
+  const [overridePauseMode, setOverridePauseMode] = useState(false);
+  const [tplKeywordsDraft, setTplKeywordsDraft] = useState('');
+  const [tplReplyDraft, setTplReplyDraft] = useState('');
   const [testingVoice, setTestingVoice] = useState(false);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [pinDraft, setPinDraft] = useState(ext.appLockPin || '');
@@ -1557,454 +1575,924 @@ export function MobileSettingsPanel({
                   )}
                 </Group>
                 <Group
-                  title="WhatsApp Text Auto-Reply"
-                  hint="Fast, natural, language-matched WhatsApp Text Auto-Reply with automatic missed-message catch-up and mood matching."
+                  title="WhatsApp Auto-Reply — AI Max"
+                  icon={Sparkles}
+                  hint="One master AI Max engine combining instant language auto-detect, duplicate-free retry queue, Mood Mirror adaptation, Per-contact AI memory, and Behavior & humor adaptation."
                 >
-                  {onOpenWhatsAppHub && (
-                    <Row
-                      label="WhatsApp Text Auto-Reply Hub"
-                      description="View incoming WhatsApp messages, catch up missed notifications, or trigger instant replies."
-                    >
-                      <button
-                        type="button"
-                        onClick={onOpenWhatsAppHub}
-                        className="cyber-3d-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-sm font-medium text-cyan-800 dark:text-cyan-200 whitespace-nowrap cursor-pointer"
-                      >
-                        <WhatsAppBrandIcon size={15} />
-                        <span>Open Hub ({(autoReplyState.incomingMessages || []).length})</span>
-                      </button>
-                    </Row>
-                  )}
-                  <Row
-                    label={
-                      !autoReplyState.enabled
-                        ? 'Text Auto-Reply is switched OFF.'
-                        : autoReplyState.paused
-                          ? autoReplyState.pausedUntil && autoReplyState.pausedUntil > 0
-                            ? `Auto-Reply paused until ${new Date(autoReplyState.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
-                            : 'Auto-Reply is PAUSED.'
-                          : bridge && !nativeState.keyConfigured
-                            ? 'Add Gemini key to activate.'
-                            : 'Text Auto-Reply is ACTIVE.'
-                    }
-                  >
-                    <span
-                      className={`rounded-md border px-2.5 py-1 text-xs font-mono font-semibold uppercase ${
-                        !autoReplyState.enabled
-                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                          : autoReplyState.paused
-                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      }`}
-                    >
-                      {!autoReplyState.enabled ? 'OFF' : autoReplyState.paused ? 'PAUSED' : 'ACTIVE'}
-                    </span>
-                  </Row>
+                  {(() => {
+                    const aiMaxOn = Boolean(autoReplyState.aiMaxEnabled ?? autoReplyState.enabled);
+                    const analytics = autoReplyState.analytics;
+                    const schedule = autoReplyState.schedule;
+                    const contactRules = autoReplyState.contactRules;
+                    const quickTemplates = autoReplyState.quickTemplates || [];
+                    const currentTone = autoReplyState.personalityMode || 'mirror';
+                    const toneLabel =
+                      currentTone === 'mirror'
+                        ? 'Mood Mirror'
+                        : currentTone.replace(/^\w/, (c) => c.toUpperCase());
+                    const filteredLogs = autoReplyState.logs.filter((item) =>
+                      logFilter === 'all' ? true : item.status === logFilter,
+                    );
+                    const overridesEntries = Object.entries(contactRules?.overrides || {});
+                    const langSummary = Object.entries(analytics?.languageCounts || {})
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 4)
+                      .map(([k, v]) => `${k.replace('_script', '')}:${v}`)
+                      .join(' · ');
 
-                  <ToggleRow
-                    label="Enable WhatsApp Text Auto-Reply"
-                    description={
-                      autoReplyState.enabled
-                        ? 'Automatically reads incoming WhatsApp messages and sends natural instant replies.'
-                        : 'Never reads incoming messages while turned off.'
-                    }
-                    checked={autoReplyState.enabled}
-                    onChange={(enabled) => onConfigureAutoReply({ enabled })}
-                  />
+                    return (
+                      <>
+                        {/* ONE MASTER AI MAX TOGGLE */}
+                        <div className="px-4 py-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-base font-semibold text-slate-900 dark:text-white">AI Max</span>
+                                <span
+                                  className={`text-xs font-mono font-semibold uppercase ${
+                                    !aiMaxOn
+                                      ? 'text-rose-600 dark:text-rose-300'
+                                      : autoReplyState.paused
+                                        ? 'text-amber-600 dark:text-amber-300'
+                                        : 'text-emerald-600 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {!aiMaxOn ? 'OFF' : autoReplyState.paused ? 'PAUSED' : 'ON'}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                                {aiMaxOn
+                                  ? `Active · ${toneLabel} · Auto-language · Duplicate guard & retry ON`
+                                  : 'Turn ON to activate all WhatsApp auto-reply intelligence together.'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-label="AI Max"
+                              aria-checked={aiMaxOn}
+                              onClick={() => {
+                                const nextOn = !aiMaxOn;
+                                onConfigureAutoReply({ aiMaxEnabled: nextOn, enabled: nextOn });
+                                setActionHint(
+                                  nextOn
+                                    ? 'AI Max activated: instant language-matched replies, Mood Mirror, memory & retry queue ON.'
+                                    : 'AI Max switched OFF.',
+                                );
+                              }}
+                              className={`dm-press inline-flex min-h-[46px] min-w-[116px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition cursor-pointer ${
+                                aiMaxOn
+                                  ? 'border-cyan-500/60 bg-cyan-500 text-white shadow-sm'
+                                  : 'border-slate-300 dark:border-white/15 bg-slate-200/80 dark:bg-white/10 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <Power size={15} />
+                              <span>{aiMaxOn ? 'AI Max ON' : 'Turn ON'}</span>
+                            </button>
+                          </div>
 
-                  <div className="px-4 py-3.5 space-y-2.5">
-                    <div>
-                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Reply Speed</div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                        Instant prioritizes fastest Flash-Lite models &amp; low-latency timeouts for near-instant WhatsApp replies.
-                      </div>
-                    </div>
-                    <div
-                      role="radiogroup"
-                      aria-label="WhatsApp Auto-Reply Speed"
-                      className="inline-flex flex-wrap gap-1.5 rounded-xl border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-1"
-                    >
-                      {(
-                        [
-                          ['instant', 'Instant (Fastest)'],
-                          ['balanced', 'Balanced'],
-                          ['thoughtful', 'Thoughtful'],
-                        ] as [WhatsAppReplySpeed, string][]
-                      ).map(([speed, label]) => {
-                        const active = (autoReplyState.replySpeed || 'instant') === speed;
-                        return (
-                          <button
-                            key={speed}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => {
-                              onConfigureAutoReply({ replySpeed: speed });
-                              setActionHint(`Reply speed set to ${label}.`);
-                            }}
-                            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs sm:text-sm transition cursor-pointer ${
-                              active
-                                ? 'border border-cyan-500/45 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
-                                : 'text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {onOpenWhatsAppHub && (
+                              <button
+                                type="button"
+                                onClick={onOpenWhatsAppHub}
+                                className="dm-press inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-xs sm:text-sm font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                              >
+                                <WhatsAppBrandIcon size={15} />
+                                <span>Open Hub ({(autoReplyState.incomingMessages || []).length})</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (bridge?.catchUpWhatsAppBacklog) {
+                                  bridge.catchUpWhatsAppBacklog();
+                                  setActionHint('Scanning unanswered WhatsApp notifications & retry queue…');
+                                } else {
+                                  setActionHint('Backlog catch-up runs inside the Android APK.');
+                                }
+                              }}
+                              className="dm-press inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/12 px-3.5 text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-200 cursor-pointer"
+                            >
+                              <RefreshCw size={14} />
+                              <span>Catch Up Now</span>
+                            </button>
+                          </div>
+                        </div>
 
-                  <ToggleRow
-                    label="Auto-detect & match sender language"
-                    description="Detects Bengali (বাংলা / Banglish), Hindi, Hinglish, and English and replies strictly in the sender's language without mixing."
-                    checked={autoReplyState.languageAutoDetect !== false}
-                    onChange={(languageAutoDetect) => onConfigureAutoReply({ languageAutoDetect })}
-                  />
+                        {/* Tone Style Selector (Mood Mirror default) */}
+                        <div className="px-4 py-3.5 space-y-2.5">
+                          <div>
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Tone Style</div>
+                            <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                              Mood Mirror (default) naturally matches each sender&apos;s energy, slang, and message length.
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Tone Style">
+                            {(
+                              [
+                                { id: 'mirror', label: 'Mood Mirror' },
+                                { id: 'friendly', label: 'Friendly' },
+                                { id: 'casual', label: 'Casual' },
+                                { id: 'normal', label: 'Normal' },
+                                { id: 'funny', label: 'Funny' },
+                                { id: 'roast', label: 'Roast' },
+                                { id: 'professional', label: 'Professional' },
+                              ] as { id: WhatsAppToneStyle; label: string }[]
+                            ).map((mode) => {
+                              const active = currentTone === mode.id;
+                              return (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    onConfigureAutoReply({ personalityMode: mode.id });
+                                    if (
+                                      mode.id === 'normal' ||
+                                      mode.id === 'friendly' ||
+                                      mode.id === 'funny' ||
+                                      mode.id === 'roast' ||
+                                      mode.id === 'professional'
+                                    ) {
+                                      patchNative({ personalityMode: mode.id });
+                                    }
+                                    setActionHint(`Tone style updated to ${mode.label}.`);
+                                  }}
+                                  className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
+                                    active
+                                      ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
+                                      : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
 
-                  <Row
-                    label="Catch up missed & unread messages"
-                    description="Automatically scans active WhatsApp notifications and unread open chats so no incoming message is skipped."
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (bridge?.catchUpWhatsAppBacklog) {
-                            bridge.catchUpWhatsAppBacklog();
-                            setActionHint('Scanning unanswered WhatsApp messages now…');
-                          } else {
-                            setActionHint('Backlog catch-up runs inside the Android APK.');
+                        {aiMaxOn && (
+                          <Row label="Quick Pause" description="Pause AI Max temporarily without losing any rules.">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(
+                                [
+                                  [0, 'Active'],
+                                  [15, '15m'],
+                                  [60, '1h'],
+                                  [-1, 'Pause'],
+                                ] as const
+                              ).map(([mins, label]) => (
+                                <button
+                                  key={mins}
+                                  type="button"
+                                  onClick={() => onConfigureAutoReply({ pauseMinutes: mins })}
+                                  className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-mono cursor-pointer ${
+                                    (mins === 0 && !autoReplyState.paused) ||
+                                    (mins === -1 && autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0))
+                                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                                      : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </Row>
+                        )}
+
+                        <Row
+                          label="Notification & Open-Chat Access"
+                          description={
+                            autoReplyState.notificationAccessGranted && autoReplyState.directReplyAccessGranted
+                              ? 'Both Notification Listener and Open-Chat Accessibility are active.'
+                              : 'Enable both Android toggles for zero missed replies in background and open chats.'
                           }
-                        }}
-                        className="dm-press min-h-[40px] rounded-xl border border-amber-500/40 bg-amber-500/12 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap cursor-pointer"
-                      >
-                        Catch Up Now
-                      </button>
-                      <Switch
-                        label="Catch up missed & unread messages"
-                        checked={autoReplyState.catchUpMissedEnabled !== false}
-                        onChange={(catchUpMissedEnabled) => onConfigureAutoReply({ catchUpMissedEnabled })}
-                      />
-                    </div>
-                  </Row>
-
-                  {autoReplyState.enabled && (
-                    <Row label="Pause Auto-Reply" description="Temporarily pause without turning off your settings.">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {(
-                          [
-                            [0, 'Active'],
-                            [15, '15m'],
-                            [60, '1h'],
-                            [-1, 'Pause'],
-                          ] as const
-                        ).map(([mins, label]) => (
-                          <button
-                            key={mins}
-                            type="button"
-                            onClick={() => onConfigureAutoReply({ pauseMinutes: mins })}
-                            className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-mono cursor-pointer ${
-                              (mins === 0 && !autoReplyState.paused) ||
-                              (mins === -1 && autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0))
-                                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
-                                : 'border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </Row>
-                  )}
-
-                  <Row
-                    label="Notification access (Background replies)"
-                    description={
-                      autoReplyState.notificationAccessGranted
-                        ? 'Granted — replies when WhatsApp is in the background.'
-                        : 'Grant Notification Access so WhatsApp notifications can receive replies.'
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openNotificationAccessSettings) {
-                          setActionHint('Notification Access opens in Android Settings inside the APK.');
-                          return;
-                        }
-                        bridge.openNotificationAccessSettings();
-                      }}
-                      className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                        autoReplyState.notificationAccessGranted
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                      }`}
-                    >
-                      {autoReplyState.notificationAccessGranted ? 'Granted' : 'Enable'}
-                    </button>
-                  </Row>
-
-                  <ToggleRow
-                    label="Direct In-Chat Auto-Reply (Open WhatsApp)"
-                    description="Also reply automatically when you have a WhatsApp chat open on screen."
-                    checked={autoReplyState.directReplyEnabled !== false}
-                    onChange={(directReplyEnabled) => onConfigureAutoReply({ directReplyEnabled })}
-                  />
-
-                  <Row
-                    label="Accessibility access (Open-chat reply)"
-                    description={
-                      autoReplyState.directReplyAccessGranted
-                        ? 'Granted & connected — detects new incoming messages inside open WhatsApp chats.'
-                        : 'Enable Accessibility Service to detect and answer inside open WhatsApp chats.'
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!bridge?.openAccessibilitySettings) {
-                          setActionHint('Accessibility Service opens in Android Settings inside the APK.');
-                          return;
-                        }
-                        bridge.openAccessibilitySettings();
-                      }}
-                      className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                        autoReplyState.directReplyAccessGranted
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                      }`}
-                    >
-                      {autoReplyState.directReplyAccessGranted ? 'Granted' : 'Enable'}
-                    </button>
-                  </Row>
-
-                  <ToggleRow
-                    label="Auto-send via WhatsApp notification & chat"
-                    description="Sends directly when enabled; otherwise saves draft in notification or chat box."
-                    checked={autoReplyState.autoSend}
-                    onChange={(autoSend) => onConfigureAutoReply({ autoSend })}
-                  />
-
-                  <ToggleRow
-                    label="Reply in group chats"
-                    description="Leave off to auto-reply only to direct 1-on-1 messages."
-                    checked={autoReplyState.includeGroups}
-                    onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
-                  />
-
-                  <div className="px-4 py-3.5 space-y-2.5">
-                    <div>
-                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Conversation filter</div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                        Choose whether {BRAND_NAME} replies to all chats, only selected contacts, or ignores muted chats.
-                      </div>
-                    </div>
-                    <div
-                      role="radiogroup"
-                      aria-label="Conversation filter"
-                      className="inline-flex rounded-xl border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-1"
-                    >
-                      {(
-                        [
-                          ['all', 'All chats'],
-                          ['only_selected', 'Only selected'],
-                          ['except_selected', 'Except'],
-                        ] as const
-                      ).map(([mode, label]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          role="radio"
-                          aria-checked={(autoReplyState.conversationRuleMode || 'all') === mode}
-                          onClick={() => onConfigureAutoReply({ ruleMode: mode })}
-                          className={`min-h-[36px] rounded-lg px-3 py-1 text-xs sm:text-sm transition cursor-pointer ${
-                            (autoReplyState.conversationRuleMode || 'all') === mode
-                              ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
-                              : 'text-slate-600 dark:text-slate-400'
-                          }`}
                         >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                    {(autoReplyState.conversationRuleMode === 'only_selected' ||
-                      autoReplyState.conversationRuleMode === 'except_selected') && (
-                      <div className="flex gap-2 pt-1">
-                        <input
-                          type="text"
-                          aria-label="Conversation filter contacts"
-                          value={contactsDraft}
-                          onChange={(e) => setContactsDraft(e.target.value)}
-                          placeholder="Rahul, Maa, Office Group"
-                          className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-cyan-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const list = contactsDraft
-                              .split(/[,\n]+/)
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            onConfigureAutoReply({ selectedConversations: list });
-                            setActionHint(list.length ? `Saved ${list.length} filter entry(s).` : 'Filter list cleared.');
-                          }}
-                          className="min-h-[42px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-1.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
-                        >
-                          Apply
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!bridge?.openNotificationAccessSettings) {
+                                  setActionHint('Notification Access opens in Android Settings inside the APK.');
+                                  return;
+                                }
+                                bridge.openNotificationAccessSettings();
+                              }}
+                              className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                                autoReplyState.notificationAccessGranted
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                              }`}
+                            >
+                              {autoReplyState.notificationAccessGranted ? 'Notif: Granted' : 'Enable Notif'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!bridge?.openAccessibilitySettings) {
+                                  setActionHint('Accessibility Service opens in Android Settings inside the APK.');
+                                  return;
+                                }
+                                bridge.openAccessibilitySettings();
+                              }}
+                              className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                                autoReplyState.directReplyAccessGranted
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                              }`}
+                            >
+                              {autoReplyState.directReplyAccessGranted ? 'Open-Chat: Granted' : 'Enable Open-Chat'}
+                            </button>
+                          </div>
+                        </Row>
 
-                  <ToggleRow
-                    label="Per-contact AI memory"
-                    description="Remembers each contact's name, preferences, and past chat context separately."
-                    checked={autoReplyState.smartMemoryEnabled !== false}
-                    onChange={(smartMemoryEnabled) => onConfigureAutoReply({ smartMemoryEnabled })}
-                  />
-
-                  <ToggleRow
-                    label="Behavior & humor adaptation"
-                    description="Naturally mirrors the sender's mood, humor, slang, or intensity in real time without sounding robotic."
-                    checked={autoReplyState.adaptiveToneEnabled !== false}
-                    onChange={(adaptiveToneEnabled) => onConfigureAutoReply({ adaptiveToneEnabled })}
-                  />
-
-                  <div className="px-4 py-3.5 space-y-2.5">
-                    <div>
-                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Tone Style</div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                        Pick your default conversational style—or choose Mood Mirror to match each sender&apos;s exact vibe.
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Tone Style">
-                      {(
-                        [
-                          { id: 'friendly', label: 'Friendly' },
-                          { id: 'mirror', label: 'Mood Mirror' },
-                          { id: 'casual', label: 'Casual' },
-                          { id: 'normal', label: 'Normal' },
-                          { id: 'funny', label: 'Funny' },
-                          { id: 'roast', label: 'Roast' },
-                          { id: 'professional', label: 'Professional' },
-                        ] as { id: WhatsAppToneStyle; label: string }[]
-                      ).map((mode) => {
-                        const active =
-                          (autoReplyState.personalityMode || nativeState.personalityMode || 'friendly') === mode.id;
-                        return (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => {
-                              onConfigureAutoReply({ personalityMode: mode.id });
-                              if (
-                                mode.id === 'normal' ||
-                                mode.id === 'friendly' ||
-                                mode.id === 'funny' ||
-                                mode.id === 'roast' ||
-                                mode.id === 'professional'
-                              ) {
-                                patchNative({ personalityMode: mode.id });
-                              }
-                            }}
-                            className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
-                              active
-                                ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
-                                : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
-                            }`}
-                          >
-                            {mode.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <Row
-                    label={`Saved contact profiles (${autoReplyState.memoryContactsCount ?? 0})`}
-                    description="Stored locally per contact; clears remembered names and per-chat preferences."
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearContactMemory?.();
-                        setActionHint('Cleared saved WhatsApp contact memory.');
-                      }}
-                      className="dm-press min-h-[42px] rounded-xl border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-                    >
-                      Clear Memory
-                    </button>
-                  </Row>
-                </Group>
-
-                {/* Dedicated Message History & Logs Card */}
-                <Group
-                  title="Message History & Logs"
-                  icon={Clock}
-                  hint="Recent WhatsApp text auto-reply activity."
-                >
-                  <div className="px-4 py-3.5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                        Recent auto-replies ({autoReplyState.logs.length})
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {onOpenWhatsAppHub && (
+                        {/* Collapsible 1: Analytics, Daily Digest & Backup */}
+                        <div>
                           <button
                             type="button"
-                            onClick={onOpenWhatsAppHub}
-                            className="dm-press inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                            onClick={() => setAiMaxPanel((p) => (p === 'analytics' ? null : 'analytics'))}
+                            className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-white/[0.03]"
                           >
-                            <WhatsAppBrandIcon size={14} />
-                            <span>WhatsApp Hub</span>
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <BarChart3 size={16} className="text-cyan-500 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  Reply Analytics, Daily Digest &amp; Backup
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                                  {analytics
+                                    ? `${analytics.todayReplied} today · ${analytics.totalReplied} total · ${analytics.avgLatencyMs} ms avg · ${analytics.needsReviewCount} review`
+                                    : 'View counts, response speed, top languages & export backup'}
+                                </div>
+                              </div>
+                            </div>
+                            {aiMaxPanel === 'analytics' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                           </button>
-                        )}
-                        {autoReplyState.logs.length > 0 && (
+
+                          {aiMaxPanel === 'analytics' && (
+                            <div className="border-t border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/25 px-4 py-3.5 space-y-3">
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-2">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Today</div>
+                                  <div className="text-base font-semibold text-slate-900 dark:text-white">
+                                    {analytics?.todayReplied ?? 0}
+                                  </div>
+                                </div>
+                                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-2">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Avg Speed</div>
+                                  <div className="text-base font-semibold text-cyan-700 dark:text-cyan-300">
+                                    {analytics?.avgLatencyMs ?? 0} ms
+                                  </div>
+                                </div>
+                                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-2">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Review</div>
+                                  <div className="text-base font-semibold text-amber-700 dark:text-amber-300">
+                                    {analytics?.needsReviewCount ?? 0}
+                                  </div>
+                                </div>
+                                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-2">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Skipped / Err</div>
+                                  <div className="text-base font-semibold text-slate-700 dark:text-slate-200">
+                                    {(analytics?.skippedCount ?? 0) + (analytics?.failedCount ?? 0)}
+                                  </div>
+                                </div>
+                              </div>
+                              {langSummary && (
+                                <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                                  Languages detected: {langSummary}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={autoReplyState.dailyDigestEnabled !== false}
+                                    onChange={(e) => onConfigureAutoReply({ dailyDigestEnabled: e.target.checked })}
+                                    className="accent-cyan-500"
+                                  />
+                                  <span>Daily summary notification</span>
+                                </label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {onSendDailyDigest && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onSendDailyDigest();
+                                        setActionHint(autoReplyState.dailyDigestText || 'Posted Daily Digest notification.');
+                                      }}
+                                      className="dm-press inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                                    >
+                                      <Bell size={13} /> Send Digest Now
+                                    </button>
+                                  )}
+                                  {onExportBackup && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onExportBackup();
+                                        setActionHint('Exporting AI Max logs, analytics & rules (.json)…');
+                                      }}
+                                      className="dm-press inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                                    >
+                                      <Download size={13} /> Export Backup (.json)
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Collapsible 2: Contact Rules, Unknown Spam Guard & Overrides */}
+                        <div>
                           <button
                             type="button"
-                            onClick={onClearAutoReplyLog}
-                            className="min-h-[38px] rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 text-xs font-medium text-rose-700 dark:text-rose-300 cursor-pointer"
+                            onClick={() => setAiMaxPanel((p) => (p === 'contacts' ? null : 'contacts'))}
+                            className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-white/[0.03]"
                           >
-                            CLEAR LOG
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Users size={16} className="text-cyan-500 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  Contact Rules, Spam Guard &amp; Memory
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                  Saved contacts vs unknown numbers · Draft mode · {autoReplyState.memoryContactsCount ?? 0} profiles
+                                </div>
+                              </div>
+                            </div>
+                            {aiMaxPanel === 'contacts' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                           </button>
-                        )}
-                      </div>
-                    </div>
-                    {autoReplyState.logs.length === 0 ? (
-                      <p className="text-sm text-slate-500 dark:text-slate-400">
-                        No auto-replies logged yet.
-                      </p>
-                    ) : (
-                      <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-                        {autoReplyState.logs.slice(0, 10).map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-black/35 px-3.5 py-2.5 text-xs sm:text-sm"
+
+                          {aiMaxPanel === 'contacts' && (
+                            <div className="border-t border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/25 px-4 py-3.5 space-y-3.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label className="space-y-1 text-xs">
+                                  <span className="font-medium text-slate-700 dark:text-slate-300">Saved contacts (Family / Friends)</span>
+                                  <select
+                                    aria-label="Saved contacts style"
+                                    value={contactRules?.savedContactStyle || 'warm_friendly'}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        contactRules: {
+                                          savedContactStyle: e.target.value as 'warm_friendly' | 'normal' | 'professional',
+                                          unknownBehavior: contactRules?.unknownBehavior || 'cautious',
+                                          spamGuardEnabled: contactRules?.spamGuardEnabled !== false,
+                                          overrides: contactRules?.overrides || {},
+                                        },
+                                      })
+                                    }
+                                    className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 text-xs text-slate-900 dark:text-white"
+                                  >
+                                    <option value="warm_friendly">Warm &amp; Personal</option>
+                                    <option value="normal">Natural Friend</option>
+                                    <option value="professional">Formal / Respectful</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-1 text-xs">
+                                  <span className="font-medium text-slate-700 dark:text-slate-300">Unknown / Unsaved numbers</span>
+                                  <select
+                                    aria-label="Unknown numbers behavior"
+                                    value={contactRules?.unknownBehavior || 'cautious'}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        contactRules: {
+                                          savedContactStyle: contactRules?.savedContactStyle || 'warm_friendly',
+                                          unknownBehavior: e.target.value as 'cautious' | 'draft_only' | 'ignore' | 'normal',
+                                          spamGuardEnabled: contactRules?.spamGuardEnabled !== false,
+                                          overrides: contactRules?.overrides || {},
+                                        },
+                                      })
+                                    }
+                                    className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 text-xs text-slate-900 dark:text-white"
+                                  >
+                                    <option value="cautious">Cautious Auto-Reply (No private details)</option>
+                                    <option value="draft_only">Draft Mode Only (1-Tap Approve)</option>
+                                    <option value="ignore">Skip / Ignore Unknown</option>
+                                    <option value="normal">Reply Normally</option>
+                                  </select>
+                                </label>
+                              </div>
+
+                              <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={contactRules?.spamGuardEnabled !== false}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        contactRules: {
+                                          savedContactStyle: contactRules?.savedContactStyle || 'warm_friendly',
+                                          unknownBehavior: contactRules?.unknownBehavior || 'cautious',
+                                          spamGuardEnabled: e.target.checked,
+                                          overrides: contactRules?.overrides || {},
+                                        },
+                                      })
+                                    }
+                                    className="accent-cyan-500"
+                                  />
+                                  <span>Throttle unknown spam bursts</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={autoReplyState.includeGroups}
+                                    onChange={(e) => onConfigureAutoReply({ includeGroups: e.target.checked })}
+                                    className="accent-cyan-500"
+                                  />
+                                  <span>Reply in group chats</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={!autoReplyState.autoSend}
+                                    onChange={(e) => onConfigureAutoReply({ autoSend: !e.target.checked })}
+                                    className="accent-cyan-500"
+                                  />
+                                  <span>Global Draft Mode (require approval)</span>
+                                </label>
+                              </div>
+
+                              {/* Conversation Allow/Exclude Filter */}
+                              <div className="space-y-2 border-t border-slate-200 dark:border-white/10 pt-3">
+                                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">Conversation filter</div>
+                                <div className="inline-flex rounded-xl border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-1">
+                                  {(
+                                    [
+                                      ['all', 'All chats'],
+                                      ['only_selected', 'Only selected'],
+                                      ['except_selected', 'Except'],
+                                    ] as const
+                                  ).map(([mode, label]) => (
+                                    <button
+                                      key={mode}
+                                      type="button"
+                                      onClick={() => onConfigureAutoReply({ ruleMode: mode })}
+                                      className={`min-h-[34px] rounded-lg px-2.5 text-xs transition cursor-pointer ${
+                                        (autoReplyState.conversationRuleMode || 'all') === mode
+                                          ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
+                                          : 'text-slate-600 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                                {(autoReplyState.conversationRuleMode === 'only_selected' ||
+                                  autoReplyState.conversationRuleMode === 'except_selected') && (
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      aria-label="Conversation filter contacts"
+                                      value={contactsDraft}
+                                      onChange={(e) => setContactsDraft(e.target.value)}
+                                      placeholder="Rahul, Maa, Office Group"
+                                      className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const list = contactsDraft
+                                          .split(/[,\n]+/)
+                                          .map((s) => s.trim())
+                                          .filter(Boolean);
+                                        onConfigureAutoReply({ selectedConversations: list });
+                                        setActionHint(list.length ? `Saved ${list.length} filter entry(s).` : 'Filter list cleared.');
+                                      }}
+                                      className="min-h-[38px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Per-Contact Override & Draft Mode */}
+                              <div className="space-y-2 border-t border-slate-200 dark:border-white/10 pt-3">
+                                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                                  Per-chat Pause, Draft Mode &amp; Contact Instruction
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    value={overrideNameDraft}
+                                    onChange={(e) => setOverrideNameDraft(e.target.value)}
+                                    placeholder="Contact or number (e.g. Boss)"
+                                    className="h-9 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs text-slate-900 dark:text-white"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={overrideCategoryDraft}
+                                    onChange={(e) => setOverrideCategoryDraft(e.target.value)}
+                                    placeholder="Group tag (Family / Client / Friend)"
+                                    className="h-9 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs text-slate-900 dark:text-white"
+                                  />
+                                </div>
+                                <input
+                                  type="text"
+                                  value={overrideNoteDraft}
+                                  onChange={(e) => setOverrideNoteDraft(e.target.value)}
+                                  placeholder="Optional instruction (e.g. Reply politely in English)"
+                                  className="h-9 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs text-slate-900 dark:text-white"
+                                />
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={overridePauseMode}
+                                        onChange={(e) => setOverridePauseMode(e.target.checked)}
+                                        className="accent-cyan-500"
+                                      />
+                                      <span>Pause chat</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={overrideDraftMode}
+                                        onChange={(e) => setOverrideDraftMode(e.target.checked)}
+                                        className="accent-cyan-500"
+                                      />
+                                      <span>Draft only</span>
+                                    </label>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const target = overrideNameDraft.trim();
+                                      if (!target) {
+                                        setActionHint('Enter a contact name or number first.');
+                                        return;
+                                      }
+                                      onConfigureAutoReply({
+                                        overrideContact: target,
+                                        overridePaused: overridePauseMode,
+                                        overrideDraftOnly: overrideDraftMode,
+                                        overrideCategory: overrideCategoryDraft.trim(),
+                                        overrideNote: overrideNoteDraft.trim(),
+                                      });
+                                      setOverrideNameDraft('');
+                                      setOverrideCategoryDraft('');
+                                      setOverrideNoteDraft('');
+                                      setOverridePauseMode(false);
+                                      setOverrideDraftMode(false);
+                                      setActionHint(`Saved per-chat rule for ${target}.`);
+                                    }}
+                                    className="min-h-[36px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                                  >
+                                    Save Rule
+                                  </button>
+                                </div>
+                                {overridesEntries.length > 0 && (
+                                  <div className="space-y-1.5 pt-1">
+                                    {overridesEntries.map(([key, ov]) => (
+                                      <div
+                                        key={key}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-1.5 text-xs"
+                                      >
+                                        <span className="truncate text-slate-800 dark:text-slate-200">
+                                          <strong>{ov.displayName}</strong>
+                                          {ov.paused ? ' · Paused' : ''}
+                                          {ov.draftOnly ? ' · Draft' : ''}
+                                          {ov.category ? ` · ${ov.category}` : ''}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextOverrides = { ...(contactRules?.overrides || {}) };
+                                            delete nextOverrides[key];
+                                            onConfigureAutoReply({
+                                              contactRules: {
+                                                savedContactStyle: contactRules?.savedContactStyle || 'warm_friendly',
+                                                unknownBehavior: contactRules?.unknownBehavior || 'cautious',
+                                                spamGuardEnabled: contactRules?.spamGuardEnabled !== false,
+                                                overrides: nextOverrides,
+                                              },
+                                            });
+                                          }}
+                                          className="text-rose-600 dark:text-rose-300 cursor-pointer shrink-0"
+                                        >
+                                          Remove
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/10 pt-3">
+                                <span className="text-xs text-slate-600 dark:text-slate-400">
+                                  Saved contact profiles ({autoReplyState.memoryContactsCount ?? 0})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClearContactMemory?.();
+                                    setActionHint('Cleared saved WhatsApp contact memory.');
+                                  }}
+                                  className="dm-press min-h-[38px] rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                                >
+                                  Clear Memory
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Collapsible 3: Schedule Windows & Quick Reply Templates */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setAiMaxPanel((p) => (p === 'schedule' ? null : 'schedule'))}
+                            className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-white/[0.03]"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-semibold text-slate-900 dark:text-slate-100">{item.sender}</span>
-                              <span
-                                className={`shrink-0 text-xs font-medium capitalize ${
-                                  item.status === 'sent'
-                                    ? 'text-cyan-700 dark:text-cyan-300'
-                                    : item.status === 'prepared'
-                                      ? 'text-amber-700 dark:text-amber-300'
-                                      : 'text-rose-700 dark:text-rose-300'
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <CalendarClock size={16} className="text-cyan-500 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  Schedules &amp; Quick Reply Templates
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                  {schedule?.enabled ? 'Time schedule ON' : 'Schedule off'} · {quickTemplates.filter((t) => t.enabled).length} active template(s)
+                                </div>
+                              </div>
+                            </div>
+                            {aiMaxPanel === 'schedule' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                          </button>
+
+                          {aiMaxPanel === 'schedule' && schedule && (
+                            <div className="border-t border-slate-200 dark:border-white/10 bg-white/60 dark:bg-black/25 px-4 py-3.5 space-y-3.5 text-xs">
+                              <label className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={schedule.enabled}
+                                  onChange={(e) =>
+                                    onConfigureAutoReply({ schedule: { ...schedule, enabled: e.target.checked } })
+                                  }
+                                  className="accent-cyan-500"
+                                />
+                                <span>Enable Night / Office / Custom DND Schedule</span>
+                              </label>
+
+                              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={schedule.nightEnabled}
+                                      onChange={(e) =>
+                                        onConfigureAutoReply({ schedule: { ...schedule, nightEnabled: e.target.checked } })
+                                      }
+                                      className="accent-cyan-500"
+                                    />
+                                    <span>Night Hours ({schedule.nightStart} – {schedule.nightEnd})</span>
+                                  </label>
+                                  <select
+                                    value={schedule.nightAction}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        schedule: { ...schedule, nightAction: e.target.value as 'quiet_reply' | 'dnd_skip' },
+                                      })
+                                    }
+                                    className="rounded-lg border border-slate-300 dark:border-white/10 bg-transparent px-2 py-1"
+                                  >
+                                    <option value="quiet_reply">Brief night reply</option>
+                                    <option value="dnd_skip">DND (Skip reply)</option>
+                                  </select>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={schedule.officeEnabled}
+                                      onChange={(e) =>
+                                        onConfigureAutoReply({ schedule: { ...schedule, officeEnabled: e.target.checked } })
+                                      }
+                                      className="accent-cyan-500"
+                                    />
+                                    <span>Office Hours ({schedule.officeStart} – {schedule.officeEnd})</span>
+                                  </label>
+                                  <select
+                                    value={schedule.officeAction}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        schedule: { ...schedule, officeAction: e.target.value as 'professional_reply' | 'custom_reply' },
+                                      })
+                                    }
+                                    className="rounded-lg border border-slate-300 dark:border-white/10 bg-transparent px-2 py-1"
+                                  >
+                                    <option value="professional_reply">Work / Crisp tone</option>
+                                    <option value="custom_reply">Custom office note</option>
+                                  </select>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={schedule.customDndEnabled}
+                                      onChange={(e) =>
+                                        onConfigureAutoReply({ schedule: { ...schedule, customDndEnabled: e.target.checked } })
+                                      }
+                                      className="accent-cyan-500"
+                                    />
+                                    <span>Custom DND ({schedule.customDndStart} – {schedule.customDndEnd})</span>
+                                  </label>
+                                  <select
+                                    value={schedule.customDndAction}
+                                    onChange={(e) =>
+                                      onConfigureAutoReply({
+                                        schedule: { ...schedule, customDndAction: e.target.value as 'dnd_skip' | 'custom_reply' },
+                                      })
+                                    }
+                                    className="rounded-lg border border-slate-300 dark:border-white/10 bg-transparent px-2 py-1"
+                                  >
+                                    <option value="dnd_skip">Pause during window</option>
+                                    <option value="custom_reply">Custom DND message</option>
+                                  </select>
+                                </div>
+                              </div>
+
+                              {/* Quick Reply Templates */}
+                              <div className="space-y-2 border-t border-slate-200 dark:border-white/10 pt-3">
+                                <div className="font-medium text-slate-900 dark:text-slate-100">Quick Reply Templates</div>
+                                {quickTemplates.map((tpl) => (
+                                  <div
+                                    key={tpl.id}
+                                    className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3 py-2"
+                                  >
+                                    <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={tpl.enabled}
+                                        onChange={(e) => {
+                                          const nextList = quickTemplates.map((t) =>
+                                            t.id === tpl.id ? { ...t, enabled: e.target.checked } : t,
+                                          );
+                                          onConfigureAutoReply({ quickTemplates: nextList });
+                                        }}
+                                        className="mt-0.5 accent-cyan-500"
+                                      />
+                                      <span className="min-w-0">
+                                        <span className="block font-medium text-slate-800 dark:text-slate-200 truncate">
+                                          Keywords: {tpl.triggerKeywords}
+                                        </span>
+                                        <span className="block text-slate-600 dark:text-slate-400 break-words">
+                                          Reply: {tpl.replyText}
+                                        </span>
+                                      </span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onConfigureAutoReply({
+                                          quickTemplates: quickTemplates.filter((t) => t.id !== tpl.id),
+                                        })
+                                      }
+                                      className="text-rose-600 dark:text-rose-300 cursor-pointer shrink-0"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                ))}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                  <input
+                                    type="text"
+                                    value={tplKeywordsDraft}
+                                    onChange={(e) => setTplKeywordsDraft(e.target.value)}
+                                    placeholder="Keywords (e.g. price, fees, timing)"
+                                    className="h-9 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={tplReplyDraft}
+                                    onChange={(e) => setTplReplyDraft(e.target.value)}
+                                    placeholder="Fixed reply when keyword matches"
+                                    className="h-9 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!tplKeywordsDraft.trim() || !tplReplyDraft.trim()) {
+                                      setActionHint('Enter trigger keywords and a reply message.');
+                                      return;
+                                    }
+                                    onConfigureAutoReply({
+                                      quickTemplates: [
+                                        ...quickTemplates,
+                                        {
+                                          id: `tpl_${Date.now()}`,
+                                          triggerKeywords: tplKeywordsDraft.trim(),
+                                          replyText: tplReplyDraft.trim(),
+                                          enabled: true,
+                                        },
+                                      ],
+                                    });
+                                    setTplKeywordsDraft('');
+                                    setTplReplyDraft('');
+                                    setActionHint('Quick reply template added.');
+                                  }}
+                                  className="dm-press inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                                >
+                                  <Plus size={13} /> Add Template
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Message History & Logs */}
+                        <div className="px-4 py-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+                              <Clock size={14} className="text-cyan-500" />
+                              <span>Message History &amp; Logs ({filteredLogs.length})</span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {onExportBackup && (
+                                <button
+                                  type="button"
+                                  onClick={onExportBackup}
+                                  className="min-h-[36px] rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  Export
+                                </button>
+                              )}
+                              {autoReplyState.logs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={onClearAutoReplyLog}
+                                  className="min-h-[36px] rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-700 dark:text-rose-300 cursor-pointer"
+                                >
+                                  CLEAR LOG
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-black/30 p-0.5 text-xs">
+                            {(['all', 'sent', 'prepared', 'failed', 'skipped'] as const).map((statusId) => (
+                              <button
+                                key={statusId}
+                                type="button"
+                                onClick={() => setLogFilter(statusId)}
+                                className={`min-h-[32px] rounded-lg px-2.5 capitalize cursor-pointer ${
+                                  logFilter === statusId
+                                    ? 'bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 font-medium'
+                                    : 'text-slate-600 dark:text-slate-400'
                                 }`}
                               >
-                                {item.status}
-                              </span>
-                            </div>
-                            <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-400">In: {item.incoming}</p>
-                            {item.reply && <p className="mt-0.5 truncate text-xs text-cyan-700 dark:text-cyan-300">Reply: {item.reply}</p>}
+                                {statusId}
+                              </button>
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+
+                          {filteredLogs.length === 0 ? (
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              No matching AI Max auto-reply or skip events logged yet.
+                            </p>
+                          ) : (
+                            <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                              {filteredLogs.slice(0, 12).map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-black/35 px-3.5 py-2.5 text-xs sm:text-sm"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate font-semibold text-slate-900 dark:text-slate-100">{item.sender}</span>
+                                    <span
+                                      className={`shrink-0 text-xs font-medium capitalize ${
+                                        item.status === 'sent'
+                                          ? 'text-emerald-700 dark:text-emerald-300'
+                                          : item.status === 'prepared'
+                                            ? 'text-cyan-700 dark:text-cyan-300'
+                                            : item.status === 'skipped'
+                                              ? 'text-slate-500 dark:text-slate-400'
+                                              : 'text-rose-700 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {item.status}
+                                    </span>
+                                  </div>
+                                  {item.incoming && (
+                                    <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-400">In: {item.incoming}</p>
+                                  )}
+                                  {item.reply && (
+                                    <p className="mt-0.5 truncate text-xs text-cyan-700 dark:text-cyan-300">Reply: {item.reply}</p>
+                                  )}
+                                  {item.note && (
+                                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">{item.note}</p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </Group>
               </div>
             )}

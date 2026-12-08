@@ -46,15 +46,29 @@ public final class AutoReplyBrain {
   public static final String KEY_CATCH_UP_MISSED = "whatsappCatchUpMissed";
   public static final String KEY_INCOMING_CAPTURE_ENABLED = "whatsappIncomingCaptureEnabled";
   public static final String KEY_INCOMING_MESSAGES_JSON = "wa_incoming_messages_v1";
+  public static final String KEY_AI_MAX_ENABLED = "whatsappAiMaxEnabled";
+  public static final String KEY_DAILY_DIGEST_ENABLED = "whatsappDailyDigestEnabled";
+  public static final String KEY_LAST_DIGEST_DATE = "wa_last_digest_date";
+  public static final String KEY_SCHEDULE_JSON = "wa_schedule_v1";
+  public static final String KEY_TEMPLATES_JSON = "wa_templates_v1";
+  public static final String KEY_CONTACT_RULES_JSON = "wa_contact_rules_v1";
+  public static final String KEY_ANALYTICS_JSON = "wa_analytics_v1";
+  public static final String KEY_RETRY_QUEUE_JSON = "wa_retry_queue_v1";
+  public static final String KEY_REPLIED_IDS_JSON = "wa_replied_msg_ids_v1";
+  public static final String DEFAULT_AUTOREPLY_TONE = "mirror";
   private static final String KEY_CONTACT_MEMORY_JSON = "wa_contact_memory_v1";
   private static final String KEY_DEDUP_STATE_JSON = "wa_dedup_v1";
 
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
-  private static final int MAX_MEMORY_CONTACTS = 32;
-  private static final int MAX_DEDUP_CHATS = 48;
-  private static final int MAX_PERSISTED_TURNS = 24;
-  private static final int MAX_INCOMING_MESSAGES = 60;
+  private static final long SKIP_LOG_DEDUP_MS = 60000L;
+  private static final int MAX_MEMORY_CONTACTS = 40;
+  private static final int MAX_DEDUP_CHATS = 64;
+  private static final int MAX_REPLIED_FINGERPRINTS = 220;
+  private static final int MAX_RETRY_ITEMS = 25;
+  private static final int MAX_PERSISTED_TURNS = 32;
+  private static final int MAX_INCOMING_MESSAGES = 80;
+  private static final int MAX_LOGS = 60;
 
   public static final class VerifiedYouTubeResult {
     public final boolean verified;
@@ -89,8 +103,14 @@ public final class AutoReplyBrain {
   private static final Object DEDUP_LOCK = new Object();
   private static final Object MEMORY_LOCK = new Object();
   private static final Object INBOX_LOCK = new Object();
+  private static final Object ANALYTICS_LOCK = new Object();
+  private static final Object QUEUE_LOCK = new Object();
+  private static final Object RULES_LOCK = new Object();
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
+  private static final Map<String, Long> RECENT_SKIP_LOGS = new ConcurrentHashMap<>();
+  private static final Map<String, List<Long>> UNKNOWN_FLOOD_TIMES = new ConcurrentHashMap<>();
+  private static final Map<String, Boolean> SAVED_CONTACT_CACHE = new ConcurrentHashMap<>();
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
   private static final Pattern DDG_UDDG_PATTERN = Pattern.compile("uddg=([^&\"'<>\\s]+)");
 
@@ -144,9 +164,18 @@ public final class AutoReplyBrain {
     return prefs == null || prefs.getBoolean(KEY_CATCH_UP_MISSED, true);
   }
 
+  public static boolean isAiMaxEnabled(SharedPreferences prefs) {
+    if (prefs == null) return true;
+    return prefs.getBoolean(KEY_AI_MAX_ENABLED, prefs.getBoolean("whatsappAutoReplyEnabled", true));
+  }
+
+  public static boolean isDailyDigestEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_DAILY_DIGEST_ENABLED, true);
+  }
+
   public static String getPersonalityMode(SharedPreferences prefs) {
-    if (prefs == null) return GeminiAccess.DEFAULT_PERSONALITY_MODE;
-    return GeminiAccess.normalizePersonalityMode(prefs.getString(KEY_PERSONALITY_MODE, GeminiAccess.DEFAULT_PERSONALITY_MODE));
+    if (prefs == null) return DEFAULT_AUTOREPLY_TONE;
+    return GeminiAccess.normalizePersonalityMode(prefs.getString(KEY_PERSONALITY_MODE, DEFAULT_AUTOREPLY_TONE));
   }
 
   public static int getContactMemoryCount(SharedPreferences prefs) {
@@ -239,6 +268,46 @@ public final class AutoReplyBrain {
     return "only_selected".equals(mode) ? matched : !matched;
   }
 
+  private static String buildMessageFingerprint(String chatOrSenderKey, long msgTimestamp, String normIncoming) {
+    String cleanChat = normalizeDedupStorageKey(chatOrSenderKey);
+    String cleanText = normIncoming == null ? "" : normIncoming;
+    return cleanChat + "|" + Math.max(0L, msgTimestamp) + "|" + Integer.toHexString(cleanText.hashCode()) + ":" + cleanText.length();
+  }
+
+  private static boolean hasRepliedFingerprintLocked(SharedPreferences prefs, String fingerprint) {
+    if (prefs == null || fingerprint == null || fingerprint.isEmpty()) return false;
+    try {
+      JSONObject map = new JSONObject(prefs.getString(KEY_REPLIED_IDS_JSON, "{}"));
+      return map.has(fingerprint);
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  private static void recordRepliedFingerprintLocked(SharedPreferences prefs, String fingerprint) {
+    if (prefs == null || fingerprint == null || fingerprint.isEmpty()) return;
+    try {
+      JSONObject map = new JSONObject(prefs.getString(KEY_REPLIED_IDS_JSON, "{}"));
+      map.put(fingerprint, System.currentTimeMillis());
+      while (map.length() > MAX_REPLIED_FINGERPRINTS) {
+        String oldestKey = null;
+        long oldestTs = Long.MAX_VALUE;
+        Iterator<String> keys = map.keys();
+        while (keys.hasNext()) {
+          String k = keys.next();
+          long ts = map.optLong(k, 0L);
+          if (ts < oldestTs) {
+            oldestTs = ts;
+            oldestKey = k;
+          }
+        }
+        if (oldestKey != null) map.remove(oldestKey);
+        else break;
+      }
+      prefs.edit().putString(KEY_REPLIED_IDS_JSON, map.toString()).apply();
+    } catch (Exception ignored) {}
+  }
+
   public static ChatState acquireIncomingSlot(
       String primaryKey,
       String secondaryKey,
@@ -276,6 +345,13 @@ public final class AutoReplyBrain {
           && (now - state.lastRepliedAt) < ECHO_WINDOW_MS) {
         return null;
       }
+      String fpCanonical = buildMessageFingerprint(state.storageKey, msgTimestamp, norm);
+      String fpPrimary = primaryKey != null ? buildMessageFingerprint(primaryKey, msgTimestamp, norm) : "";
+      if (duplicateProtection && msgTimestamp > 0) {
+        if (hasRepliedFingerprintLocked(prefs, fpCanonical) || (!fpPrimary.isEmpty() && hasRepliedFingerprintLocked(prefs, fpPrimary))) {
+          return null;
+        }
+      }
       boolean sameIncomingText = norm.equals(state.lastIncomingNormalized);
       boolean alreadyRepliedSinceLast = state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
       if (duplicateProtection) {
@@ -285,6 +361,11 @@ public final class AutoReplyBrain {
           && sameIncomingText;
         if (staleTimestampSameText) {
           return null;
+        }
+        if (msgTimestamp == 0L && sameIncomingText && alreadyRepliedSinceLast) {
+          if (!confirmedNewTurn || (now - state.lastRepliedAt) < 12000L) {
+            return null;
+          }
         }
         boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
         boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
@@ -313,11 +394,22 @@ public final class AutoReplyBrain {
   }
 
   public static boolean wasMessageAlreadyReplied(SharedPreferences prefs, String chatKey, String incomingText) {
+    return wasMessageAlreadyReplied(prefs, chatKey, incomingText, 0L);
+  }
+
+  public static boolean wasMessageAlreadyReplied(SharedPreferences prefs, String chatKey, String incomingText, long msgTimestamp) {
     String norm = normalizeForDedup(incomingText);
     if (norm.isEmpty()) return false;
     synchronized (DEDUP_LOCK) {
       ChatState state = resolveSharedChatState(prefs, chatKey, null);
       if (state.inFlight) return true;
+      if (msgTimestamp > 0) {
+        String fpCanonical = buildMessageFingerprint(state.storageKey, msgTimestamp, norm);
+        String fpChat = buildMessageFingerprint(chatKey, msgTimestamp, norm);
+        if (hasRepliedFingerprintLocked(prefs, fpCanonical) || hasRepliedFingerprintLocked(prefs, fpChat)) {
+          return true;
+        }
+      }
       if (!state.lastSentReplyNormalized.isEmpty() && norm.equals(state.lastSentReplyNormalized)) return true;
       return norm.equals(state.lastIncomingNormalized) && state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
     }
@@ -330,7 +422,7 @@ public final class AutoReplyBrain {
       String incomingText,
       boolean hasUnreadDivider) {
     if (!isCatchUpMissedEnabled(prefs)) return false;
-    if (wasMessageAlreadyReplied(prefs, chatKey, incomingText)) return false;
+    if (wasMessageAlreadyReplied(prefs, chatKey, incomingText, 0L)) return false;
     if (hasUnreadDivider) return true;
     // Also catch up if this exact latest message from this sender was captured as pending or failed in the inbox.
     if (prefs == null || sender == null) return false;
@@ -382,6 +474,9 @@ public final class AutoReplyBrain {
     synchronized (DEDUP_LOCK) {
       state.lastSentReplyNormalized = normalizeForDedup(reply);
       state.lastRepliedAt = System.currentTimeMillis();
+      if (state.lastMsgTimestamp > 0 && !state.lastIncomingNormalized.isEmpty()) {
+        recordRepliedFingerprintLocked(prefs, buildMessageFingerprint(state.storageKey, state.lastMsgTimestamp, state.lastIncomingNormalized));
+      }
       persistDedupChatState(prefs, state);
     }
     synchronized (state) {
@@ -1121,32 +1216,50 @@ public final class AutoReplyBrain {
 
     String toneDirective;
     boolean moodMirrorActive = "mirror".equals(personalityMode) || isAdaptiveToneEnabled(prefs);
+    boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && GeminiAccess.isVerboseConversationMessage(effectiveIncomingText);
     if ("rude".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
-        ? "TONE ADAPTATION (HOSTILE / ABUSIVE / BLUNT SENDER — MOOD MATCH): Match the sender's sharp attitude, bluntness, and casual street/chat register naturally like a real person standing their ground—punchy, unapologetic, fiery or dismissive right back in 1–2 short lines without sounding robotic, while avoiding hate slurs or real-world violence threats."
-        : "TONE ADAPTATION (RUDE SENDER): Reply calmly, firmly, and concisely in 1–2 short lines without sounding robotic.";
+        ? "TONE ADAPTATION (RUDE / CONFRONTATIONAL SENDER — NATURAL COMEBACK): Understand the exact situation and respond like a sharp, real human who doesn't get walked over—use natural casual street/chat attitude and a smart comeback that fits the sender's energy without sounding robotic, preachy, overly polite, or artificially escalating."
+        : "TONE ADAPTATION (RUDE SENDER): Reply firmly and concisely without sounding robotic or preachy.";
     } else if ("angry".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
-        ? "TONE ADAPTATION (ANGRY SENDER — MATCH ENERGY): The sender is angry or snapping (😡/🤬). Match the exact same level of heat, frustration, and direct attitude naturally like a real person firing back or confronting them head-on in 1–2 short lines—never robotic or submissive."
-        : "TONE ADAPTATION (ANGRY SENDER): Stay calm, direct, and concise in 1–2 short lines.";
+        ? "TONE ADAPTATION (ANGRY SENDER — MATCH FIRM ENERGY): The sender is angry or snapping (😡/🤬). Respond naturally with the same firm, direct, assertive heat—never submissive, apologetic for no reason, or robotic."
+        : "TONE ADAPTATION (ANGRY SENDER): Stay direct and concise.";
     } else if ("serious".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (SERIOUS / SAD / EMOTIONAL): The sender sounds sad, crying, or stressed (e.g. 😢/😭/💔). Drop jokes/roasting immediately and reply gently, warmly, and empathetically in 1–2 short lines.";
+      toneDirective = "TONE ADAPTATION (SERIOUS / SAD / EMOTIONAL): The sender sounds down, stressed, or dealing with something real. Drop jokes/roasting and reply warmly, naturally, and supportively like a real friend.";
     } else if ("family".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (FAMILY & HOME): The sender mentioned family or home. Reply with genuine warmth, care, and respect in 1–2 short lines.";
+      toneDirective = "TONE ADAPTATION (FAMILY & HOME): The sender mentioned family or home. Reply with genuine warmth and natural respect.";
     } else if ("respectful".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (RESPECTFUL SENDER): The sender is respectful and polite. Reply with warm courtesy and kindness in 1–2 short lines.";
+      toneDirective = "TONE ADAPTATION (RESPECTFUL SENDER): Match their warmth naturally without sounding stiff or customer-service scripted.";
     } else if ("business".equals(smartIntent) || "professional".equals(personalityMode)) {
-      toneDirective = "TONE ADAPTATION (BUSINESS / PROFESSIONAL): Reply with sharp, polite, structured clarity suited to work/client chat—no casual slang or playful roasting.";
+      toneDirective = "TONE ADAPTATION (BUSINESS / PROFESSIONAL): Reply with sharp, polite, structured clarity suited to work/client chat—no casual slang.";
     } else if ("technical".equals(smartIntent)) {
       toneDirective = "TONE ADAPTATION (TECHNICAL): Reply with precise, accurate, verified technical clarity and direct next steps—no fluff or guessing.";
     } else if ("playful".equals(senderTone) || "funny".equals(smartIntent) || "funny".equals(personalityMode) || "roast".equals(personalityMode)) {
       toneDirective = "roast".equals(personalityMode)
-        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe and 😂/🤣 emojis with brief light-hearted playful roasting and witty comebacks (1–2 short lines) while keeping it natural."
-        : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood and 😂/🤣 emojis with brief fresh humor and witty banter (1–2 short lines)—never mean or bloated.";
+        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe and 😂/🤣 emojis with punchy playful roasting and witty comebacks while keeping it natural."
+        : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood and 😂/🤣 emojis with fresh humor and witty banter—never robotic.";
     } else if ("casual".equals(personalityMode)) {
-      toneDirective = "TONE ADAPTATION (CASUAL REAL PERSON): Chat like an everyday human texting back fast on WhatsApp—relaxed, short, natural, zero templates.";
+      toneDirective = "TONE ADAPTATION (CASUAL REAL PERSON): Chat like an everyday human texting back fast on WhatsApp—relaxed, natural slang, zero templates, zero unnecessary politeness.";
     } else {
-      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Match the sender's language, mood, texting vibe, humor, and emojis naturally like a real person on WhatsApp—SHORT, relaxed, never robotic or stiff.";
+      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Match the sender's language, mood, texting vibe, humor, and emojis naturally like a real person on WhatsApp—never robotic or stiff.";
+    }
+
+    String scheduleDirective = getActiveScheduleDirective(prefs);
+    String contactDirective = buildContactRuleDirective(context, prefs, sender, isGroup);
+    String matchedTemplateReply = matchQuickTemplate(prefs, effectiveIncomingText);
+
+    long genStartMs = System.currentTimeMillis();
+    if (matchedTemplateReply != null && !matchedTemplateReply.isEmpty() && !hasAttachedImage && !stopAiAsked) {
+      synchronized (history) {
+        history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", effectiveIncomingText))));
+        history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", matchedTemplateReply))));
+        while (history.size() > 20) history.remove(0);
+      }
+      saveContactExchange(prefs, contactKey, sender, effectiveIncomingText, matchedTemplateReply, senderTone);
+      if (state != null) markReplySent(prefs, state, matchedTemplateReply);
+      recordReplyMetrics(prefs, detectedLang, Math.max(1L, System.currentTimeMillis() - genStartMs));
+      return matchedTemplateReply;
     }
 
     String mediaContextNote = "";
@@ -1196,8 +1309,10 @@ public final class AutoReplyBrain {
       lengthRule = "REPLY COMPLETENESS: Give 1 brief friendly line plus the verified website URL(s) in ONE cohesive message.";
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
       lengthRule = "REPLY COMPLETENESS: Be crisp, accurate, and clear so the answer solves the point concisely in ONE well-written message.";
+    } else if (verboseMessage) {
+      lengthRule = "CONVERSATIONAL DEPTH MATCH: The sender wrote a detailed or multi-part message. Give a genuinely engaging, thoughtful, natural conversational reply (3–6 smooth sentences) that responds to everything they shared like a real human chatting—do NOT artificially chop it into 5 words.";
     } else {
-      lengthRule = "REPLY COMPLETENESS & WHATSAPP TEXT BREVITY: Reply like a real person texting on WhatsApp—SHORT, NATURAL, and CRISP (1–2 brief lines max; roughly 3–20 words unless explicitly asked for detail). Never send long paragraphs, never repeat earlier questions, and NEVER tack on robotic small-talk ('kya haal chaal hain?', 'sab badhiya?', 'how are you?').";
+      lengthRule = "REPLY COMPLETENESS & WHATSAPP TEXT BREVITY: Reply like a real person texting on WhatsApp—natural, crisp, zero filler (1–2 brief lines for quick texts). Never repeat earlier questions, and NEVER tack on robotic small-talk ('kya haal chaal hain?', 'sab badhiya?', 'how are you?').";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
@@ -1225,13 +1340,16 @@ public final class AutoReplyBrain {
       + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
       + "\n" + strictTurnLanguageRule
       + "\n" + toneDirective
+      + (contactDirective.isEmpty() ? "" : "\n" + contactDirective)
+      + (scheduleDirective.isEmpty() ? "" : "\n" + scheduleDirective)
       + "\n" + lengthRule
       + contactMemoryBlock
       + mediaContextNote
       + recentAvoid.toString()
       + "\nWHATSAPP SMART AUTO-REPLY RULES:"
-      + "\n- Read the sender's COMPLETE message and FULL conversation history carefully before replying—remember what both sides just said so your reply fits naturally."
-      + "\n- FRIENDLY + MATCH REPLY: Mirror the sender's exact language/script, mood, energy, emojis (😂/😭/😡/❤️), slang, and style in SHORT 1–2 natural WhatsApp lines—never mix languages unless the sender mixed them first."
+      + "\n- Read the sender's COMPLETE message and FULL conversation history carefully before replying—remember what both sides just said so your reply fits seamlessly without disconnected resets."
+      + "\n- FRIENDLY + MATCH REPLY: Mirror the sender's exact language/script, mood, energy, emojis (😂/😭/😡/❤️), slang, and message length naturally—never mix languages unless the sender mixed them first."
+      + "\n- NATURAL UNFILTERED CONVERSATIONAL REALISM: Avoid unnecessary politeness, corporate apologies, or preachy lectures. Match the person's genuine attitude cleanly."
       + "\n- CONTEXTUAL PERSONAL MEMORY: Remember relationships, past events, and family topics discussed with THIS contact. Only ask warm personal follow-ups (like 'Aur mummy papa kaise hain?') when NaturalFollowUpHint appears above—NEVER invent or bring up personal/family questions randomly."
       + "\n- NEVER SEND UNSOLICITED LINKS OR VIDEOS: Unless a VERIFIED YOUTUBE LINK or WEBSITE LINK block appears above because the sender explicitly requested a link/video/song, NEVER include any https:// URL or YouTube search link in your reply."
       + "\n- BAN REPETITIVE GREETINGS & AI META-TALK: Never repeatedly ask 'How are you?', 'Kya haal chaal hain?', 'Sab badhiya?', 'What are you doing?', 'Tell me more.', or 'Sob thikthak?'. Never mention 'AI mode' or 'automated media messages' in normal chats."
@@ -1243,7 +1361,7 @@ public final class AutoReplyBrain {
 
     JSONArray contents = new JSONArray();
     synchronized (history) {
-      for (int i = Math.max(0, history.size() - 12); i < history.size(); i++) {
+      for (int i = Math.max(0, history.size() - 16); i < history.size(); i++) {
         JSONObject item = history.get(i);
         appendTurnNormalized(contents, item.optString("role", "user"), extractTurnText(item));
       }
@@ -1251,12 +1369,14 @@ public final class AutoReplyBrain {
     appendTurnNormalized(contents, "user", effectiveIncomingText);
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
-      ? 220
-      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 360 : ("instant".equals(replySpeed) ? 100 : 140));
+      ? 240
+      : (("technical".equals(smartIntent) || "business".equals(smartIntent) || verboseMessage)
+        ? 360
+        : ("instant".equals(replySpeed) ? 115 : 160));
 
     String rawReply = hasAttachedImage
       ? GEMINI.generateReplyWithImage(key, candidates, systemInstruction, contents, imageBase64, imageMimeType, maxTokens, useGoogleSearch, null)
-      : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply, null);
+      : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply && !verboseMessage, null);
     String reply = cleanOutgoingReply(rawReply);
     if (reply.isEmpty()) {
       throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
@@ -1268,10 +1388,11 @@ public final class AutoReplyBrain {
     synchronized (history) {
       history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", memoryTurnLabel))));
       history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-      while (history.size() > 16) history.remove(0);
+      while (history.size() > 20) history.remove(0);
     }
     saveContactExchange(prefs, contactKey, sender, memoryTurnLabel, reply, senderTone);
     if (state != null) markReplySent(prefs, state, reply);
+    recordReplyMetrics(prefs, detectedLang, Math.max(1L, System.currentTimeMillis() - genStartMs));
     return reply;
   }
 
@@ -1283,22 +1404,27 @@ public final class AutoReplyBrain {
       String reply,
       String status,
       String note) {
+    if (prefs == null) return;
     try {
       JSONArray current = new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]"));
       JSONArray next = new JSONArray();
       JSONObject entry = new JSONObject()
-        .put("id", String.valueOf(System.currentTimeMillis()))
+        .put("id", String.valueOf(System.currentTimeMillis()) + "_" + Integer.toHexString((sender + "|" + status).hashCode() & 0xfff))
         .put("at", System.currentTimeMillis())
-        .put("sender", sender)
+        .put("sender", sender == null ? "Unknown" : sender)
         .put("incoming", truncate(incoming, 140))
         .put("reply", truncate(reply, 240))
         .put("status", status)
-        .put("note", note);
+        .put("note", note == null ? "" : note);
       next.put(entry);
-      for (int i = 0; i < Math.min(current.length(), 19); i++) {
+      for (int i = 0; i < Math.min(current.length(), MAX_LOGS - 1); i++) {
         next.put(current.getJSONObject(i));
       }
       prefs.edit().putString("whatsapp_autoreply_log", next.toString()).apply();
+
+      if ("failed".equals(status) || "skipped".equals(status)) {
+        incrementOutcomeStat(prefs, status);
+      }
 
       if (context != null) {
         Intent eventIntent = new Intent(ACTION_AUTO_REPLY_EVENT).setPackage(context.getPackageName());
@@ -1306,6 +1432,537 @@ public final class AutoReplyBrain {
         context.sendBroadcast(eventIntent);
       }
     } catch (Exception ignored) {}
+  }
+
+  public static void recordSkipEvent(
+      Context context,
+      SharedPreferences prefs,
+      String sender,
+      String incoming,
+      String reason) {
+    if (prefs == null || sender == null || sender.trim().isEmpty()) return;
+    String key = normalizeForDedup(sender) + "|" + normalizeForDedup(incoming) + "|" + normalizeForDedup(reason);
+    long now = System.currentTimeMillis();
+    Long prev = RECENT_SKIP_LOGS.get(key);
+    if (prev != null && (now - prev) < SKIP_LOG_DEDUP_MS) return;
+    if (RECENT_SKIP_LOGS.size() > 160) RECENT_SKIP_LOGS.clear();
+    RECENT_SKIP_LOGS.put(key, now);
+    recordEvent(context, prefs, sender, incoming, "", "skipped", reason);
+  }
+
+  // --- Reliable Retry Queue ---
+  public static void enqueueRetryItem(
+      SharedPreferences prefs,
+      String pkg,
+      String sbnKey,
+      String sender,
+      String incomingText,
+      long msgTimestamp,
+      boolean isGroup,
+      String incomingId,
+      String lastError) {
+    if (prefs == null || sender == null || incomingText == null || incomingText.trim().isEmpty()) return;
+    synchronized (QUEUE_LOCK) {
+      try {
+        JSONArray queue = new JSONArray(prefs.getString(KEY_RETRY_QUEUE_JSON, "[]"));
+        String normSender = normalizeForDedup(sender);
+        String normMsg = normalizeForDedup(incomingText);
+        long now = System.currentTimeMillis();
+        JSONArray next = new JSONArray();
+        boolean updatedExisting = false;
+        for (int i = 0; i < queue.length(); i++) {
+          JSONObject item = queue.optJSONObject(i);
+          if (item == null) continue;
+          if (normSender.equals(normalizeForDedup(item.optString("sender", "")))
+              && normMsg.equals(normalizeForDedup(item.optString("incoming", "")))) {
+            int attempts = item.optInt("attempts", 0) + 1;
+            if (attempts <= 3) {
+              long backoff = attempts == 1 ? 2500L : (attempts == 2 ? 7000L : 16000L);
+              item.put("attempts", attempts);
+              item.put("nextRetryAt", now + backoff);
+              item.put("lastError", truncate(lastError, 180));
+              if (incomingId != null && !incomingId.isEmpty()) item.put("incomingId", incomingId);
+              next.put(item);
+            }
+            updatedExisting = true;
+          } else {
+            next.put(item);
+          }
+        }
+        if (!updatedExisting && next.length() < MAX_RETRY_ITEMS) {
+          JSONObject fresh = new JSONObject()
+            .put("id", now + "_" + Integer.toHexString((sender + "|" + incomingText).hashCode() & 0xffff))
+            .put("pkg", pkg == null ? "com.whatsapp" : pkg)
+            .put("sbnKey", sbnKey == null ? "" : sbnKey)
+            .put("sender", sender.trim())
+            .put("incoming", truncate(incomingText, 360))
+            .put("msgTimestamp", msgTimestamp)
+            .put("isGroup", isGroup)
+            .put("incomingId", incomingId == null ? "" : incomingId)
+            .put("attempts", 1)
+            .put("nextRetryAt", now + 2500L)
+            .put("lastError", truncate(lastError, 180));
+          next.put(fresh);
+        }
+        prefs.edit().putString(KEY_RETRY_QUEUE_JSON, next.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static List<JSONObject> popDueRetryItems(SharedPreferences prefs) {
+    List<JSONObject> due = new ArrayList<>();
+    if (prefs == null) return due;
+    synchronized (QUEUE_LOCK) {
+      try {
+        JSONArray queue = new JSONArray(prefs.getString(KEY_RETRY_QUEUE_JSON, "[]"));
+        if (queue.length() == 0) return due;
+        long now = System.currentTimeMillis();
+        JSONArray remaining = new JSONArray();
+        for (int i = 0; i < queue.length(); i++) {
+          JSONObject item = queue.optJSONObject(i);
+          if (item == null) continue;
+          if (now >= item.optLong("nextRetryAt", 0L)) {
+            due.add(item);
+          } else {
+            remaining.put(item);
+          }
+        }
+        if (!due.isEmpty()) {
+          prefs.edit().putString(KEY_RETRY_QUEUE_JSON, remaining.toString()).apply();
+        }
+      } catch (Exception ignored) {}
+    }
+    return due;
+  }
+
+  public static void removeFromRetryQueue(SharedPreferences prefs, String sender, String incomingText) {
+    if (prefs == null || sender == null || incomingText == null) return;
+    synchronized (QUEUE_LOCK) {
+      try {
+        JSONArray queue = new JSONArray(prefs.getString(KEY_RETRY_QUEUE_JSON, "[]"));
+        if (queue.length() == 0) return;
+        String normSender = normalizeForDedup(sender);
+        String normMsg = normalizeForDedup(incomingText);
+        JSONArray remaining = new JSONArray();
+        for (int i = 0; i < queue.length(); i++) {
+          JSONObject item = queue.optJSONObject(i);
+          if (item == null) continue;
+          if (normSender.equals(normalizeForDedup(item.optString("sender", "")))
+              && normMsg.equals(normalizeForDedup(item.optString("incoming", "")))) {
+            continue;
+          }
+          remaining.put(item);
+        }
+        prefs.edit().putString(KEY_RETRY_QUEUE_JSON, remaining.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static int getRetryQueueCount(SharedPreferences prefs) {
+    if (prefs == null) return 0;
+    synchronized (QUEUE_LOCK) {
+      try {
+        return new JSONArray(prefs.getString(KEY_RETRY_QUEUE_JSON, "[]")).length();
+      } catch (Exception ignored) {
+        return 0;
+      }
+    }
+  }
+
+  // --- Contact Rules, Manual Overrides, Draft Mode & Unknown Spam Protection ---
+  public static JSONObject getContactRulesObject(SharedPreferences prefs) {
+    synchronized (RULES_LOCK) {
+      try {
+        JSONObject obj = (prefs != null) ? new JSONObject(prefs.getString(KEY_CONTACT_RULES_JSON, "{}")) : new JSONObject();
+        if (!obj.has("savedContactStyle")) obj.put("savedContactStyle", "warm_friendly");
+        if (!obj.has("unknownBehavior")) obj.put("unknownBehavior", "cautious");
+        if (!obj.has("spamGuardEnabled")) obj.put("spamGuardEnabled", true);
+        if (!obj.has("overrides") || !(obj.opt("overrides") instanceof JSONObject)) obj.put("overrides", new JSONObject());
+        return obj;
+      } catch (Exception ignored) {
+        return new JSONObject();
+      }
+    }
+  }
+
+  public static void saveContactRulesObject(SharedPreferences prefs, JSONObject rules) {
+    if (prefs == null || rules == null) return;
+    synchronized (RULES_LOCK) {
+      prefs.edit().putString(KEY_CONTACT_RULES_JSON, rules.toString()).commit();
+    }
+  }
+
+  public static boolean isSavedContact(Context context, String sender) {
+    if (sender == null || sender.trim().isEmpty()) return false;
+    String trimmed = sender.trim();
+    String digitsOnly = trimmed.replaceAll("[\\s()+\\-]", "");
+    boolean looksLikeRawNumber = trimmed.startsWith("+") || (digitsOnly.length() >= 7 && digitsOnly.matches("^\\d+$"));
+    if (!looksLikeRawNumber) {
+      return true; // Saved display name in WhatsApp
+    }
+    Boolean cached = SAVED_CONTACT_CACHE.get(trimmed);
+    if (cached != null) return cached;
+    boolean found = false;
+    if (context != null && context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      android.database.Cursor c = null;
+      try {
+        android.net.Uri uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(trimmed));
+        c = context.getContentResolver().query(uri, new String[] { android.provider.ContactsContract.PhoneLookup._ID }, null, null, null);
+        found = c != null && c.moveToFirst();
+      } catch (Exception ignored) {
+      } finally {
+        if (c != null) c.close();
+      }
+    }
+    if (SAVED_CONTACT_CACHE.size() > 200) SAVED_CONTACT_CACHE.clear();
+    SAVED_CONTACT_CACHE.put(trimmed, found);
+    return found;
+  }
+
+  public static JSONObject getContactOverride(SharedPreferences prefs, String sender) {
+    if (prefs == null || sender == null || sender.trim().isEmpty()) return null;
+    JSONObject rules = getContactRulesObject(prefs);
+    JSONObject overrides = rules.optJSONObject("overrides");
+    if (overrides == null) return null;
+    return overrides.optJSONObject(normalizeForDedup(sender));
+  }
+
+  public static void setContactOverride(
+      SharedPreferences prefs,
+      String sender,
+      Boolean paused,
+      Boolean draftOnly,
+      String category,
+      String customNote) {
+    if (prefs == null || sender == null || sender.trim().isEmpty()) return;
+    String key = normalizeForDedup(sender);
+    JSONObject rules = getContactRulesObject(prefs);
+    JSONObject overrides = rules.optJSONObject("overrides");
+    if (overrides == null) overrides = new JSONObject();
+    try {
+      JSONObject entry = overrides.optJSONObject(key);
+      if (entry == null) entry = new JSONObject();
+      entry.put("displayName", sender.trim());
+      if (paused != null) entry.put("paused", paused.booleanValue());
+      if (draftOnly != null) entry.put("draftOnly", draftOnly.booleanValue());
+      if (category != null && !category.trim().isEmpty()) entry.put("category", category.trim());
+      if (customNote != null) entry.put("customNote", customNote.trim());
+      boolean emptyRule = !entry.optBoolean("paused", false) && !entry.optBoolean("draftOnly", false)
+        && entry.optString("customNote", "").isEmpty() && entry.optString("category", "").isEmpty();
+      if (emptyRule) overrides.remove(key);
+      else overrides.put(key, entry);
+      rules.put("overrides", overrides);
+      saveContactRulesObject(prefs, rules);
+    } catch (Exception ignored) {}
+  }
+
+  public static boolean isChatManuallyPaused(SharedPreferences prefs, String sender) {
+    JSONObject ov = getContactOverride(prefs, sender);
+    return ov != null && ov.optBoolean("paused", false);
+  }
+
+  public static boolean isChatDraftOnly(Context context, SharedPreferences prefs, String sender) {
+    JSONObject ov = getContactOverride(prefs, sender);
+    if (ov != null && ov.optBoolean("draftOnly", false)) return true;
+    if (!isSavedContact(context, sender)) {
+      JSONObject rules = getContactRulesObject(prefs);
+      return "draft_only".equals(rules.optString("unknownBehavior", "cautious"));
+    }
+    return false;
+  }
+
+  public static boolean isUnknownContactBlocked(Context context, SharedPreferences prefs, String sender) {
+    if (isSavedContact(context, sender)) return false;
+    JSONObject rules = getContactRulesObject(prefs);
+    return "ignore".equals(rules.optString("unknownBehavior", "cautious"));
+  }
+
+  public static boolean isUnknownSpamFlood(Context context, SharedPreferences prefs, String sender, String incomingText) {
+    if (isSavedContact(context, sender)) return false;
+    JSONObject rules = getContactRulesObject(prefs);
+    if (!rules.optBoolean("spamGuardEnabled", true)) return false;
+    String key = normalizeForDedup(sender);
+    long now = System.currentTimeMillis();
+    List<Long> times = UNKNOWN_FLOOD_TIMES.get(key);
+    if (times == null) {
+      times = new ArrayList<>();
+      if (UNKNOWN_FLOOD_TIMES.size() > 120) UNKNOWN_FLOOD_TIMES.clear();
+      UNKNOWN_FLOOD_TIMES.put(key, times);
+    }
+    synchronized (times) {
+      for (int i = times.size() - 1; i >= 0; i--) {
+        if ((now - times.get(i)) > 60000L) times.remove(i);
+      }
+      times.add(now);
+      return times.size() >= 4;
+    }
+  }
+
+  private static String buildContactRuleDirective(Context context, SharedPreferences prefs, String sender, boolean isGroup) {
+    if (isGroup) return "";
+    JSONObject rules = getContactRulesObject(prefs);
+    JSONObject ov = getContactOverride(prefs, sender);
+    StringBuilder sb = new StringBuilder();
+    if (ov != null) {
+      String cat = ov.optString("category", "");
+      String note = ov.optString("customNote", "");
+      if (!cat.isEmpty()) sb.append("CONTACT CATEGORY (").append(cat.toUpperCase(Locale.ROOT)).append("): Adapt warmth/formality appropriately. ");
+      if (!note.isEmpty()) sb.append("Contact instruction: ").append(note).append(". ");
+    }
+    if (isSavedContact(context, sender)) {
+      String savedStyle = rules.optString("savedContactStyle", "warm_friendly");
+      if ("professional".equals(savedStyle)) sb.append("Saved contact rule: keep replies clear and respectful.");
+      else if ("normal".equals(savedStyle)) sb.append("Saved contact rule: chat naturally like a real friend.");
+      else sb.append("Saved contact (family/friend): be naturally warm, casual, and personal.");
+    } else {
+      String unkBehavior = rules.optString("unknownBehavior", "cautious");
+      if ("cautious".equals(unkBehavior)) {
+        sb.append("UNKNOWN NUMBER RULE: Sender is an unsaved/unknown number. Reply naturally & concisely without oversharing private family info or personal address.");
+      }
+    }
+    return sb.toString().trim();
+  }
+
+  // --- Schedule / Time-Based Auto-Reply ---
+  public static JSONObject getScheduleObject(SharedPreferences prefs) {
+    try {
+      JSONObject obj = (prefs != null) ? new JSONObject(prefs.getString(KEY_SCHEDULE_JSON, "{}")) : new JSONObject();
+      if (!obj.has("enabled")) obj.put("enabled", false);
+      if (!obj.has("nightEnabled")) obj.put("nightEnabled", true);
+      if (!obj.has("nightStart")) obj.put("nightStart", "23:00");
+      if (!obj.has("nightEnd")) obj.put("nightEnd", "07:00");
+      if (!obj.has("nightAction")) obj.put("nightAction", "quiet_reply");
+      if (!obj.has("nightMessage")) obj.put("nightMessage", "Late night right now—I'll check properly in the morning.");
+      if (!obj.has("officeEnabled")) obj.put("officeEnabled", false);
+      if (!obj.has("officeStart")) obj.put("officeStart", "09:30");
+      if (!obj.has("officeEnd")) obj.put("officeEnd", "18:30");
+      if (!obj.has("officeAction")) obj.put("officeAction", "professional_reply");
+      if (!obj.has("officeMessage")) obj.put("officeMessage", "At work right now—will get back properly shortly.");
+      if (!obj.has("customDndEnabled")) obj.put("customDndEnabled", false);
+      if (!obj.has("customDndStart")) obj.put("customDndStart", "20:00");
+      if (!obj.has("customDndEnd")) obj.put("customDndEnd", "21:30");
+      if (!obj.has("customDndAction")) obj.put("customDndAction", "dnd_skip");
+      if (!obj.has("customDndMessage")) obj.put("customDndMessage", "In focus/DND time right now, will reply soon.");
+      return obj;
+    } catch (Exception ignored) {
+      return new JSONObject();
+    }
+  }
+
+  public static void saveScheduleObject(SharedPreferences prefs, JSONObject schedule) {
+    if (prefs == null || schedule == null) return;
+    prefs.edit().putString(KEY_SCHEDULE_JSON, schedule.toString()).commit();
+  }
+
+  private static int parseMinutesOfDay(String hhmm, int fallbackMinutes) {
+    if (hhmm == null || !hhmm.contains(":")) return fallbackMinutes;
+    try {
+      String[] parts = hhmm.trim().split(":");
+      int h = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
+      int m = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
+      return h * 60 + m;
+    } catch (Exception ignored) {
+      return fallbackMinutes;
+    }
+  }
+
+  private static boolean isMinuteInWindow(int currentMin, int startMin, int endMin) {
+    if (startMin == endMin) return false;
+    if (startMin < endMin) return currentMin >= startMin && currentMin < endMin;
+    return currentMin >= startMin || currentMin < endMin;
+  }
+
+  public static String getActiveScheduleSkipReason(SharedPreferences prefs) {
+    JSONObject sch = getScheduleObject(prefs);
+    if (!sch.optBoolean("enabled", false)) return "";
+    java.util.Calendar cal = java.util.Calendar.getInstance();
+    int nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+    if (sch.optBoolean("customDndEnabled", false)
+        && isMinuteInWindow(nowMin, parseMinutesOfDay(sch.optString("customDndStart", "20:00"), 1200), parseMinutesOfDay(sch.optString("customDndEnd", "21:30"), 1290))
+        && "dnd_skip".equals(sch.optString("customDndAction", "dnd_skip"))) {
+      return "Skipped during Custom DND schedule window.";
+    }
+    if (sch.optBoolean("nightEnabled", true)
+        && isMinuteInWindow(nowMin, parseMinutesOfDay(sch.optString("nightStart", "23:00"), 1380), parseMinutesOfDay(sch.optString("nightEnd", "07:00"), 420))
+        && "dnd_skip".equals(sch.optString("nightAction", "quiet_reply"))) {
+      return "Skipped during Night DND hours.";
+    }
+    return "";
+  }
+
+  private static String getActiveScheduleDirective(SharedPreferences prefs) {
+    JSONObject sch = getScheduleObject(prefs);
+    if (!sch.optBoolean("enabled", false)) return "";
+    java.util.Calendar cal = java.util.Calendar.getInstance();
+    int nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+    if (sch.optBoolean("customDndEnabled", false)
+        && isMinuteInWindow(nowMin, parseMinutesOfDay(sch.optString("customDndStart", "20:00"), 1200), parseMinutesOfDay(sch.optString("customDndEnd", "21:30"), 1290))) {
+      String msg = sch.optString("customDndMessage", "").trim();
+      if (!msg.isEmpty()) return "SCHEDULE (CUSTOM FOCUS WINDOW ACTIVE): Convey naturally in the sender's language: \"" + msg + "\"";
+    }
+    if (sch.optBoolean("nightEnabled", true)
+        && isMinuteInWindow(nowMin, parseMinutesOfDay(sch.optString("nightStart", "23:00"), 1380), parseMinutesOfDay(sch.optString("nightEnd", "07:00"), 420))) {
+      String msg = sch.optString("nightMessage", "").trim();
+      return "SCHEDULE (NIGHT HOURS ACTIVE): Keep the reply sleepy/brief and mention catching up tomorrow if helpful"
+        + (msg.isEmpty() ? "." : " (hint: \"" + msg + "\").");
+    }
+    if (sch.optBoolean("officeEnabled", false)
+        && isMinuteInWindow(nowMin, parseMinutesOfDay(sch.optString("officeStart", "09:30"), 570), parseMinutesOfDay(sch.optString("officeEnd", "18:30"), 1110))) {
+      String action = sch.optString("officeAction", "professional_reply");
+      String msg = sch.optString("officeMessage", "").trim();
+      if ("custom_reply".equals(action) && !msg.isEmpty()) {
+        return "SCHEDULE (OFFICE HOURS ACTIVE): Convey naturally in the sender's language that you're at work: \"" + msg + "\"";
+      }
+      return "SCHEDULE (OFFICE HOURS ACTIVE): Keep tone crisp, sharp, and work-appropriate.";
+    }
+    return "";
+  }
+
+  // --- Quick Reply Templates ---
+  public static JSONArray getQuickTemplatesArray(SharedPreferences prefs) {
+    try {
+      String raw = prefs == null ? "" : prefs.getString(KEY_TEMPLATES_JSON, "");
+      if (raw == null || raw.trim().isEmpty()) {
+        return new JSONArray()
+          .put(new JSONObject().put("id", "tpl_busy").put("triggerKeywords", "call me, busy, free ho").put("replyText", "Abhi thoda busy hoon, thodi der mein call/text karta hoon.").put("enabled", false))
+          .put(new JSONObject().put("id", "tpl_address").put("triggerKeywords", "location, address, kahan ho").put("replyText", "Bas nikal raha hoon, thodi der mein pahunch ke batata hoon.").put("enabled", false));
+      }
+      return new JSONArray(raw);
+    } catch (Exception ignored) {
+      return new JSONArray();
+    }
+  }
+
+  public static void saveQuickTemplatesArray(SharedPreferences prefs, JSONArray arr) {
+    if (prefs == null || arr == null) return;
+    prefs.edit().putString(KEY_TEMPLATES_JSON, arr.toString()).commit();
+  }
+
+  private static String matchQuickTemplate(SharedPreferences prefs, String incomingText) {
+    if (prefs == null || incomingText == null || incomingText.trim().isEmpty()) return null;
+    String lower = incomingText.toLowerCase(Locale.ROOT);
+    JSONArray templates = getQuickTemplatesArray(prefs);
+    for (int i = 0; i < templates.length(); i++) {
+      JSONObject tpl = templates.optJSONObject(i);
+      if (tpl == null || !tpl.optBoolean("enabled", true)) continue;
+      String replyText = tpl.optString("replyText", "").trim();
+      String keywordsRaw = tpl.optString("triggerKeywords", "");
+      if (replyText.isEmpty() || keywordsRaw.trim().isEmpty()) continue;
+      String[] kws = keywordsRaw.split("[,\\n]+");
+      for (int k = 0; k < kws.length; k++) {
+        String kw = kws[k].trim().toLowerCase(Locale.ROOT);
+        if (kw.length() >= 2 && lower.contains(kw)) {
+          return replyText;
+        }
+      }
+    }
+    return null;
+  }
+
+  // --- Analytics & Daily Summary Digest ---
+  private static String todayDateKey() {
+    return new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new java.util.Date());
+  }
+
+  private static void incrementOutcomeStat(SharedPreferences prefs, String status) {
+    if (prefs == null) return;
+    synchronized (ANALYTICS_LOCK) {
+      try {
+        JSONObject obj = getAnalyticsObject(prefs);
+        if ("skipped".equals(status)) obj.put("skippedCount", obj.optInt("skippedCount", 0) + 1);
+        else if ("failed".equals(status)) obj.put("failedCount", obj.optInt("failedCount", 0) + 1);
+        prefs.edit().putString(KEY_ANALYTICS_JSON, obj.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static void recordReplyMetrics(SharedPreferences prefs, String detectedLang, long latencyMs) {
+    if (prefs == null) return;
+    synchronized (ANALYTICS_LOCK) {
+      try {
+        JSONObject obj = getAnalyticsObject(prefs);
+        String today = todayDateKey();
+        if (!today.equals(obj.optString("todayDate", ""))) {
+          obj.put("todayDate", today);
+          obj.put("todayReplied", 0);
+        }
+        int total = obj.optInt("totalReplied", 0) + 1;
+        int todayCount = obj.optInt("todayReplied", 0) + 1;
+        long totalLatency = obj.optLong("totalLatencyMs", 0L) + Math.max(1L, latencyMs);
+        obj.put("totalReplied", total);
+        obj.put("todayReplied", todayCount);
+        obj.put("totalLatencyMs", totalLatency);
+        obj.put("lastLatencyMs", latencyMs);
+        obj.put("avgLatencyMs", total > 0 ? (totalLatency / total) : latencyMs);
+
+        JSONObject langs = obj.optJSONObject("languageCounts");
+        if (langs == null) langs = new JSONObject();
+        String langKey = (detectedLang == null || detectedLang.isEmpty()) ? "en" : detectedLang;
+        langs.put(langKey, langs.optInt(langKey, 0) + 1);
+        obj.put("languageCounts", langs);
+
+        prefs.edit().putString(KEY_ANALYTICS_JSON, obj.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static JSONObject getAnalyticsObject(SharedPreferences prefs) {
+    synchronized (ANALYTICS_LOCK) {
+      try {
+        JSONObject obj = (prefs != null) ? new JSONObject(prefs.getString(KEY_ANALYTICS_JSON, "{}")) : new JSONObject();
+        String today = todayDateKey();
+        if (!today.equals(obj.optString("todayDate", ""))) {
+          obj.put("todayDate", today);
+          obj.put("todayReplied", 0);
+        }
+        if (!obj.has("totalReplied")) obj.put("totalReplied", 0);
+        if (!obj.has("todayReplied")) obj.put("todayReplied", 0);
+        if (!obj.has("skippedCount")) obj.put("skippedCount", 0);
+        if (!obj.has("failedCount")) obj.put("failedCount", 0);
+        if (!obj.has("avgLatencyMs")) obj.put("avgLatencyMs", 0L);
+        if (!obj.has("lastLatencyMs")) obj.put("lastLatencyMs", 0L);
+        if (!obj.has("languageCounts") || !(obj.opt("languageCounts") instanceof JSONObject)) {
+          obj.put("languageCounts", new JSONObject());
+        }
+        int reviewCount = 0;
+        JSONArray inbox = getIncomingMessagesArray(prefs);
+        for (int i = 0; i < inbox.length(); i++) {
+          JSONObject msg = inbox.optJSONObject(i);
+          if (msg == null) continue;
+          String st = msg.optString("textStatus", "none");
+          if ("prepared".equals(st) || "failed".equals(st) || "pending".equals(st)) reviewCount++;
+        }
+        obj.put("needsReviewCount", reviewCount);
+        obj.put("retryQueueCount", getRetryQueueCount(prefs));
+        return obj;
+      } catch (Exception ignored) {
+        return new JSONObject();
+      }
+    }
+  }
+
+  public static String buildDailyDigestText(SharedPreferences prefs) {
+    JSONObject analytics = getAnalyticsObject(prefs);
+    int replied = analytics.optInt("todayReplied", 0);
+    int review = analytics.optInt("needsReviewCount", 0);
+    return replied + " messages auto-replied today, " + review + " need review.";
+  }
+
+  public static String buildExportBackupJson(SharedPreferences prefs) {
+    try {
+      JSONObject export = new JSONObject();
+      export.put("exportedAt", System.currentTimeMillis());
+      export.put("app", "DARK MASK AI — AI Max");
+      export.put("analytics", getAnalyticsObject(prefs));
+      export.put("logs", prefs == null ? new JSONArray() : new JSONArray(prefs.getString("whatsapp_autoreply_log", "[]")));
+      export.put("incomingMessages", getIncomingMessagesArray(prefs));
+      export.put("quickTemplates", getQuickTemplatesArray(prefs));
+      export.put("contactRules", getContactRulesObject(prefs));
+      export.put("schedule", getScheduleObject(prefs));
+      return export.toString(2);
+    } catch (Exception ignored) {
+      return "{}";
+    }
   }
 
   public static String upsertIncomingMessage(

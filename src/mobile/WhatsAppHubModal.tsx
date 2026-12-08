@@ -1,9 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  Check,
+  Download,
   ExternalLink,
   History,
   MessageSquare,
+  PauseCircle,
+  PlayCircle,
   Power,
   RefreshCw,
   Search,
@@ -31,10 +36,15 @@ interface WhatsAppHubModalProps {
   onClearAutoReplyLog: () => void;
   onClearIncomingMessages: () => void;
   onOpenPermissions: () => void;
+  onApproveDraft?: (incomingId: string, replyText: string) => void;
+  onToggleChatPause?: (sender: string, paused: boolean) => void;
+  onToggleChatDraft?: (sender: string, draftOnly: boolean) => void;
+  onSendDailyDigest?: () => void;
+  onExportBackup?: () => void;
 }
 
 type HubTab = 'messages' | 'logs';
-type MessageFilter = 'all' | 'pending' | 'sent';
+type MessageFilter = 'all' | 'pending' | 'sent' | 'skipped';
 
 function formatMessageTime(ts: number): string {
   if (!ts) return '';
@@ -49,24 +59,28 @@ function formatAppName(pkg: string): string {
   return pkg === 'com.whatsapp.w4b' ? 'WA Business' : 'WhatsApp';
 }
 
+function normalizeContactKey(name: string): string {
+  return (name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function statusMetaColor(status: string): string {
   if (status === 'sent') return 'text-emerald-600 dark:text-emerald-300';
   if (status === 'prepared') return 'text-cyan-600 dark:text-cyan-300';
   if (status === 'pending') return 'text-amber-600 dark:text-amber-300';
+  if (status === 'skipped') return 'text-slate-500 dark:text-slate-400';
   if (status === 'failed') return 'text-rose-600 dark:text-rose-300';
   return 'text-slate-500 dark:text-slate-400';
 }
 
-function TogglePill({ on, accent = 'cyan' }: { on: boolean; accent?: 'cyan' | 'amber' }) {
-  const track = on
-    ? accent === 'amber'
-      ? 'bg-amber-500 border-amber-400'
-      : 'bg-cyan-500 border-cyan-400'
-    : 'bg-slate-300 dark:bg-white/15 border-slate-300 dark:border-white/15';
+function ToggleSwitch({ on }: { on: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={`cyber-switch-track shrink-0 border ${track}`}
+      className={`cyber-switch-track shrink-0 border ${
+        on
+          ? 'bg-cyan-500 border-cyan-400'
+          : 'bg-slate-300 dark:bg-white/15 border-slate-300 dark:border-white/15'
+      }`}
     >
       <span
         className={`cyber-switch-thumb bg-white shadow-sm ${
@@ -86,6 +100,11 @@ export function WhatsAppHubModal({
   onClearAutoReplyLog,
   onClearIncomingMessages,
   onOpenPermissions,
+  onApproveDraft,
+  onToggleChatPause,
+  onToggleChatDraft,
+  onSendDailyDigest,
+  onExportBackup,
 }: WhatsAppHubModalProps) {
   const bridge = getMobileBridge();
   const [activeTab, setActiveTab] = useState<HubTab>('messages');
@@ -101,6 +120,8 @@ export function WhatsAppHubModal({
   }, [actionFeedback]);
 
   const incomingMessages = autoReplyState.incomingMessages ?? [];
+  const aiMaxOn = Boolean(autoReplyState.aiMaxEnabled ?? autoReplyState.enabled);
+  const overrides = autoReplyState.contactRules?.overrides ?? {};
 
   const filteredMessages = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -108,12 +129,16 @@ export function WhatsAppHubModal({
       if (
         filter === 'pending' &&
         item.textStatus !== 'pending' &&
+        item.textStatus !== 'prepared' &&
         item.textStatus !== 'failed' &&
         item.textStatus !== 'none'
       ) {
         return false;
       }
       if (filter === 'sent' && item.textStatus !== 'sent') {
+        return false;
+      }
+      if (filter === 'skipped' && item.textStatus !== 'skipped' && item.textStatus !== 'failed') {
         return false;
       }
       if (!query) return true;
@@ -150,7 +175,7 @@ export function WhatsAppHubModal({
     triggerHaptic();
     if (bridge?.catchUpWhatsAppBacklog) {
       bridge.catchUpWhatsAppBacklog();
-      setActionFeedback('Scanning unanswered WhatsApp notifications & pending messages…');
+      setActionFeedback('Scanning unanswered WhatsApp notifications & retry queue…');
       return;
     }
     setActionFeedback('Missed message catch-up runs inside the Android APK.');
@@ -173,19 +198,35 @@ export function WhatsAppHubModal({
     setActionFeedback('Instant reply generation runs inside the Android APK.');
   };
 
-  const replySpeedLabel =
-    autoReplyState.replySpeed === 'thoughtful'
-      ? 'Thoughtful'
-      : autoReplyState.replySpeed === 'balanced'
-        ? 'Balanced'
-        : 'Instant';
+  const handleApproveDraft = (item: WhatsAppIncomingMessageItem) => {
+    triggerHaptic();
+    if (onApproveDraft) {
+      onApproveDraft(item.id, item.textReply || '');
+      setActionFeedback(`Sending approved reply to ${item.sender}…`);
+      return;
+    }
+    if (bridge?.approveWhatsAppDraft) {
+      bridge.approveWhatsAppDraft(item.id, item.textReply || '');
+      setActionFeedback(`Sending approved reply to ${item.sender}…`);
+      return;
+    }
+    setActionFeedback('1-tap Draft approval sends via WhatsApp inside the Android APK.');
+  };
+
+  const toneLabel =
+    autoReplyState.personalityMode === 'mirror'
+      ? 'Mood Mirror'
+      : (autoReplyState.personalityMode || 'mirror').replace(/^\w/, (c) => c.toUpperCase());
+
+  const analytics = autoReplyState.analytics;
+  const retryCount = analytics?.retryQueueCount ?? autoReplyState.retryQueueCount ?? 0;
 
   return (
     <div className="fixed inset-0 z-[92] flex items-end sm:items-center justify-center bg-slate-900/65 dark:bg-black/80 p-2 sm:p-5 backdrop-blur-md">
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="WhatsApp Text Auto-Reply & Incoming Messages Hub"
+        aria-label="WhatsApp AI Max Hub"
         className="cyber-modal-enter flex h-[92dvh] max-h-[92dvh] sm:h-auto sm:max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#070b14] text-slate-900 dark:text-slate-100 shadow-2xl"
       >
         {/* Header */}
@@ -196,21 +237,55 @@ export function WhatsAppHubModal({
             </div>
             <div className="min-w-0">
               <h2 className="truncate font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-                WhatsApp Text Auto-Reply Hub
+                AI Max WhatsApp Hub
               </h2>
-              <p className="truncate text-sm text-slate-500 dark:text-slate-400">
-                Fast, language-matched replies &amp; backlog catch-up for {BRAND_NAME}
+              <p className="truncate text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                {aiMaxOn ? `Active · ${toneLabel}` : 'Off'}
+                {analytics ? ` · ${analytics.todayReplied} today` : ''}
+                {retryCount > 0 ? ` · ${retryCount} queued` : ''}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onSendDailyDigest && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  onSendDailyDigest();
+                  setActionFeedback(
+                    autoReplyState.dailyDigestText || 'Posted today’s AI Max summary notification.',
+                  );
+                }}
+                aria-label="Daily Digest"
+                className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+              >
+                <Bell size={15} />
+                <span className="hidden md:inline">Digest</span>
+              </button>
+            )}
+            {onExportBackup && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  onExportBackup();
+                  setActionFeedback('Preparing AI Max logs & rules backup (.json)…');
+                }}
+                aria-label="Export Backup"
+                className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+              >
+                <Download size={15} />
+                <span className="hidden md:inline">Export</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleOpenWhatsApp('com.whatsapp', '')}
               className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/12 px-3 text-sm font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ExternalLink size={15} />
-              <span className="hidden sm:inline">Open WhatsApp</span>
+              <span className="hidden sm:inline">WhatsApp</span>
             </button>
             <button
               type="button"
@@ -223,33 +298,33 @@ export function WhatsAppHubModal({
           </div>
         </header>
 
-        {/* Controls */}
+        {/* Master AI Max Control + Catch Up */}
         <div className="border-b border-slate-200 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.02] px-4 py-3.5 sm:px-5 space-y-3 shrink-0">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               role="switch"
-              aria-checked={autoReplyState.enabled}
+              aria-checked={aiMaxOn}
               onClick={() => {
                 triggerHaptic();
-                onConfigureAutoReply({ enabled: !autoReplyState.enabled });
+                onConfigureAutoReply({ aiMaxEnabled: !aiMaxOn, enabled: !aiMaxOn });
               }}
               className={`dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
-                autoReplyState.enabled
+                aiMaxOn
                   ? 'border-cyan-500/50 bg-cyan-500/12 text-slate-900 dark:text-cyan-100'
                   : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-700 dark:text-slate-300'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <MessageSquare size={18} className={autoReplyState.enabled ? 'text-cyan-500 shrink-0' : 'text-slate-400 shrink-0'} />
+                <Sparkles size={18} className={aiMaxOn ? 'text-cyan-500 shrink-0' : 'text-slate-400 shrink-0'} />
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">Text Auto-Reply</div>
+                  <div className="text-sm font-semibold truncate">AI Max</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {autoReplyState.enabled ? `${replySpeedLabel} mode · Active` : 'Paused'}
+                    {aiMaxOn ? 'Unified engine · Duplicate & miss guard ON' : 'Paused / Off'}
                   </div>
                 </div>
               </div>
-              <TogglePill on={autoReplyState.enabled} accent="cyan" />
+              <ToggleSwitch on={aiMaxOn} />
             </button>
 
             <button
@@ -262,7 +337,7 @@ export function WhatsAppHubModal({
                 <div className="min-w-0">
                   <div className="text-sm font-semibold truncate">Catch Up Missed Messages</div>
                   <div className="text-xs text-slate-600 dark:text-amber-200/80 truncate">
-                    Reply now to unread WhatsApp notifications
+                    Scan unread notifications &amp; process retry queue
                   </div>
                 </div>
               </div>
@@ -278,7 +353,7 @@ export function WhatsAppHubModal({
                 <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" />
                 <p className="text-xs sm:text-sm leading-snug">
                   {!nativeState.keyConfigured
-                    ? 'Add your Gemini API key in Settings so instant WhatsApp replies can generate.'
+                    ? 'Add your Gemini API key in Settings so instant AI Max replies can generate.'
                     : 'Enable Notification & Accessibility access so no incoming or open-chat message is missed.'}
                 </p>
               </div>
@@ -319,7 +394,7 @@ export function WhatsAppHubModal({
               }`}
             >
               <MessageSquare size={15} />
-              <span>Incoming Messages</span>
+              <span>Inbox &amp; Drafts</span>
               <span className="font-mono text-xs opacity-75 tabular-nums">({incomingMessages.length})</span>
             </button>
             <button
@@ -332,7 +407,7 @@ export function WhatsAppHubModal({
               }`}
             >
               <History size={15} />
-              <span>Delivery History</span>
+              <span>Activity &amp; Skips</span>
               <span className="font-mono text-xs opacity-75 tabular-nums">({autoReplyState.logs.length})</span>
             </button>
           </div>
@@ -354,15 +429,16 @@ export function WhatsAppHubModal({
                 {(
                   [
                     ['all', 'All'],
-                    ['pending', 'Pending'],
+                    ['pending', 'Review'],
                     ['sent', 'Sent'],
+                    ['skipped', 'Skipped/Err'],
                   ] as [MessageFilter, string][]
                 ).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setFilter(id)}
-                    className={`min-h-[34px] rounded-lg px-3 font-medium whitespace-nowrap cursor-pointer ${
+                    className={`min-h-[34px] rounded-lg px-2.5 font-medium whitespace-nowrap cursor-pointer ${
                       filter === id
                         ? 'bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
                         : 'text-slate-600 dark:text-slate-400'
@@ -410,7 +486,7 @@ export function WhatsAppHubModal({
                 </h3>
                 <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   {incomingMessages.length === 0
-                    ? `Keep Notification Access enabled so ${BRAND_NAME} captures and auto-replies to incoming WhatsApp messages instantly.`
+                    ? `Keep AI Max enabled with Notification Access so ${BRAND_NAME} captures and auto-replies without missing messages.`
                     : 'Try clearing your search or switching back to All.'}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -433,6 +509,9 @@ export function WhatsAppHubModal({
             ) : (
               filteredMessages.map((item) => {
                 const isBusy = busyMessageId === item.id;
+                const ov = overrides[normalizeContactKey(item.sender)];
+                const isChatPaused = Boolean(ov?.paused);
+                const isDraftMode = Boolean(ov?.draftOnly);
                 return (
                   <article
                     key={item.id}
@@ -446,6 +525,8 @@ export function WhatsAppHubModal({
                         <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           {formatAppName(item.pkg)}
                           {item.isGroup ? ' · Group' : ''}
+                          {isChatPaused ? ' · Chat Paused' : ''}
+                          {isDraftMode ? ' · Draft Only' : ''}
                         </span>
                       </div>
                       <div className="flex items-center gap-2.5 tabular-nums text-xs">
@@ -476,6 +557,16 @@ export function WhatsAppHubModal({
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {item.textStatus === 'prepared' && item.textReply && (
+                        <button
+                          type="button"
+                          onClick={() => handleApproveDraft(item)}
+                          className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3.5 text-sm font-semibold text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer"
+                        >
+                          <Check size={15} />
+                          <span>Approve &amp; Send</span>
+                        </button>
+                      )}
                       {item.textStatus !== 'sent' && (
                         <button
                           type="button"
@@ -484,7 +575,42 @@ export function WhatsAppHubModal({
                           className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
                           <Sparkles size={15} />
-                          <span>{isBusy ? 'Replying…' : 'Reply Now'}</span>
+                          <span>{isBusy ? 'Generating…' : item.textStatus === 'prepared' ? 'Regenerate' : 'Reply Now'}</span>
+                        </button>
+                      )}
+                      {onToggleChatPause && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic();
+                            onToggleChatPause(item.sender, !isChatPaused);
+                            setActionFeedback(
+                              !isChatPaused
+                                ? `AI Max paused only for ${item.sender}.`
+                                : `Resumed AI Max for ${item.sender}.`,
+                            );
+                          }}
+                          className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                        >
+                          {isChatPaused ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+                          <span>{isChatPaused ? 'Resume Chat' : 'Pause Chat'}</span>
+                        </button>
+                      )}
+                      {onToggleChatDraft && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic();
+                            onToggleChatDraft(item.sender, !isDraftMode);
+                            setActionFeedback(
+                              !isDraftMode
+                                ? `Draft Mode ON for ${item.sender} (1-tap approve before sending).`
+                                : `Auto-send restored for ${item.sender}.`,
+                            );
+                          }}
+                          className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                        >
+                          <span>{isDraftMode ? 'Draft: ON' : 'Draft Mode'}</span>
                         </button>
                       )}
                       <button
@@ -493,7 +619,7 @@ export function WhatsAppHubModal({
                         className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-3.5 text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
                       >
                         <ExternalLink size={15} />
-                        <span>Open in WhatsApp</span>
+                        <span>Open Chat</span>
                       </button>
                     </div>
                   </article>
@@ -502,7 +628,7 @@ export function WhatsAppHubModal({
             )
           ) : autoReplyState.logs.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-              No text auto-reply events logged yet.
+              No AI Max replies, retries, or skipped events logged yet.
             </div>
           ) : (
             <div className="space-y-2.5">

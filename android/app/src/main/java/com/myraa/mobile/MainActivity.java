@@ -700,6 +700,7 @@ public class MainActivity extends Activity {
       "proactivity", prefs.getString("proactivity", "balanced"),
       "backgroundModel", prefs.getString("backgroundModel", "auto"),
       "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
+      "whatsappAiMaxEnabled", AutoReplyBrain.isAiMaxEnabled(prefs),
       "whatsappAutoReplyPaused", AutoReplyBrain.isAutoReplyPaused(prefs),
       "whatsappAutoReplyPausedUntil", AutoReplyBrain.getPausedUntil(prefs),
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
@@ -729,6 +730,7 @@ public class MainActivity extends Activity {
     long pausedUntil = AutoReplyBrain.getPausedUntil(prefs);
     JSONObject obj = json(
       "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
+      "aiMaxEnabled", AutoReplyBrain.isAiMaxEnabled(prefs),
       "paused", paused,
       "pausedUntil", pausedUntil,
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
@@ -744,6 +746,9 @@ public class MainActivity extends Activity {
       "languageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs),
       "catchUpMissedEnabled", AutoReplyBrain.isCatchUpMissedEnabled(prefs),
       "incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs),
+      "dailyDigestEnabled", AutoReplyBrain.isDailyDigestEnabled(prefs),
+      "dailyDigestText", AutoReplyBrain.buildDailyDigestText(prefs),
+      "retryQueueCount", AutoReplyBrain.getRetryQueueCount(prefs),
       "memoryContactsCount", AutoReplyBrain.getContactMemoryCount(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "personalityMode", AutoReplyBrain.getPersonalityMode(prefs),
@@ -755,6 +760,10 @@ public class MainActivity extends Activity {
       "batteryOptimizationIgnored", isIgnoringBatteryOptimizations(),
       "foregroundServiceRunning", AutoReplyForegroundService.running
     );
+    try { obj.put("analytics", AutoReplyBrain.getAnalyticsObject(prefs)); } catch (Exception ignored) {}
+    try { obj.put("schedule", AutoReplyBrain.getScheduleObject(prefs)); } catch (Exception ignored) {}
+    try { obj.put("quickTemplates", AutoReplyBrain.getQuickTemplatesArray(prefs)); } catch (Exception ignored) {}
+    try { obj.put("contactRules", AutoReplyBrain.getContactRulesObject(prefs)); } catch (Exception ignored) {}
     try {
       JSONArray selected = new JSONArray();
       List<String> contacts = AutoReplyBrain.parseSelectedContacts(prefs);
@@ -1028,22 +1037,34 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void configureWhatsAppAutoReply(final String raw) {
       try {
         JSONObject input = new JSONObject(raw == null ? "{}" : raw);
-        boolean enabled = input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true));
-        boolean autoSend = input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
+        boolean hasAiMax = input.has("aiMaxEnabled");
+        boolean aiMaxEnabled = hasAiMax
+          ? input.optBoolean("aiMaxEnabled", true)
+          : input.optBoolean("enabled", AutoReplyBrain.isAiMaxEnabled(prefs));
+        boolean activatingAiMax = hasAiMax && aiMaxEnabled;
+        boolean enabled = hasAiMax ? aiMaxEnabled : input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true));
+
+        boolean autoSend = activatingAiMax ? input.optBoolean("autoSend", true) : input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
-        boolean notificationReplyEnabled = input.optBoolean("notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs));
-        boolean directReplyEnabled = input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
-        boolean backgroundServiceEnabled = input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
-        boolean autoDetectEnabled = input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
-        boolean duplicateProtectionEnabled = input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
-        boolean smartMemoryEnabled = input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
-        boolean adaptiveToneEnabled = input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
-        boolean languageAutoDetect = input.optBoolean("languageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs));
-        boolean catchUpMissedEnabled = input.optBoolean("catchUpMissedEnabled", AutoReplyBrain.isCatchUpMissedEnabled(prefs));
-        boolean incomingCaptureEnabled = input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
-        String replySpeed = AutoReplyBrain.normalizeReplySpeed(input.optString("replySpeed", AutoReplyBrain.getReplySpeed(prefs)));
+        boolean notificationReplyEnabled = activatingAiMax || input.optBoolean("notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs));
+        boolean directReplyEnabled = activatingAiMax || input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
+        boolean backgroundServiceEnabled = activatingAiMax || input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
+        boolean autoDetectEnabled = activatingAiMax || input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
+        boolean duplicateProtectionEnabled = activatingAiMax || input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
+        boolean smartMemoryEnabled = activatingAiMax || input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
+        boolean adaptiveToneEnabled = activatingAiMax || input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
+        boolean languageAutoDetect = activatingAiMax || input.optBoolean("languageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs));
+        boolean catchUpMissedEnabled = activatingAiMax || input.optBoolean("catchUpMissedEnabled", AutoReplyBrain.isCatchUpMissedEnabled(prefs));
+        boolean incomingCaptureEnabled = activatingAiMax || input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
+        boolean dailyDigestEnabled = input.has("dailyDigestEnabled")
+          ? input.optBoolean("dailyDigestEnabled", true)
+          : (activatingAiMax || AutoReplyBrain.isDailyDigestEnabled(prefs));
+        String replySpeed = activatingAiMax
+          ? AutoReplyBrain.normalizeReplySpeed(input.optString("replySpeed", "instant"))
+          : AutoReplyBrain.normalizeReplySpeed(input.optString("replySpeed", AutoReplyBrain.getReplySpeed(prefs)));
 
         SharedPreferences.Editor edit = prefs.edit()
+          .putBoolean(AutoReplyBrain.KEY_AI_MAX_ENABLED, aiMaxEnabled)
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
@@ -1057,9 +1078,12 @@ public class MainActivity extends Activity {
           .putString(AutoReplyBrain.KEY_REPLY_SPEED, replySpeed)
           .putBoolean(AutoReplyBrain.KEY_LANGUAGE_AUTO_DETECT, languageAutoDetect)
           .putBoolean(AutoReplyBrain.KEY_CATCH_UP_MISSED, catchUpMissedEnabled)
-          .putBoolean(AutoReplyBrain.KEY_INCOMING_CAPTURE_ENABLED, incomingCaptureEnabled);
+          .putBoolean(AutoReplyBrain.KEY_INCOMING_CAPTURE_ENABLED, incomingCaptureEnabled)
+          .putBoolean(AutoReplyBrain.KEY_DAILY_DIGEST_ENABLED, dailyDigestEnabled);
 
-        if (input.has("pausedUntil")) {
+        if (activatingAiMax && !input.has("pausedUntil") && !input.has("pauseMinutes")) {
+          edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, 0L);
+        } else if (input.has("pausedUntil")) {
           edit.putLong(AutoReplyBrain.KEY_PAUSED_UNTIL, input.optLong("pausedUntil", 0L));
         } else if (input.has("pauseMinutes")) {
           int mins = input.optInt("pauseMinutes", 0);
@@ -1076,8 +1100,10 @@ public class MainActivity extends Activity {
 
         if (input.has("personalityMode")) {
           edit.putString(AutoReplyBrain.KEY_PERSONALITY_MODE, GeminiAccess.normalizePersonalityMode(
-            input.optString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)
+            input.optString("personalityMode", AutoReplyBrain.DEFAULT_AUTOREPLY_TONE)
           ));
+        } else if (activatingAiMax && !prefs.contains(AutoReplyBrain.KEY_PERSONALITY_MODE)) {
+          edit.putString(AutoReplyBrain.KEY_PERSONALITY_MODE, AutoReplyBrain.DEFAULT_AUTOREPLY_TONE);
         }
 
         if (input.has("selectedConversations")) {
@@ -1099,11 +1125,37 @@ public class MainActivity extends Activity {
         }
 
         edit.commit();
+
+        if (input.has("schedule") && input.optJSONObject("schedule") != null) {
+          AutoReplyBrain.saveScheduleObject(prefs, input.optJSONObject("schedule"));
+        }
+        if (input.has("quickTemplates") && input.optJSONArray("quickTemplates") != null) {
+          AutoReplyBrain.saveQuickTemplatesArray(prefs, input.optJSONArray("quickTemplates"));
+        }
+        if (input.has("contactRules") && input.optJSONObject("contactRules") != null) {
+          AutoReplyBrain.saveContactRulesObject(prefs, input.optJSONObject("contactRules"));
+        }
+        if (input.has("overrideContact")) {
+          String target = input.optString("overrideContact", "").trim();
+          if (!target.isEmpty()) {
+            Boolean p = input.has("overridePaused") ? Boolean.valueOf(input.optBoolean("overridePaused", false)) : null;
+            Boolean d = input.has("overrideDraftOnly") ? Boolean.valueOf(input.optBoolean("overrideDraftOnly", false)) : null;
+            String cat = input.has("overrideCategory") ? input.optString("overrideCategory", "") : null;
+            String note = input.has("overrideNote") ? input.optString("overrideNote", "") : null;
+            AutoReplyBrain.setContactOverride(prefs, target, p, d, cat, note);
+          }
+        }
+
+        final boolean triggerScan = enabled && catchUpMissedEnabled;
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
           if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             pendingPermissionCode = FULL_PERMISSIONS_REQUEST;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, FULL_PERMISSIONS_REQUEST);
+          }
+          if (triggerScan) {
+            try { sendBroadcast(new Intent(WhatsAppAutoReplyService.ACTION_SCAN_BACKLOG).setPackage(getPackageName())); }
+            catch (Exception ignored) {}
           }
           emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
         });
@@ -1141,7 +1193,7 @@ public class MainActivity extends Activity {
           AutoReplyBrain.updateIncomingTextResult(MainActivity.this, prefs, incomingId, "pending", "", "Generating smart reply…");
           emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
           String reply = AutoReplyBrain.generateSmartReply(MainActivity.this, prefs, null, safeSender, safeMsg, false, null, null);
-          String readyNote = "Reply generated — open WhatsApp chat or check notifications to send.";
+          String readyNote = "Reply generated — tap Approve & Send or open WhatsApp.";
           AutoReplyBrain.updateIncomingTextResult(MainActivity.this, prefs, incomingId, "prepared", reply, readyNote);
           AutoReplyBrain.recordEvent(MainActivity.this, prefs, safeSender, safeMsg, reply, "prepared", readyNote);
           try {
@@ -1154,6 +1206,43 @@ public class MainActivity extends Activity {
           emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
         }
       });
+    }
+    @JavascriptInterface public void approveWhatsAppDraft(final String incomingId, final String customReplyText) {
+      if (incomingId == null || incomingId.trim().isEmpty()) return;
+      runOnUiThread(() -> {
+        try {
+          Intent approve = new Intent(WhatsAppAutoReplyService.ACTION_APPROVE_DRAFT).setPackage(getPackageName());
+          approve.putExtra("incomingId", incomingId.trim());
+          if (customReplyText != null && !customReplyText.trim().isEmpty()) {
+            approve.putExtra("replyText", customReplyText.trim());
+          }
+          sendBroadcast(approve);
+        } catch (Exception ignored) {}
+        emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+      });
+    }
+    @JavascriptInterface public void toggleWhatsAppChatPause(final String sender, final boolean paused) {
+      if (sender == null || sender.trim().isEmpty()) return;
+      AutoReplyBrain.setContactOverride(prefs, sender.trim(), Boolean.valueOf(paused), null, null, null);
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void toggleWhatsAppChatDraft(final String sender, final boolean draftOnly) {
+      if (sender == null || sender.trim().isEmpty()) return;
+      AutoReplyBrain.setContactOverride(prefs, sender.trim(), null, Boolean.valueOf(draftOnly), null, null);
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void sendWhatsAppDailyDigestNow() {
+      runOnUiThread(() -> {
+        WhatsAppAutoReplyService.postDailyDigestNotification(MainActivity.this, prefs, true);
+        emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+      });
+    }
+    @JavascriptInterface public String exportWhatsAppBackupJson() {
+      return AutoReplyBrain.buildExportBackupJson(prefs);
+    }
+    @JavascriptInterface public void exportAiMaxBackupFile() {
+      String payload = AutoReplyBrain.buildExportBackupJson(prefs);
+      exportCodingFile("dark-mask-ai-max-backup.json", "application/json", payload, false);
     }
     @JavascriptInterface public void openWhatsAppChat(final String pkg, final String sender) {
       runOnUiThread(() -> {
