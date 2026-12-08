@@ -21,6 +21,9 @@ export interface WhatsAppAutoReplyLogItem {
   note: string;
 }
 
+export type WhatsAppReplySpeed = 'instant' | 'balanced' | 'thoughtful';
+export type WhatsAppToneStyle = PersonalityMode | 'mirror' | 'casual';
+
 export interface WhatsAppIncomingMessageItem {
   id: string;
   at: number;
@@ -29,13 +32,8 @@ export interface WhatsAppIncomingMessageItem {
   isGroup: boolean;
   message: string;
   hasImage?: boolean;
-  textStatus: 'none' | 'sent' | 'prepared' | 'failed';
-  voiceStatus: 'none' | 'sent' | 'prepared' | 'failed';
+  textStatus: 'none' | 'pending' | 'sent' | 'prepared' | 'failed';
   textReply?: string;
-  voiceReplyText?: string;
-  voiceName?: string;
-  audioFile?: string;
-  audioDurationMs?: number;
   note?: string;
 }
 
@@ -50,9 +48,9 @@ export interface WhatsAppAutoReplyState {
   backgroundServiceEnabled?: boolean;
   autoDetectEnabled?: boolean;
   duplicateProtectionEnabled?: boolean;
-  voiceReplyEnabled?: boolean;
-  voiceReplyAutoSend?: boolean;
-  voiceReplyVoiceName?: string;
+  replySpeed?: WhatsAppReplySpeed;
+  languageAutoDetect?: boolean;
+  catchUpMissedEnabled?: boolean;
   incomingCaptureEnabled?: boolean;
   conversationRuleMode?: 'all' | 'only_selected' | 'except_selected';
   selectedConversations?: string[];
@@ -66,7 +64,7 @@ export interface WhatsAppAutoReplyState {
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
   memoryContactsCount?: number;
-  personalityMode?: PersonalityMode;
+  personalityMode?: WhatsAppToneStyle;
   logs: WhatsAppAutoReplyLogItem[];
   incomingMessages?: WhatsAppIncomingMessageItem[];
 }
@@ -133,9 +131,9 @@ export interface AutoReplyPatch {
   backgroundServiceEnabled?: boolean;
   autoDetectEnabled?: boolean;
   duplicateProtectionEnabled?: boolean;
-  voiceReplyEnabled?: boolean;
-  voiceReplyAutoSend?: boolean;
-  voiceReplyVoiceName?: string;
+  replySpeed?: WhatsAppReplySpeed;
+  languageAutoDetect?: boolean;
+  catchUpMissedEnabled?: boolean;
   incomingCaptureEnabled?: boolean;
   pausedUntil?: number;
   pauseMinutes?: number;
@@ -143,7 +141,7 @@ export interface AutoReplyPatch {
   selectedConversations?: string[];
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
-  personalityMode?: PersonalityMode;
+  personalityMode?: WhatsAppToneStyle;
 }
 
 export interface NativeState {
@@ -178,9 +176,9 @@ export interface NativeState {
   whatsappAutoDetectEnabled?: boolean;
   whatsappDuplicateProtectionEnabled?: boolean;
   whatsappBackgroundServiceEnabled?: boolean;
-  whatsappVoiceAutoReplyEnabled?: boolean;
-  whatsappVoiceAutoReplyAutoSend?: boolean;
-  whatsappVoiceReplyVoiceName?: string;
+  whatsappReplySpeed?: WhatsAppReplySpeed;
+  whatsappLanguageAutoDetect?: boolean;
+  whatsappCatchUpMissed?: boolean;
   whatsappIncomingCaptureEnabled?: boolean;
   notificationAccessGranted?: boolean;
   directReplyAccessGranted?: boolean;
@@ -221,9 +219,8 @@ export interface MobileBridge {
   clearWhatsAppAutoReplyLog?(): void;
   clearWhatsAppContactMemory?(): void;
   clearWhatsAppIncomingMessages?(): void;
-  playWhatsAppVoiceClip?(fileName: string): void;
-  sendPreparedWhatsAppVoiceClip?(incomingId: string, fileName: string, pkg: string): void;
-  generateWhatsAppVoiceReplyNow?(incomingId: string, sender: string, incomingText: string, pkg: string): void;
+  catchUpWhatsAppBacklog?(): void;
+  replyToWhatsAppMessageNow?(incomingId: string, sender: string, incomingText: string, pkg: string): void;
   openWhatsAppChat?(pkg: string, sender: string): void;
   openNotificationAccessSettings?(): void;
   openAccessibilitySettings?(): void;

@@ -350,12 +350,29 @@ public final class GeminiAccess {
       int maxOutputTokens,
       boolean enableGoogleSearch,
       ConnectionObserver observer) throws Exception {
+    return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, enableGoogleSearch, false, observer);
+  }
+
+  /** Generate a complete text reply with optional fast low-latency auto-reply timeouts and tight token ceiling. */
+  public String generateReply(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      int maxOutputTokens,
+      boolean enableGoogleSearch,
+      boolean instantAutoReply,
+      ConnectionObserver observer) throws Exception {
     if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Add a valid Gemini API key in Settings.");
     }
     if (candidateModels == null || candidateModels.isEmpty()) {
       throw new Failure("MODEL_FORMAT_INVALID", 0, "No valid Gemini model configured.");
     }
+
+    int effectiveMaxTokens = instantAutoReply ? Math.max(80, maxOutputTokens) : Math.max(160, maxOutputTokens);
+    int connectTimeoutMs = instantAutoReply ? 3500 : 6000;
+    int readTimeoutMs = instantAutoReply ? 9000 : 20000;
 
     Failure lastFailure = null;
     for (int attempt = 0; attempt < candidateModels.size(); attempt++) {
@@ -366,9 +383,9 @@ public final class GeminiAccess {
       int ioRetries = 0;
       for (int pass = 0; pass < 4; pass++) {
         JSONObject genConfig = new JSONObject()
-          .put("maxOutputTokens", Math.max(160, maxOutputTokens));
+          .put("maxOutputTokens", effectiveMaxTokens);
         if (!candidateModel.toLowerCase(Locale.ROOT).startsWith("gemini-4")) {
-          genConfig.put("temperature", 0.5);
+          genConfig.put("temperature", instantAutoReply ? 0.65 : 0.5);
         }
         applyLowLatencyThinking(genConfig, candidateModel, stripThinking);
         JSONObject request = new JSONObject()
@@ -385,8 +402,8 @@ public final class GeminiAccess {
           if (observer != null) observer.opened(connection);
           connection.setInstanceFollowRedirects(false);
           connection.setRequestMethod("POST");
-          connection.setConnectTimeout(6000);
-          connection.setReadTimeout(20000);
+          connection.setConnectTimeout(connectTimeoutMs);
+          connection.setReadTimeout(readTimeoutMs);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
           connection.setRequestProperty("x-goog-api-key", key);
@@ -420,7 +437,7 @@ public final class GeminiAccess {
           lastFailure = new Failure("NETWORK_ERROR", 0, ioError.getMessage() == null ? "Network request failed." : ioError.getMessage());
           if (ioRetries < 1) {
             ioRetries++;
-            try { Thread.sleep(240L); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(instantAutoReply ? 100L : 240L); } catch (InterruptedException ignored) {}
             continue;
           }
           if (attempt + 1 >= candidateModels.size()) throw ioError;
@@ -473,7 +490,7 @@ public final class GeminiAccess {
           .put("data", imageBase64.trim())));
       patched.put(new JSONObject().put("role", "user").put("parts", parts));
     }
-    return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, observer);
+    return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, true, observer);
   }
 
   /** Analyze one or more base64 images with a prompt using multimodal Gemini generateContent. */
@@ -702,7 +719,7 @@ public final class GeminiAccess {
 
   public static List<String> buildCandidateModels(String configuredModel, boolean fallbackAllowed, boolean preferFast) {
     List<String> defaults = preferFast
-      ? Arrays.asList("gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+      ? Arrays.asList("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash")
       : Arrays.asList("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite");
     List<String> list = new ArrayList<>();
     if ("auto".equals(configuredModel) || configuredModel == null || configuredModel.trim().isEmpty()) {
@@ -716,6 +733,28 @@ public final class GeminiAccess {
       }
     }
     return list;
+  }
+
+  public static List<String> buildAutoReplyCandidateModels(String replySpeed, String configuredModel, boolean fallbackAllowed) {
+    if ("instant".equals(replySpeed)) {
+      List<String> instantOrder = Arrays.asList(
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-4-hydrogen"
+      );
+      List<String> out = new ArrayList<>(instantOrder);
+      if (configuredModel != null && !"auto".equals(configuredModel) && !configuredModel.trim().isEmpty() && !out.contains(configuredModel)) {
+        out.add(configuredModel);
+      }
+      return out;
+    }
+    if ("thoughtful".equals(replySpeed)) {
+      return buildCandidateModels(configuredModel, fallbackAllowed, false);
+    }
+    return buildCandidateModels(configuredModel, fallbackAllowed, true);
   }
 
   public static String detectRequestedLanguageOverride(String text) {
@@ -800,7 +839,7 @@ public final class GeminiAccess {
   }
 
   private static final String BANGLISH_REGEX =
-    "\\b(kemon|kmn|kmno|kemne|kemni|kemno|korcho|korchho|korchi|korchhi|korbo|krbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|kortsi|kortesi|bhalo|valo|vlo|bhlo|bhalobashi|valobashi|valobasi|achen|acho|accho|achho|aso|achi|achhi|achis|acchi|asi|ami|tumi|tmi|tui|tor|apni|amake|amk|tomake|tmk|apnake|amar|amr|tomar|tmr|apnar|kothay|kothai|kothae|keno|kn|kno|ekhon|ekhn|ajke|aajke|kalke|hoyeche|hoyechhe|hoise|hocche|hoche|hobe|hbe|holo|gelo|hoyni|hoini|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|asho|esho|bolcho|bolchi|blcho|blchi|bolbo|bolecho|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|parina|parben|lagbe|lgbe|chai|chao|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|akta|duita|onek|kichu|kichhu|kisu|beshi|baje|shundor|sundor|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khbr|khabo|kheyecho|khaisos|khechis|ghum|ghumabo|ghumache|bari|barite|pagol|kire|ekdom|ektu|hyan|hean|thikache|thikase|byapar|bepar|tai\\s+na|taina|ki\\s+(?:kor|khabar|khobor|holo|hobe|re|bepar|byapar|chai|lagbe)|ar\\s+ki)\\b";
+    "\\b(kemon|kmn|kmno|kemne|kemni|kemno|korcho|korchho|korchi|korchhi|korbo|krbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|kortsi|kortesi|bhalo|valo|vlo|bhlo|bhalobashi|valobashi|valobasi|achen|acho|accho|achho|aso|achi|achhi|achis|acchi|asi|ami|tumi|tmi|tui|tor|apni|amake|amk|tomake|tmk|apnake|amar|amr|tomar|tmr|apnar|kothay|kothai|kothae|keno|kn|kno|ekhon|ekhn|ajke|aajke|kalke|hoyeche|hoyechhe|hoise|hocche|hoche|hobe|hbe|holo|gelo|hoyni|hoini|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|asho|esho|bolcho|bolchi|blcho|blchi|bolbo|bolecho|bolbi|khabi|thakbi|parbi|bujhli|lagche|lagchhe|chilo|chhilo|ekhane|okhane|sathe|shathe|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|parina|parben|lagbe|lgbe|chai|chao|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|akta|duita|onek|kichu|kichhu|kisu|beshi|baje|shundor|sundor|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khbr|khabo|kheyecho|khaisos|khechis|ghum|ghumabo|ghumache|bari|barite|pagol|kire|ekdom|ektu|hyan|hean|thikache|thikase|byapar|bepar|tai\\s+na|taina|ki\\s+(?:kor|khabar|khobor|holo|hobe|re|bepar|byapar|chai|lagbe)|ar\\s+ki)\\b";
 
   private static final String HINGLISH_REGEX =
     "\\b(kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja|mein|ghar|parivar)\\b";
@@ -811,7 +850,7 @@ public final class GeminiAccess {
   public static String normalizePersonalityMode(String raw) {
     if (raw == null) return DEFAULT_PERSONALITY_MODE;
     String val = raw.trim().toLowerCase(Locale.ROOT);
-    if ("normal".equals(val) || "friendly".equals(val) || "funny".equals(val) || "roast".equals(val) || "professional".equals(val)) {
+    if ("normal".equals(val) || "friendly".equals(val) || "funny".equals(val) || "roast".equals(val) || "professional".equals(val) || "mirror".equals(val) || "casual".equals(val)) {
       return val;
     }
     return DEFAULT_PERSONALITY_MODE;
@@ -837,7 +876,7 @@ public final class GeminiAccess {
         && !hasPlayfulMarker) {
       return "serious";
     }
-    if ((hasAngryEmoji || lower.matches(".*\\b(angry|furious|annoyed|irritated|gussa|naraz|naraaz|rage|raag|raagi)\\b.*"))
+    if ((hasAngryEmoji || lower.matches(".*\\b(angry|furious|annoyed|irritated|gussa|naraz|naraaz|rage|raag|raagi|kyun\\s+nahi|wtf|hell|damn)\\b.*"))
         && !hasPlayfulMarker) {
       return "angry";
     }
@@ -858,6 +897,12 @@ public final class GeminiAccess {
     if ("normal".equals(mode)) {
       return "PERSONALITY MODE (NORMAL): Be natural, balanced, friendly, and conversational like a thoughtful human without overdoing jokes or corporate stiffness.";
     }
+    if ("casual".equals(mode)) {
+      return "PERSONALITY MODE (CASUAL FRIEND): Text exactly like a relaxed, everyday human friend on WhatsApp—short, unscripted, natural, zero corporate phrasing.";
+    }
+    if ("mirror".equals(mode)) {
+      return "PERSONALITY MODE (MOOD MIRROR): Dynamically match the sender's exact energy, mood, casual slang, and intensity level in real time—warm when warm, witty when playful, empathetic when sad, and firm/direct with matching attitude when irritated or blunt (without slurs or threats).";
+    }
     if ("funny".equals(mode)) {
       return "PERSONALITY MODE (FUNNY): Be upbeat, witty, and playfully entertaining with fresh humor and clever comebacks (never insult anyone, and switch to genuine empathy if the user is sad or serious).";
     }
@@ -867,7 +912,7 @@ public final class GeminiAccess {
     if ("professional".equals(mode)) {
       return "PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful executive clarity suited for work or business—avoid slang while staying warm and natural.";
     }
-    return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm when they are upset, and concise (1–2 natural lines).";
+    return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm or matching firm energy when they are upset, and concise (1–2 natural lines).";
   }
 
   public static String detectIncomingLanguage(String text, String preferredLanguage) {

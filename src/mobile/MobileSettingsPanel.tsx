@@ -33,7 +33,6 @@ import {
   Fingerprint,
   Moon,
   Clock,
-  SlidersHorizontal,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -74,6 +73,8 @@ import {
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
+  type WhatsAppReplySpeed,
+  type WhatsAppToneStyle,
 } from './mobileTypes';
 
 export type MobileSettingsSection =
@@ -130,7 +131,7 @@ const SECTIONS: { id: MobileSettingsSection; label: string; subtitle: string; gr
   { id: 'general', label: 'General', subtitle: 'Theme, accents, personality & interface', group: 'Core', keywords: 'theme dark light accent personality proactivity dnd hide ui', icon: Power },
   { id: 'ai', label: 'AI models & keys', subtitle: 'Gemini API key, models & fallback routing', group: 'Core', keywords: 'api key gemini model live background quota test', icon: Brain },
   { id: 'voice', label: 'Voice', subtitle: 'Speech language, voice tone, wake word & mic', group: 'Core', keywords: 'language tts voice speed pitch wake word mic test', icon: Mic },
-  { id: 'agent', label: 'PC control & safety', subtitle: 'WhatsApp Text & Voice Auto-Reply, rules & logs', group: 'Intelligence & Safety', keywords: 'whatsapp auto reply voice text incoming hub filter memory logs', icon: ShieldCheck },
+  { id: 'agent', label: 'PC control & safety', subtitle: 'WhatsApp Text Auto-Reply, speed, language & logs', group: 'Intelligence & Safety', keywords: 'whatsapp auto reply text incoming hub filter memory logs speed language catch up', icon: ShieldCheck },
   { id: 'permissions', label: 'Permissions', subtitle: 'Microphone, contacts, notifications & accessibility', group: 'Intelligence & Safety', keywords: 'permissions mic contacts notifications accessibility overlay battery', icon: KeyRound },
   { id: 'privacy', label: 'Privacy', subtitle: 'PIN vault, biometric unlock & device sensing', group: 'Intelligence & Safety', keywords: 'privacy pin lock biometric fingerprint face history clipboard', icon: Lock },
   { id: 'presence', label: 'Presence', subtitle: 'Away detection & automatic Do Not Disturb', group: 'Intelligence & Safety', keywords: 'away checkin greeting fullscreen meetings recording dnd', icon: Bell },
@@ -387,7 +388,6 @@ export function MobileSettingsPanel({
     initialSection === 'general' ? 'directory' : 'detail',
   );
   const [settingsSearch, setSettingsSearch] = useState('');
-  const [voiceAdvancedOpen, setVoiceAdvancedOpen] = useState(false);
   const [role, setRole] = useState<'brain' | 'live' | 'background'>('brain');
   const [keyDraft, setKeyDraft] = useState('');
   const [modelDraft, setModelDraft] = useState(nativeState.model);
@@ -1296,14 +1296,13 @@ export function MobileSettingsPanel({
                     </label>
                   </Row>
 
-                  <Row label="Voice" description="Natural Gemini Live & WhatsApp AI Voice Reply voice personality (synced automatically).">
+                  <Row label="Voice" description="Natural Gemini Live & Assistant voice personality.">
                     <select
                       aria-label="Voice"
-                      value={nativeState.voiceName || autoReplyState.voiceReplyVoiceName || 'Aoede'}
+                      value={nativeState.voiceName || 'Aoede'}
                       onChange={(e) => {
                         const nextVoice = e.target.value;
                         patchNative({ voiceName: nextVoice });
-                        onConfigureAutoReply({ voiceReplyVoiceName: nextVoice });
                       }}
                       className="rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white outline-none cursor-pointer"
                     >
@@ -1558,21 +1557,21 @@ export function MobileSettingsPanel({
                   )}
                 </Group>
                 <Group
-                  title="WhatsApp Auto-Reply"
-                  hint="Text Auto-Reply and AI Voice Auto-Reply work independently. Text replies run silently via notifications/chats while AI Voice Auto-Reply synthesizes real Gemini voice clips."
+                  title="WhatsApp Text Auto-Reply"
+                  hint="Fast, natural, language-matched WhatsApp Text Auto-Reply with automatic missed-message catch-up and mood matching."
                 >
                   {onOpenWhatsAppHub && (
                     <Row
-                      label="Incoming WhatsApp Messages & Voice Hub"
-                      description="View captured WhatsApp messages inside DARK MASK AI, play or send generated AI voice replies, or open WhatsApp directly."
+                      label="WhatsApp Text Auto-Reply Hub"
+                      description="View incoming WhatsApp messages, catch up missed notifications, or trigger instant replies."
                     >
                       <button
                         type="button"
                         onClick={onOpenWhatsAppHub}
-                        className="cyber-3d-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer"
+                        className="cyber-3d-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-sm font-medium text-cyan-800 dark:text-cyan-200 whitespace-nowrap cursor-pointer"
                       >
-                        <WhatsAppBrandIcon size={13} />
-                        <span>Open Incoming Hub ({(autoReplyState.incomingMessages || []).length})</span>
+                        <WhatsAppBrandIcon size={15} />
+                        <span>Open Hub ({(autoReplyState.incomingMessages || []).length})</span>
                       </button>
                     </Row>
                   )}
@@ -1590,7 +1589,7 @@ export function MobileSettingsPanel({
                     }
                   >
                     <span
-                      className={`rounded-md border px-2 py-0.5 text-[10px] font-mono font-semibold uppercase ${
+                      className={`rounded-md border px-2.5 py-1 text-xs font-mono font-semibold uppercase ${
                         !autoReplyState.enabled
                           ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
                           : autoReplyState.paused
@@ -1603,19 +1602,96 @@ export function MobileSettingsPanel({
                   </Row>
 
                   <ToggleRow
-                    label="Enable WhatsApp Auto-Reply"
+                    label="Enable WhatsApp Text Auto-Reply"
                     description={
                       autoReplyState.enabled
-                        ? 'Automatically reads incoming WhatsApp messages and sends AI replies.'
+                        ? 'Automatically reads incoming WhatsApp messages and sends natural instant replies.'
                         : 'Never reads incoming messages while turned off.'
                     }
                     checked={autoReplyState.enabled}
                     onChange={(enabled) => onConfigureAutoReply({ enabled })}
                   />
 
+                  <div className="px-4 py-3.5 space-y-2.5">
+                    <div>
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Reply Speed</div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                        Instant prioritizes fastest Flash-Lite models &amp; low-latency timeouts for near-instant WhatsApp replies.
+                      </div>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="WhatsApp Auto-Reply Speed"
+                      className="inline-flex flex-wrap gap-1.5 rounded-xl border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-1"
+                    >
+                      {(
+                        [
+                          ['instant', 'Instant (Fastest)'],
+                          ['balanced', 'Balanced'],
+                          ['thoughtful', 'Thoughtful'],
+                        ] as [WhatsAppReplySpeed, string][]
+                      ).map(([speed, label]) => {
+                        const active = (autoReplyState.replySpeed || 'instant') === speed;
+                        return (
+                          <button
+                            key={speed}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => {
+                              onConfigureAutoReply({ replySpeed: speed });
+                              setActionHint(`Reply speed set to ${label}.`);
+                            }}
+                            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs sm:text-sm transition cursor-pointer ${
+                              active
+                                ? 'border border-cyan-500/45 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <ToggleRow
+                    label="Auto-detect & match sender language"
+                    description="Detects Bengali (বাংলা / Banglish), Hindi, Hinglish, and English and replies strictly in the sender's language without mixing."
+                    checked={autoReplyState.languageAutoDetect !== false}
+                    onChange={(languageAutoDetect) => onConfigureAutoReply({ languageAutoDetect })}
+                  />
+
+                  <Row
+                    label="Catch up missed & unread messages"
+                    description="Automatically scans active WhatsApp notifications and unread open chats so no incoming message is skipped."
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (bridge?.catchUpWhatsAppBacklog) {
+                            bridge.catchUpWhatsAppBacklog();
+                            setActionHint('Scanning unanswered WhatsApp messages now…');
+                          } else {
+                            setActionHint('Backlog catch-up runs inside the Android APK.');
+                          }
+                        }}
+                        className="dm-press min-h-[40px] rounded-xl border border-amber-500/40 bg-amber-500/12 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap cursor-pointer"
+                      >
+                        Catch Up Now
+                      </button>
+                      <Switch
+                        label="Catch up missed & unread messages"
+                        checked={autoReplyState.catchUpMissedEnabled !== false}
+                        onChange={(catchUpMissedEnabled) => onConfigureAutoReply({ catchUpMissedEnabled })}
+                      />
+                    </div>
+                  </Row>
+
                   {autoReplyState.enabled && (
                     <Row label="Pause Auto-Reply" description="Temporarily pause without turning off your settings.">
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
                             [0, 'Active'],
@@ -1628,7 +1704,7 @@ export function MobileSettingsPanel({
                             key={mins}
                             type="button"
                             onClick={() => onConfigureAutoReply({ pauseMinutes: mins })}
-                            className={`rounded-md border px-2 py-1 text-[10px] font-mono cursor-pointer ${
+                            className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-mono cursor-pointer ${
                               (mins === 0 && !autoReplyState.paused) ||
                               (mins === -1 && autoReplyState.paused && (!autoReplyState.pausedUntil || autoReplyState.pausedUntil < 0))
                                 ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
@@ -1659,7 +1735,7 @@ export function MobileSettingsPanel({
                         }
                         bridge.openNotificationAccessSettings();
                       }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                      className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
                         autoReplyState.notificationAccessGranted
                           ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -1693,7 +1769,7 @@ export function MobileSettingsPanel({
                         }
                         bridge.openAccessibilitySettings();
                       }}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                      className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
                         autoReplyState.directReplyAccessGranted
                           ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -1717,17 +1793,17 @@ export function MobileSettingsPanel({
                     onChange={(includeGroups) => onConfigureAutoReply({ includeGroups })}
                   />
 
-                  <div className="px-3.5 py-3 sm:px-4 space-y-2.5">
+                  <div className="px-4 py-3.5 space-y-2.5">
                     <div>
-                      <div className="text-xs text-slate-900 dark:text-slate-100">Conversation filter</div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Conversation filter</div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                         Choose whether {BRAND_NAME} replies to all chats, only selected contacts, or ignores muted chats.
                       </div>
                     </div>
                     <div
                       role="radiogroup"
                       aria-label="Conversation filter"
-                      className="inline-flex rounded-lg border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-0.5"
+                      className="inline-flex rounded-xl border border-slate-300 dark:border-white/10 bg-slate-200/70 dark:bg-black/40 p-1"
                     >
                       {(
                         [
@@ -1742,7 +1818,7 @@ export function MobileSettingsPanel({
                           role="radio"
                           aria-checked={(autoReplyState.conversationRuleMode || 'all') === mode}
                           onClick={() => onConfigureAutoReply({ ruleMode: mode })}
-                          className={`rounded-md px-2.5 py-1 text-[11px] transition cursor-pointer ${
+                          className={`min-h-[36px] rounded-lg px-3 py-1 text-xs sm:text-sm transition cursor-pointer ${
                             (autoReplyState.conversationRuleMode || 'all') === mode
                               ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100 font-medium'
                               : 'text-slate-600 dark:text-slate-400'
@@ -1761,7 +1837,7 @@ export function MobileSettingsPanel({
                           value={contactsDraft}
                           onChange={(e) => setContactsDraft(e.target.value)}
                           placeholder="Rahul, Maa, Office Group"
-                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400"
+                          className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-cyan-400"
                         />
                         <button
                           type="button"
@@ -1773,7 +1849,7 @@ export function MobileSettingsPanel({
                             onConfigureAutoReply({ selectedConversations: list });
                             setActionHint(list.length ? `Saved ${list.length} filter entry(s).` : 'Filter list cleared.');
                           }}
-                          className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                          className="min-h-[42px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-1.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
                         >
                           Apply
                         </button>
@@ -1790,23 +1866,32 @@ export function MobileSettingsPanel({
 
                   <ToggleRow
                     label="Behavior & humor adaptation"
-                    description="Understands Hindi, Hinglish, Bengali, and English slang or typos; replies warmly to polite senders, stays firm and witty with rude ones, and shares verified YouTube or web links."
+                    description="Naturally mirrors the sender's mood, humor, slang, or intensity in real time without sounding robotic."
                     checked={autoReplyState.adaptiveToneEnabled !== false}
                     onChange={(adaptiveToneEnabled) => onConfigureAutoReply({ adaptiveToneEnabled })}
                   />
 
-                  <div className="px-3.5 py-3 sm:px-4 space-y-2">
+                  <div className="px-4 py-3.5 space-y-2.5">
                     <div>
-                      <div className="text-xs text-slate-900 dark:text-slate-100">Auto-Reply Personality Mode</div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-500">
-                        Choose how {BRAND_NAME} talks by default (Friendly is active unless switched).
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Tone Style</div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                        Pick your default conversational style—or choose Mood Mirror to match each sender&apos;s exact vibe.
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Personality Mode">
-                      {PERSONALITY_MODE_META.map((mode) => {
+                    <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Tone Style">
+                      {(
+                        [
+                          { id: 'friendly', label: 'Friendly' },
+                          { id: 'mirror', label: 'Mood Mirror' },
+                          { id: 'casual', label: 'Casual' },
+                          { id: 'normal', label: 'Normal' },
+                          { id: 'funny', label: 'Funny' },
+                          { id: 'roast', label: 'Roast' },
+                          { id: 'professional', label: 'Professional' },
+                        ] as { id: WhatsAppToneStyle; label: string }[]
+                      ).map((mode) => {
                         const active =
-                          normalizePersonalityMode(autoReplyState.personalityMode || nativeState.personalityMode) ===
-                          mode.id;
+                          (autoReplyState.personalityMode || nativeState.personalityMode || 'friendly') === mode.id;
                         return (
                           <button
                             key={mode.id}
@@ -1814,10 +1899,18 @@ export function MobileSettingsPanel({
                             role="radio"
                             aria-checked={active}
                             onClick={() => {
-                              onConfigureAutoReply({ personalityMode: mode.id as PersonalityMode });
-                              patchNative({ personalityMode: mode.id as PersonalityMode });
+                              onConfigureAutoReply({ personalityMode: mode.id });
+                              if (
+                                mode.id === 'normal' ||
+                                mode.id === 'friendly' ||
+                                mode.id === 'funny' ||
+                                mode.id === 'roast' ||
+                                mode.id === 'professional'
+                              ) {
+                                patchNative({ personalityMode: mode.id });
+                              }
                             }}
-                            className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                            className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
                               active
                                 ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
                                 : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
@@ -1840,136 +1933,18 @@ export function MobileSettingsPanel({
                         onClearContactMemory?.();
                         setActionHint('Cleared saved WhatsApp contact memory.');
                       }}
-                      className="dm-press rounded-xl border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                      className="dm-press min-h-[42px] rounded-xl border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-white/5 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
                     >
                       Clear Memory
                     </button>
                   </Row>
                 </Group>
 
-                {/* Dedicated Voice Auto-Reply Card — separated cleanly from Text Auto-Reply */}
-                <Group
-                  title="Voice Auto-Reply"
-                  icon={Mic}
-                  hint="One-tap automatic AI voice replies. Turning ON enables voice synthesis, capture & auto-dispatch."
-                >
-                  <ToggleRow
-                    label="Enable AI Voice Auto-Reply"
-                    description="Automatically generates and sends real Gemini AI voice replies for incoming WhatsApp messages."
-                    checked={Boolean(autoReplyState.voiceReplyEnabled)}
-                    onChange={(voiceReplyEnabled) => {
-                      onConfigureAutoReply({
-                        voiceReplyEnabled,
-                        ...(voiceReplyEnabled
-                          ? {
-                              voiceReplyAutoSend: true,
-                              incomingCaptureEnabled: true,
-                              autoDetectEnabled: true,
-                              backgroundServiceEnabled: true,
-                            }
-                          : {}),
-                      });
-                      setActionHint(
-                        voiceReplyEnabled
-                          ? `Voice Auto-Reply enabled (${autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede'}).`
-                          : 'Voice Auto-Reply disabled.',
-                      );
-                    }}
-                  />
-
-                  <Row
-                    label="Auto-Reply AI Voice"
-                    description="Select the voice used for WhatsApp Voice Auto-Replies."
-                  >
-                    <div className="flex items-center gap-2">
-                      <select
-                        aria-label="Auto-Reply AI Voice"
-                        value={autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede'}
-                        onChange={(e) => {
-                          const nextVoice = e.target.value;
-                          onConfigureAutoReply({ voiceReplyVoiceName: nextVoice });
-                          patchNative({ voiceName: nextVoice });
-                          setActionHint(`Auto-Reply AI voice set to ${nextVoice}.`);
-                        }}
-                        className="min-h-[40px] rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-1.5 text-sm text-slate-900 dark:text-white outline-none cursor-pointer"
-                      >
-                        {VOICES.map(([v, note]) => (
-                          <option key={v} value={v}>
-                            {note ? `${v} — ${note}` : v}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        aria-label="Test AI Voice Reply"
-                        onClick={() =>
-                          onTestAiVoice(`Namaste! Main ${BRAND_NAME} hoon. Aapka AI voice reply test ready hai.`)
-                        }
-                        className="dm-press min-h-[40px] rounded-xl border border-cyan-500/35 bg-cyan-500/15 px-3.5 py-1.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
-                      >
-                        Test
-                      </button>
-                    </div>
-                  </Row>
-
-                  {/* Collapsible Advanced Drawer */}
-                  <div className="px-4 py-3">
-                    <button
-                      type="button"
-                      onClick={() => setVoiceAdvancedOpen((v) => !v)}
-                      aria-expanded={voiceAdvancedOpen}
-                      className="flex w-full min-h-[38px] items-center justify-between text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        <SlidersHorizontal size={15} className="text-amber-500" />
-                        <span>Advanced Voice Delivery Options</span>
-                      </span>
-                      <ChevronRight size={16} className={`transition-transform ${voiceAdvancedOpen ? 'rotate-90' : ''}`} />
-                    </button>
-
-                    {voiceAdvancedOpen && (
-                      <div className="mt-3 space-y-3 border-t border-slate-200 dark:border-white/10 pt-3">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Auto-open WhatsApp voice share when unlocked</div>
-                            <div className="text-xs text-slate-600 dark:text-slate-400">
-                              Auto-dispatches via Accessibility when unlocked; falls back to 1-tap notification when locked.
-                            </div>
-                          </div>
-                          <Switch
-                            label="Auto-open WhatsApp voice share when unlocked"
-                            checked={autoReplyState.voiceReplyAutoSend !== false}
-                            onChange={(voiceReplyAutoSend) => onConfigureAutoReply({ voiceReplyAutoSend })}
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">View incoming WhatsApp messages in DARK MASK AI</div>
-                            <div className="text-xs text-slate-600 dark:text-slate-400">
-                              Captures incoming messages in WhatsApp Hub so you can play audio or trigger 1-tap send.
-                            </div>
-                          </div>
-                          <Switch
-                            label="View incoming WhatsApp messages in DARK MASK AI"
-                            checked={autoReplyState.incomingCaptureEnabled !== false}
-                            onChange={(incomingCaptureEnabled) => onConfigureAutoReply({ incomingCaptureEnabled })}
-                          />
-                        </div>
-
-                        <Note tone="warn">
-                          Android notifications only allow silent background text replies. When unlocked with Overlay + Accessibility enabled, {BRAND_NAME} shares generated voice audio automatically; otherwise a 1-tap Send AI Voice notification appears.
-                        </Note>
-                      </div>
-                    )}
-                  </div>
-                </Group>
-
                 {/* Dedicated Message History & Logs Card */}
                 <Group
                   title="Message History & Logs"
                   icon={Clock}
-                  hint="Recent WhatsApp text and voice auto-reply activity."
+                  hint="Recent WhatsApp text auto-reply activity."
                 >
                   <div className="px-4 py-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">

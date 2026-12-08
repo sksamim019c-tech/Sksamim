@@ -4,20 +4,17 @@ import {
   ExternalLink,
   History,
   MessageSquare,
-  Mic,
-  Play,
   Power,
+  RefreshCw,
   Search,
-  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
-  Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import { BRAND_NAME, WhatsAppBrandIcon } from '../components/ChannelIcons';
 import {
-  VOICES,
   getMobileBridge,
   type AutoReplyPatch,
   type NativeState,
@@ -31,15 +28,13 @@ interface WhatsAppHubModalProps {
   autoReplyState: WhatsAppAutoReplyState;
   nativeState: NativeState;
   onConfigureAutoReply: (patch: AutoReplyPatch) => void;
-  onConfigure: (payload: Record<string, unknown>) => void;
   onClearAutoReplyLog: () => void;
   onClearIncomingMessages: () => void;
-  onTestAiVoice: (sampleText: string) => void;
   onOpenPermissions: () => void;
 }
 
 type HubTab = 'messages' | 'logs';
-type MessageFilter = 'all' | 'voice_ready' | 'sent';
+type MessageFilter = 'all' | 'pending' | 'sent';
 
 function formatMessageTime(ts: number): string {
   if (!ts) return '';
@@ -50,12 +45,6 @@ function formatMessageTime(ts: number): string {
   }
 }
 
-function formatDurationLabel(ms?: number): string {
-  if (!ms || ms <= 0) return '';
-  const secs = Math.max(1, Math.round(ms / 1000));
-  return `${secs}s`;
-}
-
 function formatAppName(pkg: string): string {
   return pkg === 'com.whatsapp.w4b' ? 'WA Business' : 'WhatsApp';
 }
@@ -63,6 +52,7 @@ function formatAppName(pkg: string): string {
 function statusMetaColor(status: string): string {
   if (status === 'sent') return 'text-emerald-600 dark:text-emerald-300';
   if (status === 'prepared') return 'text-cyan-600 dark:text-cyan-300';
+  if (status === 'pending') return 'text-amber-600 dark:text-amber-300';
   if (status === 'failed') return 'text-rose-600 dark:text-rose-300';
   return 'text-slate-500 dark:text-slate-400';
 }
@@ -93,10 +83,8 @@ export function WhatsAppHubModal({
   autoReplyState,
   nativeState,
   onConfigureAutoReply,
-  onConfigure,
   onClearAutoReplyLog,
   onClearIncomingMessages,
-  onTestAiVoice,
   onOpenPermissions,
 }: WhatsAppHubModalProps) {
   const bridge = getMobileBridge();
@@ -113,23 +101,25 @@ export function WhatsAppHubModal({
   }, [actionFeedback]);
 
   const incomingMessages = autoReplyState.incomingMessages ?? [];
-  const activeVoiceName =
-    autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede';
 
   const filteredMessages = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return incomingMessages.filter((item) => {
-      if (filter === 'voice_ready' && !item.audioFile && item.voiceStatus !== 'prepared') {
+      if (
+        filter === 'pending' &&
+        item.textStatus !== 'pending' &&
+        item.textStatus !== 'failed' &&
+        item.textStatus !== 'none'
+      ) {
         return false;
       }
-      if (filter === 'sent' && item.voiceStatus !== 'sent' && item.textStatus !== 'sent') {
+      if (filter === 'sent' && item.textStatus !== 'sent') {
         return false;
       }
       if (!query) return true;
       return (
         item.sender.toLowerCase().includes(query) ||
         item.message.toLowerCase().includes(query) ||
-        (item.voiceReplyText || '').toLowerCase().includes(query) ||
         (item.textReply || '').toLowerCase().includes(query)
       );
     });
@@ -146,34 +136,6 @@ export function WhatsAppHubModal({
     }
   };
 
-  const handleToggleVoiceAutoReply = () => {
-    triggerHaptic();
-    const next = !autoReplyState.voiceReplyEnabled;
-    onConfigureAutoReply({
-      voiceReplyEnabled: next,
-      ...(next
-        ? {
-            voiceReplyAutoSend: true,
-            incomingCaptureEnabled: true,
-            autoDetectEnabled: true,
-            backgroundServiceEnabled: true,
-          }
-        : {}),
-    });
-    setActionFeedback(
-      next
-        ? `AI Voice Auto-Reply turned ON (${activeVoiceName}).`
-        : 'AI Voice Auto-Reply turned OFF.',
-    );
-  };
-
-  const handleVoiceSelectChange = (nextVoice: string) => {
-    triggerHaptic();
-    onConfigureAutoReply({ voiceReplyVoiceName: nextVoice });
-    onConfigure({ voiceName: nextVoice });
-    setActionFeedback(`AI reply voice updated to ${nextVoice}.`);
-  };
-
   const handleOpenWhatsApp = (pkg = 'com.whatsapp', sender = '') => {
     triggerHaptic();
     if (bridge?.openWhatsAppChat) {
@@ -184,57 +146,46 @@ export function WhatsAppHubModal({
     setActionFeedback('Direct WhatsApp launch runs inside the Android APK.');
   };
 
-  const handlePlayVoiceClip = (item: WhatsAppIncomingMessageItem) => {
+  const handleCatchUpBacklog = () => {
     triggerHaptic();
-    if (!item.audioFile) {
-      setActionFeedback('No generated voice clip available for this message yet.');
+    if (bridge?.catchUpWhatsAppBacklog) {
+      bridge.catchUpWhatsAppBacklog();
+      setActionFeedback('Scanning unanswered WhatsApp notifications & pending messages…');
       return;
     }
-    if (bridge?.playWhatsAppVoiceClip) {
-      bridge.playWhatsAppVoiceClip(item.audioFile);
-      setActionFeedback(`Playing ${item.voiceName || activeVoiceName} reply audio for ${item.sender}.`);
-      return;
-    }
-    setActionFeedback('Native .m4a voice playback runs inside the Android APK.');
+    setActionFeedback('Missed message catch-up runs inside the Android APK.');
   };
 
-  const handleSendPreparedVoice = (item: WhatsAppIncomingMessageItem) => {
+  const handleReplyNow = (item: WhatsAppIncomingMessageItem) => {
     triggerHaptic();
-    if (!item.audioFile) {
-      setActionFeedback('Generate an AI voice reply first before sending.');
-      return;
-    }
-    if (bridge?.sendPreparedWhatsAppVoiceClip) {
-      bridge.sendPreparedWhatsAppVoiceClip(item.id, item.audioFile, item.pkg || 'com.whatsapp');
-      setActionFeedback(`Opening WhatsApp voice share for ${item.sender}.`);
-      return;
-    }
-    setActionFeedback('WhatsApp voice dispatch runs inside the Android APK.');
-  };
-
-  const handleGenerateVoiceNow = (item: WhatsAppIncomingMessageItem) => {
-    triggerHaptic();
-    if (bridge?.generateWhatsAppVoiceReplyNow) {
+    if (bridge?.replyToWhatsAppMessageNow) {
       setBusyMessageId(item.id);
-      bridge.generateWhatsAppVoiceReplyNow(
+      bridge.replyToWhatsAppMessageNow(
         item.id,
         item.sender,
         item.message,
         item.pkg || 'com.whatsapp',
       );
-      setActionFeedback(`Synthesizing ${activeVoiceName} AI voice reply for ${item.sender}…`);
-      window.setTimeout(() => setBusyMessageId(null), 1800);
+      setActionFeedback(`Generating instant reply for ${item.sender}…`);
+      window.setTimeout(() => setBusyMessageId(null), 1400);
       return;
     }
-    setActionFeedback('Gemini native audio generation runs inside the Android APK.');
+    setActionFeedback('Instant reply generation runs inside the Android APK.');
   };
+
+  const replySpeedLabel =
+    autoReplyState.replySpeed === 'thoughtful'
+      ? 'Thoughtful'
+      : autoReplyState.replySpeed === 'balanced'
+        ? 'Balanced'
+        : 'Instant';
 
   return (
     <div className="fixed inset-0 z-[92] flex items-end sm:items-center justify-center bg-slate-900/65 dark:bg-black/80 p-2 sm:p-5 backdrop-blur-md">
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="WhatsApp Voice Auto-Reply & Incoming Messages Hub"
+        aria-label="WhatsApp Text Auto-Reply & Incoming Messages Hub"
         className="cyber-modal-enter flex h-[92dvh] max-h-[92dvh] sm:h-auto sm:max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#070b14] text-slate-900 dark:text-slate-100 shadow-2xl"
       >
         {/* Header */}
@@ -245,10 +196,10 @@ export function WhatsAppHubModal({
             </div>
             <div className="min-w-0">
               <h2 className="truncate font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-                WhatsApp Hub
+                WhatsApp Text Auto-Reply Hub
               </h2>
               <p className="truncate text-sm text-slate-500 dark:text-slate-400">
-                Text &amp; AI Voice Auto-Reply for {BRAND_NAME}
+                Fast, language-matched replies &amp; backlog catch-up for {BRAND_NAME}
               </p>
             </div>
           </div>
@@ -272,10 +223,9 @@ export function WhatsAppHubModal({
           </div>
         </header>
 
-        {/* Controls Grid */}
+        {/* Controls */}
         <div className="border-b border-slate-200 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.02] px-4 py-3.5 sm:px-5 space-y-3 shrink-0">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {/* Independent Text Auto-Reply Switch Card */}
             <button
               type="button"
               role="switch"
@@ -286,120 +236,50 @@ export function WhatsAppHubModal({
               }}
               className={`dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
                 autoReplyState.enabled
-                  ? 'border-amber-500/45 bg-amber-500/10 text-slate-900 dark:text-amber-100'
-                  : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <MessageSquare size={18} className={autoReplyState.enabled ? 'text-amber-500 shrink-0' : 'text-slate-400 shrink-0'} />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">Text Auto-Reply</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {autoReplyState.enabled ? 'Active in notifications' : 'Paused'}
-                  </div>
-                </div>
-              </div>
-              <TogglePill on={autoReplyState.enabled} accent="amber" />
-            </button>
-
-            {/* Independent AI Voice Auto-Reply Switch Card */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(autoReplyState.voiceReplyEnabled)}
-              onClick={handleToggleVoiceAutoReply}
-              className={`dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
-                autoReplyState.voiceReplyEnabled
                   ? 'border-cyan-500/50 bg-cyan-500/12 text-slate-900 dark:text-cyan-100'
                   : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-700 dark:text-slate-300'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <Mic size={18} className={autoReplyState.voiceReplyEnabled ? 'text-cyan-400 shrink-0' : 'text-slate-400 shrink-0'} />
+                <MessageSquare size={18} className={autoReplyState.enabled ? 'text-cyan-500 shrink-0' : 'text-slate-400 shrink-0'} />
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">AI Voice Auto-Reply</div>
+                  <div className="text-sm font-semibold truncate">Text Auto-Reply</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {autoReplyState.voiceReplyEnabled ? `Active · ${activeVoiceName}` : 'Tap to activate voice replies'}
+                    {autoReplyState.enabled ? `${replySpeedLabel} mode · Active` : 'Paused'}
                   </div>
                 </div>
               </div>
-              <TogglePill on={Boolean(autoReplyState.voiceReplyEnabled)} accent="cyan" />
+              <TogglePill on={autoReplyState.enabled} accent="cyan" />
             </button>
 
-            {/* AI Reply Voice Picker */}
-            <div className="flex min-h-[54px] items-center gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] px-3.5 py-2">
-              <Volume2 size={17} className="text-cyan-500 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <label
-                  htmlFor="wa-hub-voice-select"
-                  className="block text-xs text-slate-500 dark:text-slate-400"
-                >
-                  AI Reply Voice
-                </label>
-                <select
-                  id="wa-hub-voice-select"
-                  aria-label="WhatsApp AI reply voice"
-                  value={activeVoiceName}
-                  onChange={(e) => handleVoiceSelectChange(e.target.value)}
-                  className="w-full bg-transparent text-sm font-semibold text-slate-900 dark:text-white outline-none cursor-pointer"
-                >
-                  {VOICES.map(([v, desc]) => (
-                    <option key={v} value={v} className="bg-white dark:bg-slate-900">
-                      {desc ? `${v} (${desc})` : v}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                aria-label="Preview AI reply voice"
-                onClick={() => {
-                  triggerHaptic();
-                  onTestAiVoice(`Namaste! Main ${BRAND_NAME} hoon. Aapka WhatsApp AI voice reply ready hai.`);
-                }}
-                className="dm-press flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-500/35 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
-              >
-                <Play size={15} />
-              </button>
-            </div>
-
-            {/* Auto-Share Audio Switch Card */}
             <button
               type="button"
-              role="switch"
-              aria-checked={autoReplyState.voiceReplyAutoSend !== false}
-              onClick={() => {
-                triggerHaptic();
-                onConfigureAutoReply({
-                  voiceReplyAutoSend: autoReplyState.voiceReplyAutoSend === false,
-                });
-              }}
-              className={`dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
-                autoReplyState.voiceReplyAutoSend !== false
-                  ? 'border-amber-500/45 bg-amber-500/10 text-slate-900 dark:text-amber-100'
-                  : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-700 dark:text-slate-300'
-              }`}
+              onClick={handleCatchUpBacklog}
+              className="dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-left text-slate-900 dark:text-amber-100 cursor-pointer"
             >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold truncate">Auto-Share Audio</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {autoReplyState.voiceReplyAutoSend !== false
-                    ? 'Auto-send unlocked / 1-tap notify'
-                    : 'Notify & save in inbox only'}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <RefreshCw size={18} className="text-amber-500 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">Catch Up Missed Messages</div>
+                  <div className="text-xs text-slate-600 dark:text-amber-200/80 truncate">
+                    Reply now to unread WhatsApp notifications
+                  </div>
                 </div>
               </div>
-              <TogglePill on={autoReplyState.voiceReplyAutoSend !== false} accent="amber" />
+              <Zap size={16} className="text-amber-500 shrink-0" />
             </button>
           </div>
 
           {(!autoReplyState.notificationAccessGranted ||
             !autoReplyState.directReplyAccessGranted ||
-            !nativeState.floatingControlsAllowed) && (
+            !nativeState.keyConfigured) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/8 px-3.5 py-2.5 text-sm text-amber-900 dark:text-amber-200">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" />
                 <p className="text-xs sm:text-sm leading-snug">
-                  Grant Notification &amp; Accessibility access for hands-free automatic voice dispatch.
+                  {!nativeState.keyConfigured
+                    ? 'Add your Gemini API key in Settings so instant WhatsApp replies can generate.'
+                    : 'Enable Notification & Accessibility access so no incoming or open-chat message is missed.'}
                 </p>
               </div>
               <button
@@ -426,7 +306,7 @@ export function WhatsAppHubModal({
           )}
         </div>
 
-        {/* Navigation Tabs + Unified Search / Filter Toolbar */}
+        {/* Navigation Tabs + Search / Filter */}
         <div className="flex flex-col gap-2.5 border-b border-slate-200 dark:border-white/10 px-4 py-3 sm:px-5 shrink-0">
           <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-black/40 p-1">
             <button
@@ -474,7 +354,7 @@ export function WhatsAppHubModal({
                 {(
                   [
                     ['all', 'All'],
-                    ['voice_ready', 'Voice Ready'],
+                    ['pending', 'Pending'],
                     ['sent', 'Sent'],
                   ] as [MessageFilter, string][]
                 ).map(([id, label]) => (
@@ -530,7 +410,7 @@ export function WhatsAppHubModal({
                 </h3>
                 <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   {incomingMessages.length === 0
-                    ? `Keep Notification Access enabled so ${BRAND_NAME} captures incoming WhatsApp messages with AI voice playback and one-tap dispatch.`
+                    ? `Keep Notification Access enabled so ${BRAND_NAME} captures and auto-replies to incoming WhatsApp messages instantly.`
                     : 'Try clearing your search or switching back to All.'}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -552,7 +432,6 @@ export function WhatsAppHubModal({
               </div>
             ) : (
               filteredMessages.map((item) => {
-                const dur = formatDurationLabel(item.audioDurationMs);
                 const isBusy = busyMessageId === item.id;
                 return (
                   <article
@@ -571,13 +450,8 @@ export function WhatsAppHubModal({
                       </div>
                       <div className="flex items-center gap-2.5 tabular-nums text-xs">
                         {item.textStatus !== 'none' && (
-                          <span className={`font-medium ${statusMetaColor(item.textStatus)}`}>
-                            Text · {item.textStatus}
-                          </span>
-                        )}
-                        {item.voiceStatus !== 'none' && (
-                          <span className={`font-medium ${statusMetaColor(item.voiceStatus)}`}>
-                            Voice · {item.voiceStatus}
+                          <span className={`font-medium capitalize ${statusMetaColor(item.textStatus)}`}>
+                            {item.textStatus}
                           </span>
                         )}
                         <span className="font-mono text-slate-500 dark:text-slate-400">
@@ -590,23 +464,10 @@ export function WhatsAppHubModal({
                       {item.message}
                     </p>
 
-                    {(item.textReply || item.voiceReplyText) && (
-                      <div className="space-y-1.5 text-sm">
-                        {item.textReply && (
-                          <div className="text-amber-700 dark:text-amber-300">
-                            <span className="font-medium mr-1.5">Text Reply:</span>
-                            <span>{item.textReply}</span>
-                          </div>
-                        )}
-                        {item.voiceReplyText && (
-                          <div className="text-cyan-700 dark:text-cyan-300">
-                            <span className="font-medium mr-1.5">
-                              AI Voice ({item.voiceName || activeVoiceName}
-                              {dur ? ` · ${dur}` : ''}):
-                            </span>
-                            <span>{item.voiceReplyText}</span>
-                          </div>
-                        )}
+                    {item.textReply && (
+                      <div className="text-sm text-cyan-700 dark:text-cyan-300">
+                        <span className="font-medium mr-1.5">AI Reply:</span>
+                        <span>{item.textReply}</span>
                       </div>
                     )}
 
@@ -615,34 +476,15 @@ export function WhatsAppHubModal({
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {item.audioFile ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handlePlayVoiceClip(item)}
-                            className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 whitespace-nowrap cursor-pointer"
-                          >
-                            <Play size={15} />
-                            <span>Play Voice{dur ? ` (${dur})` : ''}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSendPreparedVoice(item)}
-                            className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3.5 text-sm font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap cursor-pointer"
-                          >
-                            <Send size={15} />
-                            <span>Send AI Voice</span>
-                          </button>
-                        </>
-                      ) : (
+                      {item.textStatus !== 'sent' && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleGenerateVoiceNow(item)}
+                          onClick={() => handleReplyNow(item)}
                           className="dm-press inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-sm font-medium text-cyan-800 dark:text-cyan-200 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
                           <Sparkles size={15} />
-                          <span>{isBusy ? 'Generating…' : `Generate ${activeVoiceName} Voice`}</span>
+                          <span>{isBusy ? 'Replying…' : 'Reply Now'}</span>
                         </button>
                       )}
                       <button
@@ -660,7 +502,7 @@ export function WhatsAppHubModal({
             )
           ) : autoReplyState.logs.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-              No text or voice auto-reply events logged yet.
+              No text auto-reply events logged yet.
             </div>
           ) : (
             <div className="space-y-2.5">

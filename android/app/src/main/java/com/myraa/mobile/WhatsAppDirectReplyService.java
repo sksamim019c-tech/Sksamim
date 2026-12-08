@@ -84,9 +84,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     if (!WHATSAPP_PKG.equals(pkg) && !WHATSAPP_BIZ_PKG.equals(pkg)) return;
 
     long now = System.currentTimeMillis();
-    if ((now - lastEventCheckAt) < 75L && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+    if ((now - lastEventCheckAt) < 35L && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
       mainHandler.removeCallbacks(trailingScanRunnable);
-      mainHandler.postDelayed(trailingScanRunnable, 90L);
+      mainHandler.postDelayed(trailingScanRunnable, 40L);
       return;
     }
     mainHandler.removeCallbacks(trailingScanRunnable);
@@ -103,11 +103,6 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     CharSequence rootPkgCs = root.getPackageName();
     String rootPkg = rootPkgCs == null ? "" : rootPkgCs.toString();
     if (!WHATSAPP_PKG.equals(rootPkg) && !WHATSAPP_BIZ_PKG.equals(rootPkg)) {
-      return;
-    }
-
-    AutoReplyBrain.PendingVoiceDispatch pendingVoice = AutoReplyBrain.peekPendingVoiceDispatch();
-    if (pendingVoice != null && handlePendingVoiceDispatch(prefs, root, rootPkg, pendingVoice)) {
       return;
     }
 
@@ -162,16 +157,22 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       return;
     }
 
-    // Establish baseline when switching to or first opening a chat so historical messages never trigger replies.
+    // Establish baseline when switching to or first opening a chat unless catch-up detects an unread/missed incoming message.
+    boolean catchingUpOnOpen = false;
     if (!chatKey.equals(activeChatKey)) {
       activeChatKey = chatKey;
+      boolean hasUnreadDivider = hasUnreadDividerAbove(listNode, rootPkg, bottomIncomingIdx);
+      boolean catchUpNeeded = AutoReplyBrain.shouldCatchUpOpenChat(prefs, chatKey, chatTitle, incomingText, hasUnreadDivider);
       baselineByChat.put(chatKey, normIncoming);
       if (baselineByChat.size() > 80) baselineByChat.clear();
-      return;
+      if (!catchUpNeeded) {
+        return;
+      }
+      catchingUpOnOpen = true;
     }
 
     String previousBaseline = baselineByChat.get(chatKey);
-    if (normIncoming.equals(previousBaseline)) {
+    if (!catchingUpOnOpen && normIncoming.equals(previousBaseline)) {
       return;
     }
     baselineByChat.put(chatKey, normIncoming);
@@ -184,7 +185,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     final List<String> contextTexts = new ArrayList<>();
     collectRecentContextTurns(listNode, rootPkg, entryBounds.top, screenWidth, chatTitle, bottomIncomingIdx, contextRoles, contextTexts);
 
-    boolean confirmedNewTurn = previousBaseline != null;
+    boolean confirmedNewTurn = previousBaseline != null || catchingUpOnOpen;
     final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, chatKey, chatKey, incomingText, 0L, confirmedNewTurn);
     if (state == null) return;
 
@@ -288,7 +289,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String incomingText,
       String reply,
       int attempt) {
-    final long[] delaysMs = new long[] { 80L, 180L, 320L, 520L };
+    final long[] delaysMs = new long[] { 25L, 65L, 130L, 240L };
     if (attempt >= delaysMs.length) {
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", "Typed into WhatsApp chat; Send button unavailable.");
       return;
@@ -510,6 +511,28 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     return -1;
   }
 
+  private boolean hasUnreadDividerAbove(AccessibilityNodeInfo listNode, String pkg, int bottomIncomingIdx) {
+    if (listNode == null || bottomIncomingIdx <= 0) return false;
+    int start = Math.max(0, bottomIncomingIdx - 6);
+    for (int i = bottomIncomingIdx - 1; i >= start; i--) {
+      AccessibilityNodeInfo row = listNode.getChild(i);
+      if (row == null) continue;
+      String txt = extractRowMessageText(row, pkg);
+      if (!txt.isEmpty() && txt.trim().toLowerCase(Locale.ROOT).matches("^\\d+\\s+unread\\s+messages?$")) {
+        return true;
+      }
+      List<AccessibilityNodeInfo> tvs = new ArrayList<>();
+      collectNodesByClass(row, "android.widget.TextView", tvs);
+      for (int k = 0; k < tvs.size(); k++) {
+        CharSequence cs = tvs.get(k).getText();
+        if (cs != null && cs.toString().trim().toLowerCase(Locale.ROOT).matches("^\\d+\\s+unread\\s+messages?$")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private void collectRecentContextTurns(
       AccessibilityNodeInfo listNode,
       String pkg,
@@ -670,134 +693,6 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     for (int i = 0; i < root.getChildCount(); i++) {
       collectClickableNodes(root.getChild(i), out);
     }
-  }
-
-  private volatile long lastVoiceDispatchTapAt = 0L;
-
-  private boolean handlePendingVoiceDispatch(
-      SharedPreferences prefs,
-      AccessibilityNodeInfo root,
-      String rootPkg,
-      AutoReplyBrain.PendingVoiceDispatch pending) {
-    if (pending == null || root == null) return false;
-    if (!pending.targetPkg.isEmpty() && !pending.targetPkg.equals(rootPkg)) return false;
-    long now = System.currentTimeMillis();
-    if ((now - lastVoiceDispatchTapAt) < 280L) return true;
-
-    String normTarget = AutoReplyBrain.normalizeForDedup(pending.targetSender);
-    String currentTitle = WhatsAppAutoReplyService.canonicalSenderName(extractChatTitle(root, rootPkg));
-    String normTitle = AutoReplyBrain.normalizeForDedup(currentTitle);
-
-    AccessibilityNodeInfo contactMatch = findMatchingContactRow(root, normTarget);
-    if (!pending.contactSelected && contactMatch != null) {
-      AccessibilityNodeInfo rowTarget = findClickableSelfOrParent(contactMatch);
-      if (rowTarget != null && rowTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-        lastVoiceDispatchTapAt = now;
-        AutoReplyBrain.markPendingVoiceContactSelected();
-        mainHandler.postDelayed(trailingScanRunnable, 360L);
-        return true;
-      }
-    }
-
-    if (!pending.contactSelected && contactMatch == null && !pending.targetSender.isEmpty()) {
-      AccessibilityNodeInfo searchField = findFirstByIds(root, rootPkg, "search_src_text");
-      if (searchField == null) searchField = findFirstByClass(root, "android.widget.EditText");
-      if (searchField != null && searchField.isVisibleToUser()) {
-        CharSequence existing = searchField.getText();
-        String existingStr = existing == null ? "" : existing.toString().trim();
-        if (!AutoReplyBrain.normalizeForDedup(existingStr).equals(normTarget)) {
-          Bundle args = new Bundle();
-          args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pending.targetSender);
-          if (searchField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            lastVoiceDispatchTapAt = now;
-            mainHandler.postDelayed(trailingScanRunnable, 420L);
-            return true;
-          }
-        }
-      } else {
-        AccessibilityNodeInfo searchBtn = findFirstByIds(root, rootPkg, "menuitem_search");
-        if (searchBtn == null) searchBtn = findSearchIconByDescription(root);
-        AccessibilityNodeInfo searchTarget = findClickableSelfOrParent(searchBtn);
-        if (searchTarget != null && searchTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-          lastVoiceDispatchTapAt = now;
-          mainHandler.postDelayed(trailingScanRunnable, 360L);
-          return true;
-        }
-      }
-    }
-
-    boolean directHeaderMatches = !normTarget.isEmpty() && !normTitle.isEmpty()
-      && (normTitle.equals(normTarget) || normTitle.contains(normTarget));
-    if (pending.contactSelected || directHeaderMatches) {
-      AccessibilityNodeInfo sendBtn = findSendButton(root, rootPkg);
-      AccessibilityNodeInfo target = findClickableSelfOrParent(sendBtn);
-      if (target != null && target.isEnabled() && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-        lastVoiceDispatchTapAt = now;
-        boolean stillOnPicker = contactMatch != null || findFirstByIds(root, rootPkg, "contactpicker_row_name") != null;
-        if (stillOnPicker) {
-          AutoReplyBrain.markPendingVoiceContactSelected();
-          mainHandler.postDelayed(trailingScanRunnable, 450L);
-          return true;
-        }
-        AutoReplyBrain.clearPendingVoiceDispatch();
-        String okNote = "Real " + pending.voiceName + " AI voice audio dispatched to " + pending.targetSender + " in WhatsApp.";
-        AutoReplyBrain.updateIncomingVoiceResult(
-          this,
-          prefs,
-          pending.incomingId,
-          "sent",
-          pending.spokenText,
-          pending.voiceName,
-          pending.fileName,
-          0L,
-          okNote
-        );
-        AutoReplyBrain.recordEvent(
-          this,
-          prefs,
-          pending.targetSender,
-          "AI Voice Auto-Reply",
-          "[Voice · " + pending.voiceName + "] " + pending.spokenText,
-          "sent",
-          okNote
-        );
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static AccessibilityNodeInfo findSearchIconByDescription(AccessibilityNodeInfo root) {
-    if (root == null) return null;
-    CharSequence desc = root.getContentDescription();
-    if (desc != null && root.isVisibleToUser()) {
-      String lower = desc.toString().toLowerCase(Locale.ROOT).trim();
-      if ("search".equals(lower) || lower.contains("search")) {
-        return root;
-      }
-    }
-    for (int i = 0; i < root.getChildCount(); i++) {
-      AccessibilityNodeInfo match = findSearchIconByDescription(root.getChild(i));
-      if (match != null) return match;
-    }
-    return null;
-  }
-
-  private static AccessibilityNodeInfo findMatchingContactRow(AccessibilityNodeInfo root, String normTarget) {
-    if (root == null || normTarget == null || normTarget.isEmpty()) return null;
-    List<AccessibilityNodeInfo> tvs = new ArrayList<>();
-    collectNodesByClass(root, "android.widget.TextView", tvs);
-    for (int i = 0; i < tvs.size(); i++) {
-      AccessibilityNodeInfo tv = tvs.get(i);
-      if (tv == null || !tv.isVisibleToUser() || tv.getText() == null) continue;
-      String candidate = AutoReplyBrain.normalizeForDedup(WhatsAppAutoReplyService.canonicalSenderName(tv.getText().toString()));
-      if (candidate.isEmpty()) continue;
-      if (candidate.equals(normTarget) || (normTarget.length() >= 3 && candidate.contains(normTarget))) {
-        AccessibilityNodeInfo parentClickable = findClickableSelfOrParent(tv);
-        if (parentClickable != null) return tv;
-      }
-    }
-    return null;
   }
 
   @Override

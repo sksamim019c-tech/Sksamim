@@ -35,7 +35,6 @@
       </intent-filter>
       <meta-data android:name="android.accessibilityservice" android:resource="@xml/whatsapp_accessibility_config" />
     </service>
-    <provider android:name=".VoiceAudioContentProvider" android:authorities="com.myraa.mobile.voiceaudio" android:exported="false" android:grantUriPermissions="true" />
     <activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
     </activity>

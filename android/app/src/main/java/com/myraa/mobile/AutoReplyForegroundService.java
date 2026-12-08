@@ -35,21 +35,18 @@ public final class AutoReplyForegroundService extends Service {
     if (intent != null && ACTION_STOP.equals(intent.getAction())) {
       prefs.edit()
         .putBoolean("whatsappAutoReplyEnabled", false)
-        .putBoolean(AutoReplyBrain.KEY_VOICE_AUTOREPLY_ENABLED, false)
         .commit();
       stopImmediately();
       return START_NOT_STICKY;
     }
 
-    final boolean anyReplyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true)
-      || AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
-    if (!anyReplyEnabled || !AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
+    final boolean replyEnabled = prefs.getBoolean("whatsappAutoReplyEnabled", true);
+    if (!replyEnabled || !AutoReplyBrain.isBackgroundServiceEnabled(prefs)) {
       stopImmediately();
       return START_NOT_STICKY;
     }
 
     final boolean paused = AutoReplyBrain.isAutoReplyPaused(prefs);
-    final boolean voiceOn = AutoReplyBrain.isVoiceAutoReplyEnabled(prefs);
     NotificationManager manager = getSystemService(NotificationManager.class);
     if (manager != null) {
       manager.createNotificationChannel(new NotificationChannel(
@@ -76,10 +73,8 @@ public final class AutoReplyForegroundService extends Service {
       .setSmallIcon(android.R.drawable.ic_dialog_info)
       .setContentTitle(paused ? "DARK MASK AI Auto-Reply Paused" : "DARK MASK AI Auto-Reply Active")
       .setContentText(paused
-        ? "WhatsApp auto-replies are paused until you resume."
-        : (voiceOn
-          ? "DARK MASK AI Text & Voice Auto-Reply stays ready in background."
-          : "DARK MASK AI stays ready to reply in the background."))
+        ? "WhatsApp text auto-replies are paused until you resume."
+        : "DARK MASK AI stays ready for fast WhatsApp text replies in the background.")
       .setContentIntent(openApp)
       .setOngoing(true)
       .addAction(new Notification.Action.Builder(null, "Turn Off", turnOff).build())

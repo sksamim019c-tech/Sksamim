@@ -41,50 +41,20 @@ public final class AutoReplyBrain {
   public static final String KEY_SMART_MEMORY_ENABLED = "whatsappSmartMemoryEnabled";
   public static final String KEY_ADAPTIVE_TONE_ENABLED = "whatsappAdaptiveToneEnabled";
   public static final String KEY_PERSONALITY_MODE = "personalityMode";
-  public static final String KEY_VOICE_AUTOREPLY_ENABLED = "whatsappVoiceAutoReplyEnabled";
-  public static final String KEY_VOICE_AUTOREPLY_AUTOSEND = "whatsappVoiceAutoReplyAutoSend";
-  public static final String KEY_VOICE_REPLY_NAME = "whatsappVoiceReplyVoiceName";
+  public static final String KEY_REPLY_SPEED = "whatsappReplySpeed";
+  public static final String KEY_LANGUAGE_AUTO_DETECT = "whatsappLanguageAutoDetect";
+  public static final String KEY_CATCH_UP_MISSED = "whatsappCatchUpMissed";
   public static final String KEY_INCOMING_CAPTURE_ENABLED = "whatsappIncomingCaptureEnabled";
   public static final String KEY_INCOMING_MESSAGES_JSON = "wa_incoming_messages_v1";
   private static final String KEY_CONTACT_MEMORY_JSON = "wa_contact_memory_v1";
   private static final String KEY_DEDUP_STATE_JSON = "wa_dedup_v1";
 
-  private static final long SENDER_COOLDOWN_MS = 900L;
-  private static final long RELAXED_COOLDOWN_MS = 450L;
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
   private static final int MAX_MEMORY_CONTACTS = 32;
   private static final int MAX_DEDUP_CHATS = 48;
   private static final int MAX_PERSISTED_TURNS = 24;
   private static final int MAX_INCOMING_MESSAGES = 60;
-
-  public static final class PendingVoiceDispatch {
-    public final String incomingId;
-    public final String targetSender;
-    public final String targetPkg;
-    public final String fileName;
-    public final String voiceName;
-    public final String spokenText;
-    public final long expiresAt;
-    public volatile boolean contactSelected;
-
-    public PendingVoiceDispatch(
-        String incomingId,
-        String targetSender,
-        String targetPkg,
-        String fileName,
-        String voiceName,
-        String spokenText,
-        long expiresAt) {
-      this.incomingId = incomingId == null ? "" : incomingId;
-      this.targetSender = targetSender == null ? "" : targetSender;
-      this.targetPkg = targetPkg == null ? "com.whatsapp" : targetPkg;
-      this.fileName = fileName == null ? "" : fileName;
-      this.voiceName = voiceName == null ? "Aoede" : voiceName;
-      this.spokenText = spokenText == null ? "" : spokenText;
-      this.expiresAt = expiresAt;
-    }
-  }
 
   public static final class VerifiedYouTubeResult {
     public final boolean verified;
@@ -119,7 +89,6 @@ public final class AutoReplyBrain {
   private static final Object DEDUP_LOCK = new Object();
   private static final Object MEMORY_LOCK = new Object();
   private static final Object INBOX_LOCK = new Object();
-  private static volatile PendingVoiceDispatch PENDING_VOICE_DISPATCH;
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
@@ -151,50 +120,28 @@ public final class AutoReplyBrain {
     return prefs == null || prefs.getBoolean(KEY_ADAPTIVE_TONE_ENABLED, true);
   }
 
-  public static boolean isVoiceAutoReplyEnabled(SharedPreferences prefs) {
-    return prefs != null && prefs.getBoolean(KEY_VOICE_AUTOREPLY_ENABLED, false);
-  }
-
-  public static boolean isVoiceAutoReplyAutoSend(SharedPreferences prefs) {
-    return prefs == null || prefs.getBoolean(KEY_VOICE_AUTOREPLY_AUTOSEND, true);
-  }
-
   public static boolean isIncomingCaptureEnabled(SharedPreferences prefs) {
     return prefs == null || prefs.getBoolean(KEY_INCOMING_CAPTURE_ENABLED, true);
   }
 
-  public static String resolveVoiceReplyName(SharedPreferences prefs) {
-    if (prefs == null) return "Aoede";
-    String override = prefs.getString(KEY_VOICE_REPLY_NAME, "");
-    if (override != null && override.matches("[A-Za-z0-9_-]{1,40}")) {
-      return override;
+  public static String normalizeReplySpeed(String raw) {
+    if ("balanced".equals(raw) || "thoughtful".equals(raw)) {
+      return raw;
     }
-    String mainVoice = prefs.getString("voiceName", "Aoede");
-    return (mainVoice != null && mainVoice.matches("[A-Za-z0-9_-]{1,40}")) ? mainVoice : "Aoede";
+    return "instant";
   }
 
-  public static void setPendingVoiceDispatch(PendingVoiceDispatch dispatch) {
-    PENDING_VOICE_DISPATCH = dispatch;
+  public static String getReplySpeed(SharedPreferences prefs) {
+    if (prefs == null) return "instant";
+    return normalizeReplySpeed(prefs.getString(KEY_REPLY_SPEED, "instant"));
   }
 
-  public static PendingVoiceDispatch peekPendingVoiceDispatch() {
-    PendingVoiceDispatch current = PENDING_VOICE_DISPATCH;
-    if (current != null && System.currentTimeMillis() > current.expiresAt) {
-      PENDING_VOICE_DISPATCH = null;
-      return null;
-    }
-    return current;
+  public static boolean isLanguageAutoDetectEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_LANGUAGE_AUTO_DETECT, true);
   }
 
-  public static void markPendingVoiceContactSelected() {
-    PendingVoiceDispatch current = peekPendingVoiceDispatch();
-    if (current != null) {
-      current.contactSelected = true;
-    }
-  }
-
-  public static void clearPendingVoiceDispatch() {
-    PENDING_VOICE_DISPATCH = null;
+  public static boolean isCatchUpMissedEnabled(SharedPreferences prefs) {
+    return prefs == null || prefs.getBoolean(KEY_CATCH_UP_MISSED, true);
   }
 
   public static String getPersonalityMode(SharedPreferences prefs) {
@@ -329,23 +276,25 @@ public final class AutoReplyBrain {
           && (now - state.lastRepliedAt) < ECHO_WINDOW_MS) {
         return null;
       }
+      boolean sameIncomingText = norm.equals(state.lastIncomingNormalized);
+      boolean alreadyRepliedSinceLast = state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
       if (duplicateProtection) {
-        if (msgTimestamp > 0 && state.lastMsgTimestamp > 0 && msgTimestamp <= state.lastMsgTimestamp) {
+        boolean staleTimestampSameText = msgTimestamp > 0
+          && state.lastMsgTimestamp > 0
+          && msgTimestamp <= state.lastMsgTimestamp
+          && sameIncomingText;
+        if (staleTimestampSameText) {
           return null;
         }
         boolean isTimestampedNewer = msgTimestamp > 0 && (state.lastMsgTimestamp == 0 || msgTimestamp > state.lastMsgTimestamp);
-        boolean alreadyRepliedSinceLast = state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
         boolean allowRepeatAfterReply = (isTimestampedNewer || confirmedNewTurn) && alreadyRepliedSinceLast;
         if (!allowRepeatAfterReply
-            && norm.equals(state.lastIncomingNormalized)
+            && sameIncomingText
             && (now - state.lastHandledAt) < DUPLICATE_TEXT_WINDOW_MS) {
           return null;
         }
-        if ((now - state.lastRepliedAt) < SENDER_COOLDOWN_MS) {
-          return null;
-        }
       } else {
-        if ((now - state.lastRepliedAt) < RELAXED_COOLDOWN_MS) {
+        if (sameIncomingText && (now - state.lastHandledAt) < 1200L) {
           return null;
         }
       }
@@ -361,6 +310,49 @@ public final class AutoReplyBrain {
       persistDedupChatState(prefs, state);
       return state;
     }
+  }
+
+  public static boolean wasMessageAlreadyReplied(SharedPreferences prefs, String chatKey, String incomingText) {
+    String norm = normalizeForDedup(incomingText);
+    if (norm.isEmpty()) return false;
+    synchronized (DEDUP_LOCK) {
+      ChatState state = resolveSharedChatState(prefs, chatKey, null);
+      if (state.inFlight) return true;
+      if (!state.lastSentReplyNormalized.isEmpty() && norm.equals(state.lastSentReplyNormalized)) return true;
+      return norm.equals(state.lastIncomingNormalized) && state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
+    }
+  }
+
+  public static boolean shouldCatchUpOpenChat(
+      SharedPreferences prefs,
+      String chatKey,
+      String sender,
+      String incomingText,
+      boolean hasUnreadDivider) {
+    if (!isCatchUpMissedEnabled(prefs)) return false;
+    if (wasMessageAlreadyReplied(prefs, chatKey, incomingText)) return false;
+    if (hasUnreadDivider) return true;
+    // Also catch up if this exact latest message from this sender was captured as pending or failed in the inbox.
+    if (prefs == null || sender == null) return false;
+    String normSender = normalizeForDedup(sender);
+    String normIncoming = normalizeForDedup(incomingText);
+    synchronized (INBOX_LOCK) {
+      try {
+        JSONArray arr = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
+        for (int i = 0; i < Math.min(arr.length(), 25); i++) {
+          JSONObject obj = arr.optJSONObject(i);
+          if (obj == null) continue;
+          if (!normSender.equals(normalizeForDedup(obj.optString("sender", "")))) continue;
+          String msgNorm = normalizeForDedup(obj.optString("message", ""));
+          String status = obj.optString("textStatus", "none");
+          if (normIncoming.equals(msgNorm) && ("pending".equals(status) || "failed".equals(status) || "none".equals(status))) {
+            return true;
+          }
+          break;
+        }
+      } catch (Exception ignored) {}
+    }
+    return false;
   }
 
   public static void releaseInFlight(ChatState state) {
@@ -1075,10 +1067,13 @@ public final class AutoReplyBrain {
     String speakingStyle = prefs.getString("speakingStyle", "natural");
     String proactivity = prefs.getString("proactivity", "balanced");
     String personalityMode = getPersonalityMode(prefs);
+    String replySpeed = getReplySpeed(prefs);
+    boolean languageAutoDetect = isLanguageAutoDetectEnabled(prefs);
+    boolean instantAutoReply = !"thoughtful".equals(replySpeed);
     String bgModel = prefs.getString("backgroundModel", "auto");
     String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash-lite") : bgModel;
     boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
-    List<String> candidates = GeminiAccess.buildCandidateModels(primaryModel, fallbackAllowed, true);
+    List<String> candidates = GeminiAccess.buildAutoReplyCandidateModels(replySpeed, primaryModel, fallbackAllowed);
 
     boolean bareMediaPlaceholder = !hasAttachedImage && GeminiAccess.isMediaNotificationPlaceholder(effectiveIncomingText);
     boolean stopAiAsked = GeminiAccess.isStopAiRequest(effectiveIncomingText);
@@ -1088,7 +1083,11 @@ public final class AutoReplyBrain {
       : GeminiAccess.detectSmartIntent(effectiveIncomingText);
 
     String detectedLang;
-    if (GeminiAccess.hasClearLanguageSignal(effectiveIncomingText) && !bareMediaPlaceholder) {
+    if (!languageAutoDetect) {
+      if ("bn-IN".equals(preferredLanguage)) detectedLang = "bn";
+      else if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage)) detectedLang = "en";
+      else detectedLang = "hi";
+    } else if (GeminiAccess.hasClearLanguageSignal(effectiveIncomingText) && !bareMediaPlaceholder) {
       detectedLang = GeminiAccess.detectIncomingLanguage(effectiveIncomingText, preferredLanguage);
     } else if (state != null && !state.lastDetectedLang.isEmpty()) {
       detectedLang = state.lastDetectedLang;
@@ -1100,23 +1099,36 @@ public final class AutoReplyBrain {
     String strictTurnLanguageRule;
     if (langOverride != null) {
       strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (USER REQUESTED): Reply or translate ONLY in " + langOverride + ".";
+    } else if (!languageAutoDetect) {
+      if ("bn".equals(detectedLang)) {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (FIXED BENGALI): Reply ONLY in natural Bengali (match script if they used বাংলা, otherwise Roman Bengali). NEVER mix other languages.";
+      } else if ("en".equals(detectedLang)) {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (FIXED ENGLISH): Reply ONLY in clear, natural English. NEVER mix Hindi or Bengali.";
+      } else {
+        strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (FIXED HINGLISH/HINDI): Reply ONLY in natural Hinglish or Hindi matching your configured language.";
+      }
     } else if ("bn_script".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI SCRIPT): Reply ONLY in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তোমার দিন কেমন কাটছে?'). NEVER reply in Hindi!";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (BENGALI SCRIPT — STRICT MATCH): The sender wrote in বাংলা লিপি. Reply ONLY in natural Bengali script (e.g. 'হ্যাঁ বলো, কী হয়েছে?'). NEVER mix Hindi or English words unless the sender used them!";
     } else if ("bn".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ROMAN BENGALI): Reply ONLY in natural Bengali written using English letters (Romanized Bengali / Banglish). NEVER reply in Hindi!";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ROMAN BENGALI / BANGLISH — STRICT MATCH): Reply ONLY in natural Bengali written in English letters (Banglish). NEVER mix Hindi words or Devanagari!";
     } else if ("hi_script".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI): Reply ONLY in natural Hindi using Devanagari script (हिन्दी).";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINDI DEVANAGARI — STRICT MATCH): Reply ONLY in natural Hindi using Devanagari script (हिन्दी). NEVER mix English or Bengali unless the sender mixed them first!";
     } else if ("en".equals(detectedLang)) {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ENGLISH): Reply ONLY in clear, natural English.";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (ENGLISH — STRICT MATCH): Reply ONLY in clear, natural conversational English. NEVER mix Hindi or Bengali unless the sender mixed them first!";
     } else {
-      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH / MIXED HINDI+ENGLISH): Reply ONLY in natural Hinglish matching the sender's Hindi+English blend. NEVER switch to Bengali or Devanagari.";
+      strictTurnLanguageRule = "ACTIVE MESSAGE LANGUAGE (HINGLISH / MIRRORED MIX — STRICT MATCH): Reply ONLY in natural Hinglish matching the sender's Hindi+English blend. NEVER switch to Bengali or Devanagari, and never mix another language unless the sender mixed it first.";
     }
 
     String toneDirective;
+    boolean moodMirrorActive = "mirror".equals(personalityMode) || isAdaptiveToneEnabled(prefs);
     if ("rude".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (RUDE SENDER): The sender is genuinely rude or hostile (not playful teasing). Reply CALMLY, CONFIDENTLY, and INTELLIGENTLY—set a sharp respectful boundary in 1–2 short lines without ever using profanity, slurs, or threats.";
+      toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
+        ? "TONE ADAPTATION (HOSTILE / ABUSIVE / BLUNT SENDER — MOOD MATCH): Match the sender's sharp attitude, bluntness, and casual street/chat register naturally like a real person standing their ground—punchy, unapologetic, fiery or dismissive right back in 1–2 short lines without sounding robotic, while avoiding hate slurs or real-world violence threats."
+        : "TONE ADAPTATION (RUDE SENDER): Reply calmly, firmly, and concisely in 1–2 short lines without sounding robotic.";
     } else if ("angry".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (ANGRY / UPSET SENDER): The sender looks angry or irritated (e.g. 😡/😠/🤬). Stay calm, patient, and kind—understand what bothered them and reply smoothly in 1–2 short lines without arguing.";
+      toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
+        ? "TONE ADAPTATION (ANGRY SENDER — MATCH ENERGY): The sender is angry or snapping (😡/🤬). Match the exact same level of heat, frustration, and direct attitude naturally like a real person firing back or confronting them head-on in 1–2 short lines—never robotic or submissive."
+        : "TONE ADAPTATION (ANGRY SENDER): Stay calm, direct, and concise in 1–2 short lines.";
     } else if ("serious".equals(senderTone)) {
       toneDirective = "TONE ADAPTATION (SERIOUS / SAD / EMOTIONAL): The sender sounds sad, crying, or stressed (e.g. 😢/😭/💔). Drop jokes/roasting immediately and reply gently, warmly, and empathetically in 1–2 short lines.";
     } else if ("family".equals(senderTone)) {
@@ -1129,10 +1141,12 @@ public final class AutoReplyBrain {
       toneDirective = "TONE ADAPTATION (TECHNICAL): Reply with precise, accurate, verified technical clarity and direct next steps—no fluff or guessing.";
     } else if ("playful".equals(senderTone) || "funny".equals(smartIntent) || "funny".equals(personalityMode) || "roast".equals(personalityMode)) {
       toneDirective = "roast".equals(personalityMode)
-        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe and 😂/🤣 emojis with brief light-hearted playful roasting and witty comebacks (1–2 short lines) while keeping it friendly and respectful underneath."
+        ? "TONE ADAPTATION (FRIENDLY ROAST): Match their vibe and 😂/🤣 emojis with brief light-hearted playful roasting and witty comebacks (1–2 short lines) while keeping it natural."
         : "TONE ADAPTATION (PLAYFUL / FUNNY): Match their fun mood and 😂/🤣 emojis with brief fresh humor and witty banter (1–2 short lines)—never mean or bloated.";
+    } else if ("casual".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (CASUAL REAL PERSON): Chat like an everyday human texting back fast on WhatsApp—relaxed, short, natural, zero templates.";
     } else {
-      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Match the sender's language, texting vibe, humor, mood, and emojis naturally like a close human friend on WhatsApp—SHORT, warm, never robotic or stiff.";
+      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Match the sender's language, mood, texting vibe, humor, and emojis naturally like a real person on WhatsApp—SHORT, relaxed, never robotic or stiff.";
     }
 
     String mediaContextNote = "";
@@ -1164,10 +1178,12 @@ public final class AutoReplyBrain {
         + "\nShare ONLY real verified website URL(s) cleanly with a brief human-like line. Never invent fake domains.";
     } else if ("search".equals(smartIntent)) {
       useGoogleSearch = true;
-      String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent));
-      if (!snippet.isEmpty()) {
-        mediaContextNote = "\nWEB SEARCH REFERENCE: " + snippet
-          + "\nSummarize accurately and concisely in 1–2 short sentences in the active language. If uncertain, be honest.";
+      if (!"instant".equals(replySpeed)) {
+        String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent));
+        if (!snippet.isEmpty()) {
+          mediaContextNote = "\nWEB SEARCH REFERENCE: " + snippet
+            + "\nSummarize accurately and concisely in 1–2 short sentences in the active language. If uncertain, be honest.";
+        }
       }
     }
 
@@ -1181,7 +1197,7 @@ public final class AutoReplyBrain {
     } else if ("technical".equals(smartIntent) || "business".equals(smartIntent)) {
       lengthRule = "REPLY COMPLETENESS: Be crisp, accurate, and clear so the answer solves the point concisely in ONE well-written message.";
     } else {
-      lengthRule = "REPLY COMPLETENESS & WHATSAPP TEXT BREVITY: Reply like a real person texting on WhatsApp—SHORT, NATURAL, and CRISP (1–2 brief lines max; roughly 4–22 words unless explicitly asked for detail). Never send long paragraphs, never repeat earlier questions, and NEVER tack on robotic small-talk ('kya haal chaal hain?', 'sab badhiya?', 'how are you?'). If anything is unclear, ask ONE short clarifying question.";
+      lengthRule = "REPLY COMPLETENESS & WHATSAPP TEXT BREVITY: Reply like a real person texting on WhatsApp—SHORT, NATURAL, and CRISP (1–2 brief lines max; roughly 3–20 words unless explicitly asked for detail). Never send long paragraphs, never repeat earlier questions, and NEVER tack on robotic small-talk ('kya haal chaal hain?', 'sab badhiya?', 'how are you?').";
     }
 
     StringBuilder recentAvoid = new StringBuilder();
@@ -1215,7 +1231,7 @@ public final class AutoReplyBrain {
       + recentAvoid.toString()
       + "\nWHATSAPP SMART AUTO-REPLY RULES:"
       + "\n- Read the sender's COMPLETE message and FULL conversation history carefully before replying—remember what both sides just said so your reply fits naturally."
-      + "\n- FRIENDLY + MATCH REPLY: Mirror the sender's exact vibe, emojis (😂/😭/😡/❤️), slang, jokes, and style in SHORT 1–2 natural WhatsApp lines."
+      + "\n- FRIENDLY + MATCH REPLY: Mirror the sender's exact language/script, mood, energy, emojis (😂/😭/😡/❤️), slang, and style in SHORT 1–2 natural WhatsApp lines—never mix languages unless the sender mixed them first."
       + "\n- CONTEXTUAL PERSONAL MEMORY: Remember relationships, past events, and family topics discussed with THIS contact. Only ask warm personal follow-ups (like 'Aur mummy papa kaise hain?') when NaturalFollowUpHint appears above—NEVER invent or bring up personal/family questions randomly."
       + "\n- NEVER SEND UNSOLICITED LINKS OR VIDEOS: Unless a VERIFIED YOUTUBE LINK or WEBSITE LINK block appears above because the sender explicitly requested a link/video/song, NEVER include any https:// URL or YouTube search link in your reply."
       + "\n- BAN REPETITIVE GREETINGS & AI META-TALK: Never repeatedly ask 'How are you?', 'Kya haal chaal hain?', 'Sab badhiya?', 'What are you doing?', 'Tell me more.', or 'Sob thikthak?'. Never mention 'AI mode' or 'automated media messages' in normal chats."
@@ -1235,12 +1251,12 @@ public final class AutoReplyBrain {
     appendTurnNormalized(contents, "user", effectiveIncomingText);
 
     int maxTokens = ("search".equals(smartIntent) || "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent))
-      ? 240
-      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 400 : 140);
+      ? 220
+      : (("technical".equals(smartIntent) || "business".equals(smartIntent)) ? 360 : ("instant".equals(replySpeed) ? 100 : 140));
 
     String rawReply = hasAttachedImage
       ? GEMINI.generateReplyWithImage(key, candidates, systemInstruction, contents, imageBase64, imageMimeType, maxTokens, useGoogleSearch, null)
-      : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, null);
+      : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply, null);
     String reply = cleanOutgoingReply(rawReply);
     if (reply.isEmpty()) {
       throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
@@ -1302,12 +1318,7 @@ public final class AutoReplyBrain {
       String incomingText,
       boolean hasImage,
       String textStatus,
-      String voiceStatus,
       String textReply,
-      String voiceReplyText,
-      String voiceName,
-      String audioFile,
-      long audioDurationMs,
       String note) {
     if (prefs == null || sender == null || sender.trim().isEmpty()) return "";
     String id = (existingId != null && !existingId.trim().isEmpty())
@@ -1318,12 +1329,27 @@ public final class AutoReplyBrain {
         JSONArray current = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
         JSONObject found = null;
         int foundIndex = -1;
+        String normSender = normalizeForDedup(sender);
+        String normIncoming = normalizeForDedup(incomingText);
         for (int i = 0; i < current.length(); i++) {
           JSONObject obj = current.optJSONObject(i);
-          if (obj != null && id.equals(obj.optString("id", ""))) {
-            found = obj;
-            foundIndex = i;
-            break;
+          if (obj == null) continue;
+          if (existingId != null && !existingId.trim().isEmpty()) {
+            if (id.equals(obj.optString("id", ""))) {
+              found = obj;
+              foundIndex = i;
+              break;
+            }
+          } else if (i < 20
+              && normSender.equals(normalizeForDedup(obj.optString("sender", "")))
+              && normIncoming.equals(normalizeForDedup(obj.optString("message", "")))) {
+            String prevStatus = obj.optString("textStatus", "none");
+            if (!"sent".equals(prevStatus)) {
+              found = obj;
+              foundIndex = i;
+              id = obj.optString("id", id);
+              break;
+            }
           }
         }
         JSONObject entry = found != null ? new JSONObject(found.toString()) : new JSONObject();
@@ -1338,13 +1364,7 @@ public final class AutoReplyBrain {
         entry.put("hasImage", hasImage);
         if (textStatus != null) entry.put("textStatus", textStatus);
         else if (!entry.has("textStatus")) entry.put("textStatus", "none");
-        if (voiceStatus != null) entry.put("voiceStatus", voiceStatus);
-        else if (!entry.has("voiceStatus")) entry.put("voiceStatus", "none");
         if (textReply != null) entry.put("textReply", truncate(textReply, 240));
-        if (voiceReplyText != null) entry.put("voiceReplyText", truncate(voiceReplyText, 240));
-        if (voiceName != null) entry.put("voiceName", voiceName);
-        if (audioFile != null) entry.put("audioFile", audioFile);
-        if (audioDurationMs > 0L) entry.put("audioDurationMs", audioDurationMs);
         if (note != null) entry.put("note", truncate(note, 220));
 
         JSONArray next = new JSONArray();
@@ -1395,42 +1415,6 @@ public final class AutoReplyBrain {
     }
   }
 
-  public static void updateIncomingVoiceResult(
-      Context context,
-      SharedPreferences prefs,
-      String id,
-      String voiceStatus,
-      String voiceReplyText,
-      String voiceName,
-      String audioFile,
-      long audioDurationMs,
-      String note) {
-    if (prefs == null || id == null || id.trim().isEmpty()) return;
-    synchronized (INBOX_LOCK) {
-      try {
-        JSONArray current = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
-        for (int i = 0; i < current.length(); i++) {
-          JSONObject obj = current.optJSONObject(i);
-          if (obj != null && id.equals(obj.optString("id", ""))) {
-            if (voiceStatus != null) obj.put("voiceStatus", voiceStatus);
-            if (voiceReplyText != null) obj.put("voiceReplyText", truncate(voiceReplyText, 240));
-            if (voiceName != null) obj.put("voiceName", voiceName);
-            if (audioFile != null) obj.put("audioFile", audioFile);
-            if (audioDurationMs > 0L) obj.put("audioDurationMs", audioDurationMs);
-            if (note != null && !note.isEmpty()) obj.put("note", truncate(note, 220));
-            prefs.edit().putString(KEY_INCOMING_MESSAGES_JSON, current.toString()).apply();
-            if (context != null) {
-              Intent msgIntent = new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName());
-              msgIntent.putExtra("entry", obj.toString());
-              context.sendBroadcast(msgIntent);
-            }
-            return;
-          }
-        }
-      } catch (Exception ignored) {}
-    }
-  }
-
   public static JSONArray getIncomingMessagesArray(SharedPreferences prefs) {
     if (prefs == null) return new JSONArray();
     synchronized (INBOX_LOCK) {
@@ -1440,22 +1424,6 @@ public final class AutoReplyBrain {
         return new JSONArray();
       }
     }
-  }
-
-  public static JSONObject findIncomingMessageByFile(SharedPreferences prefs, String fileName) {
-    if (prefs == null || fileName == null || fileName.isEmpty()) return null;
-    synchronized (INBOX_LOCK) {
-      try {
-        JSONArray arr = new JSONArray(prefs.getString(KEY_INCOMING_MESSAGES_JSON, "[]"));
-        for (int i = 0; i < arr.length(); i++) {
-          JSONObject item = arr.optJSONObject(i);
-          if (item != null && fileName.equals(item.optString("audioFile", ""))) {
-            return item;
-          }
-        }
-      } catch (Exception ignored) {}
-    }
-    return null;
   }
 
   public static void clearIncomingMessages(Context context, SharedPreferences prefs) {
@@ -1468,21 +1436,6 @@ public final class AutoReplyBrain {
         context.sendBroadcast(new Intent(ACTION_INCOMING_MESSAGE).setPackage(context.getPackageName()));
       } catch (Exception ignored) {}
     }
-  }
-
-  public static Intent buildVoiceShareIntent(Context context, String whatsappPkg, WhatsAppVoiceSynthesizer.Result audioResult) {
-    String pkg = ("com.whatsapp.w4b".equals(whatsappPkg)) ? "com.whatsapp.w4b" : "com.whatsapp";
-    Intent share = new Intent(Intent.ACTION_SEND);
-    share.setType(audioResult.mimeType);
-    share.putExtra(Intent.EXTRA_STREAM, audioResult.contentUri);
-    share.setPackage(pkg);
-    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-    if (context != null) {
-      try {
-        context.grantUriPermission(pkg, audioResult.contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-      } catch (Exception ignored) {}
-    }
-    return share;
   }
 
   public static String normalizeForDedup(String text) {

@@ -177,9 +177,9 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   backgroundServiceEnabled: true,
   autoDetectEnabled: true,
   duplicateProtectionEnabled: true,
-  voiceReplyEnabled: false,
-  voiceReplyAutoSend: true,
-  voiceReplyVoiceName: 'Aoede',
+  replySpeed: 'instant',
+  languageAutoDetect: true,
+  catchUpMissedEnabled: true,
   incomingCaptureEnabled: true,
   conversationRuleMode: 'all',
   selectedConversations: [],
@@ -1457,26 +1457,12 @@ export default function MobileApp() {
         };
         setNativeState(next);
         savePreviewNativeState(next);
-        if (typeof payload.voiceName === 'string' && payload.voiceName) {
-          setAutoReplyState((prev) => {
-            const updated = { ...prev, voiceReplyVoiceName: payload.voiceName as string };
-            try {
-              window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(updated));
-            } catch {
-              /* ignore */
-            }
-            return updated;
-          });
-        }
         setSettingsStatus('Saved in browser preview.');
         setGateBusy(false);
         return;
       }
       setSettingsBusy(true);
       bridge.configure(JSON.stringify(payload));
-      if (typeof payload.voiceName === 'string' && payload.voiceName) {
-        setAutoReplyState((prev) => ({ ...prev, voiceReplyVoiceName: payload.voiceName as string }));
-      }
     },
     [bridge],
   );
@@ -2376,12 +2362,8 @@ export default function MobileApp() {
         pausedUntil: nextPausedUntil,
         conversationRuleMode: patch.ruleMode ?? prev.conversationRuleMode ?? 'all',
         selectedConversations: patch.selectedConversations ?? prev.selectedConversations ?? [],
-        voiceReplyVoiceName: patch.voiceReplyVoiceName ?? prev.voiceReplyVoiceName ?? nativeStateRef.current.voiceName ?? 'Aoede',
       };
       setAutoReplyState(next);
-      if (typeof patch.voiceReplyVoiceName === 'string' && patch.voiceReplyVoiceName) {
-        setNativeState((cur) => ({ ...cur, voiceName: patch.voiceReplyVoiceName }));
-      }
       if (bridge?.configureWhatsAppAutoReply) {
         const nativePayload: Record<string, unknown> = {
           enabled: next.enabled,
@@ -2392,9 +2374,9 @@ export default function MobileApp() {
           backgroundServiceEnabled: next.backgroundServiceEnabled !== false,
           autoDetectEnabled: next.autoDetectEnabled !== false,
           duplicateProtectionEnabled: next.duplicateProtectionEnabled !== false,
-          voiceReplyEnabled: Boolean(next.voiceReplyEnabled),
-          voiceReplyAutoSend: next.voiceReplyAutoSend !== false,
-          voiceReplyVoiceName: next.voiceReplyVoiceName || 'Aoede',
+          replySpeed: next.replySpeed || 'instant',
+          languageAutoDetect: next.languageAutoDetect !== false,
+          catchUpMissedEnabled: next.catchUpMissedEnabled !== false,
           incomingCaptureEnabled: next.incomingCaptureEnabled !== false,
           smartMemoryEnabled: next.smartMemoryEnabled !== false,
           adaptiveToneEnabled: next.adaptiveToneEnabled !== false,
@@ -2402,23 +2384,12 @@ export default function MobileApp() {
         if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
         if (patch.ruleMode !== undefined) nativePayload.ruleMode = patch.ruleMode;
+        if (patch.personalityMode !== undefined) nativePayload.personalityMode = patch.personalityMode;
         if (patch.selectedConversations !== undefined) {
           nativePayload.selectedConversations = patch.selectedConversations;
         }
         bridge.configureWhatsAppAutoReply(JSON.stringify(nativePayload));
-        if (typeof patch.voiceReplyEnabled === 'boolean') {
-          if (patch.voiceReplyEnabled) {
-            if (!nativeStateRef.current.keyConfigured) {
-              setNoticeText('AI Voice Auto-Reply ON — add your Gemini API key in Settings so voice replies can synthesize.');
-            } else if (!next.notificationAccessGranted) {
-              setNoticeText('AI Voice Auto-Reply ON — grant Notification Access in Settings to capture incoming WhatsApp messages.');
-            } else {
-              setNoticeText(`AI Voice Auto-Reply ON (${next.voiceReplyVoiceName || 'Aoede'}).`);
-            }
-          } else {
-            setNoticeText('AI Voice Auto-Reply switched OFF.');
-          }
-        } else if (nextPaused) {
+        if (nextPaused) {
           setNoticeText(
             nextPausedUntil > 0
               ? `Auto-Reply paused for ${patch.pauseMinutes} min.`
@@ -3278,7 +3249,7 @@ export default function MobileApp() {
                 </button>
               </div>
 
-              {/* WhatsApp Auto-Reply & Voice Auto-Reply Controls */}
+              {/* WhatsApp Text Auto-Reply Controls */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -3312,27 +3283,23 @@ export default function MobileApp() {
 
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={Boolean(autoReplyState.voiceReplyEnabled)}
                   onClick={() => {
                     triggerHaptic();
-                    handleConfigureAutoReply({ voiceReplyEnabled: !autoReplyState.voiceReplyEnabled });
+                    if (bridge?.catchUpWhatsAppBacklog) {
+                      bridge.catchUpWhatsAppBacklog();
+                      setNoticeText('Checking unanswered WhatsApp messages…');
+                    } else {
+                      setShowMoreSheet(false);
+                      setShowWhatsAppHub(true);
+                    }
                   }}
-                  className={`dm-press flex items-center justify-between rounded-xl border p-3.5 text-left cursor-pointer ${
-                    autoReplyState.voiceReplyEnabled
-                      ? 'border-amber-400/55 bg-amber-400/14 text-amber-900 dark:text-amber-100'
-                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200'
-                  }`}
+                  className="dm-press flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-left text-amber-800 dark:text-amber-200 cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <Mic size={17} className="shrink-0" />
+                    <Sparkles size={17} className="shrink-0" />
                     <span className="min-w-0">
-                      <span className="block text-sm font-semibold truncate">
-                        {autoReplyState.voiceReplyEnabled
-                          ? `VOICE AUTO: ON (${autoReplyState.voiceReplyVoiceName || nativeState.voiceName || 'Aoede'})`
-                          : 'VOICE AUTO: OFF'}
-                      </span>
-                      <span className="block text-xs opacity-80">AI Voice Auto-Reply</span>
+                      <span className="block text-sm font-semibold truncate">CATCH UP</span>
+                      <span className="block text-xs opacity-80">Scan Missed Chats</span>
                     </span>
                   </span>
                 </button>
@@ -4026,10 +3993,8 @@ export default function MobileApp() {
           autoReplyState={autoReplyState}
           nativeState={nativeState}
           onConfigureAutoReply={handleConfigureAutoReply}
-          onConfigure={handleConfigure}
           onClearAutoReplyLog={handleClearAutoReplyLog}
           onClearIncomingMessages={handleClearIncomingMessages}
-          onTestAiVoice={handleTestAiVoice}
           onOpenPermissions={() => {
             setShowWhatsAppHub(false);
             refreshBackgroundStatus();
