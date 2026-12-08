@@ -824,7 +824,6 @@ public class MainActivity extends Activity {
                   .putBoolean("incomingVoiceRecognition", incomingVoiceRecognition)
                   .putString("liveModel", liveModel)
                   .putString("voiceName", voiceName)
-                  .putString(AutoReplyBrain.KEY_VOICE_REPLY_NAME, voiceName)
                   .putString("speakingStyle", speakingStyle)
                   .putString("personalityMode", personalityMode)
                   .putString("proactivity", proactivity)

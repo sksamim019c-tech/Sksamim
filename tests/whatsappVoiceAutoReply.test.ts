@@ -41,7 +41,7 @@ test('Auto Voice Reply is completely removed across Android, Bridge, Settings, H
   const appTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
 
   const forbiddenVoiceAutoReply =
-    /WhatsAppVoiceSynthesizer|VoiceAudioContentProvider|PendingVoiceDispatch|voiceReplyEnabled|voiceReplyVoiceName|voiceReplyAutoSend|KEY_VOICE_AUTOREPLY|AI Voice Auto-Reply|Auto-Share Audio|VOICE AUTO|playWhatsAppVoiceClip|sendPreparedWhatsAppVoiceClip|generateWhatsAppVoiceReplyNow|autoVoiceResponse|replyOutputMode|textReplyEnabled/;
+    /WhatsAppVoiceSynthesizer|VoiceAudioContentProvider|PendingVoiceDispatch|voiceReplyEnabled|voiceReplyVoiceName|voiceReplyAutoSend|KEY_VOICE_|AI Voice Auto-Reply|Auto-Share Audio|VOICE AUTO|playWhatsAppVoiceClip|sendPreparedWhatsAppVoiceClip|generateWhatsAppVoiceReplyNow|autoVoiceResponse|replyOutputMode|textReplyEnabled/;
 
   for (const content of [brainJava, fgJava, listenerJava, directJava, mainJava, typesTs, hubTsx, settingsTsx, appTsx]) {
     assert.doesNotMatch(content, forbiddenVoiceAutoReply);
