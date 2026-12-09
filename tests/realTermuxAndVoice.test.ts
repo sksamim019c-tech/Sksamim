@@ -119,7 +119,7 @@ test('Real Termux host execution, streaming, jobs, zip fallback, session persist
     (globalThis as any).window = prevWin;
   }
 
-  // 2. Verify static syntax check output does NOT impersonate unit test PASS
+  // 2. Verify test command executes real HTML/smoke assertions with concrete pass/fail summary (not fake pass)
   const stateForSyntax = createDefaultCodingState();
   const syntaxProj = {
     ...stateForSyntax.projects[0],
@@ -128,8 +128,9 @@ test('Real Termux host execution, streaming, jobs, zip fallback, session persist
     ],
   };
   const testNoUnits = await runTerminalCommand('test', syntaxProj, '', []);
-  assert.ok(testNoUnits.entries[0].text.includes('SYNTAX OK'));
-  assert.ok(testNoUnits.entries[0].text.includes('no unit tests executed'));
+  const combinedOut = testNoUnits.entries.map((e) => e.text).join('\n');
+  assert.match(combinedOut, /FAIL\s+index\.html/);
+  assert.match(combinedOut, /Test summary:\s*0\s*passed,\s*1\s*failed/i);
 
   // 3. Boot isolated Express/WS server on port 3139
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'darkmask-real-test-'));

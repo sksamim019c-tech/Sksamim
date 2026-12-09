@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   Check,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -23,6 +25,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { LiveState } from '../../lib/audio';
@@ -39,6 +42,7 @@ import {
 import type { PackagePreflightReport } from './termux/packageManager';
 import type {
   HostToolchainStatus,
+  SavedTerminalCommand,
   StudioProject,
   TerminalAiPlan,
   TerminalDownloadItem,
@@ -82,7 +86,11 @@ interface TerminalPaneProps {
   onRequestTermuxPermission?: () => Promise<{ granted: boolean }>;
   onInspectPackage?: (pkgName: string) => Promise<PackagePreflightReport | null>;
   onExplainError?: (entry: TerminalEntry) => void;
+  onApplyErrorFix?: (entry: TerminalEntry) => void;
   onLaunchTermux?: (command: string) => void;
+  savedCommands?: SavedTerminalCommand[];
+  onSaveCommand?: (label: string, command: string) => void;
+  onDeleteSavedCommand?: (id: string) => void;
   sessions?: Array<{ id: string; title: string; running?: boolean; planning?: boolean }>;
   activeSessionId?: string;
   onSelectSession?: (id: string) => void;
@@ -136,7 +144,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onRequestTermuxPermission,
   onInspectPackage,
   onExplainError,
+  onApplyErrorFix,
   onLaunchTermux,
+  savedCommands = [],
+  onSaveCommand,
+  onDeleteSavedCommand,
   sessions = [],
   activeSessionId = '',
   onSelectSession,
@@ -147,6 +159,15 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
   const [subTab, setSubTab] = useState<TerminalSubTab>('shell');
   const [explainingId, setExplainingId] = useState<string | null>(null);
+  const [fixingId, setFixingId] = useState<string | null>(null);
+  const [copiedSetupCmd, setCopiedSetupCmd] = useState(false);
+  const [localSavedCommands, setLocalSavedCommands] = useState<SavedTerminalCommand[]>([
+    { id: 'preset-test', label: 'Run tests', command: 'test', category: 'test' },
+    { id: 'preset-py', label: 'Python version', command: 'python3 --version', category: 'runtime' },
+    { id: 'preset-node', label: 'Node version', command: 'node -v', category: 'runtime' },
+    { id: 'preset-git', label: 'Git status', command: 'git status', category: 'git' },
+    { id: 'preset-ls', label: 'List files', command: 'ls -la', category: 'build' },
+  ]);
   const [ctrlActive, setCtrlActive] = useState(false);
   const [altActive, setAltActive] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -303,31 +324,80 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const callActive = callState === 'listening' || callState === 'speaking';
   const callConnecting = callState === 'connecting';
 
+  const effectiveSavedCommands = savedCommands.length > 0 ? savedCommands : localSavedCommands;
+  const effectiveConnectionStatus =
+    hostEnv?.hostMode === 'termux-host'
+      ? 'connected'
+      : termuxDiagnostics?.connectionStatus || 'unavailable';
+
+  const handleSaveCurrentCommand = () => {
+    const candidate = (input.trim() || commandHistory[commandHistory.length - 1] || '').trim();
+    if (!candidate) return;
+    const label = candidate.length > 22 ? `${candidate.slice(0, 20)}...` : candidate;
+    if (onSaveCommand) {
+      onSaveCommand(label, candidate);
+      return;
+    }
+    setLocalSavedCommands((prev) => {
+      if (prev.some((c) => c.command === candidate)) return prev;
+      return [...prev, { id: `saved_${Date.now()}`, label, command: candidate, category: 'custom' }];
+    });
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#000000] text-slate-100 font-mono select-text">
-      {/* Authentic Pure-Black TERMUX Title Bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-cyan-500/25 bg-[#05080e] px-3 py-1.5 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-400/50 bg-cyan-500/15 text-cyan-300 shrink-0">
-            <Terminal size={14} />
+    <div className="flex h-full min-h-0 flex-col bg-[#000000] text-slate-100 font-sans select-text">
+      {/* Termux Title & Connection Status Bar */}
+      <div className="flex items-center justify-between gap-3 border-b border-cyan-500/25 bg-[#05080e] px-3 py-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 text-cyan-300 shrink-0">
+            <Terminal size={15} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-display text-xs sm:text-sm font-bold tracking-widest text-cyan-200 whitespace-nowrap">
-                TERMUX
+              <span className="font-sans text-xs sm:text-sm font-semibold text-cyan-100 whitespace-nowrap">
+                Termux
               </span>
-              <span className="text-[11px] text-emerald-400 truncate max-w-[170px]">
+              <button
+                type="button"
+                onClick={() => setSubTab('api')}
+                title="Open Termux setup wizard"
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer shrink-0 ${
+                  effectiveConnectionStatus === 'connected'
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : effectiveConnectionStatus === 'needs-setup'
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                      : 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    effectiveConnectionStatus === 'connected'
+                      ? 'bg-emerald-400'
+                      : effectiveConnectionStatus === 'needs-setup'
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                  }`}
+                />
+                <span>
+                  {effectiveConnectionStatus === 'connected'
+                    ? 'Connected'
+                    : effectiveConnectionStatus === 'needs-setup'
+                      ? 'Setup needed'
+                      : 'Not linked'}
+                </span>
+              </button>
+              <span className="hidden sm:inline font-mono text-[11px] text-emerald-400 truncate max-w-[170px]">
                 {promptPath}
               </span>
             </div>
-            <div className="text-[10px] text-slate-400 truncate">
+            <div className="text-[11px] text-slate-400 truncate">
               {hostEnv?.hostMode === 'termux-host'
-                ? 'Native Termux Host Shell'
+                ? 'Native Termux host shell'
                 : termuxDiagnostics?.environment === 'android-apk'
-                  ? `Android APK Bridge · Termux ${termuxDiagnostics.termuxInstalled ? 'Linked' : 'Not Installed'}`
+                  ? `Android APK bridge · Termux ${termuxDiagnostics.termuxInstalled ? 'installed' : 'missing'}`
                   : detectedRuntimes.length > 0
                     ? detectedRuntimes.slice(0, 4).join(' · ')
-                    : 'Linux Shell Sandbox + Native Termux Bridge'}
+                    : 'Linux shell + native Termux bridge'}
             </div>
           </div>
         </div>
@@ -503,7 +573,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }`}
           >
             <Cpu size={10} />
-            <span>Termux:API</span>
+            <span>Setup &amp; API</span>
           </button>
           <button
             type="button"
@@ -515,7 +585,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }`}
           >
             <History size={10} />
-            <span className="tabular-nums">History ({installHistory.length + downloads.length})</span>
+            <span className="tabular-nums">History ({commandHistory.length})</span>
           </button>
         </div>
       </div>
@@ -797,20 +867,54 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       )}
 
+      {/* Saved Runnable Command Strip */}
+      {subTab === 'shell' && effectiveSavedCommands.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 bg-[#03060c] px-3 py-1.5 shrink-0">
+          <span className="text-[10px] font-medium text-slate-400 shrink-0">Saved:</span>
+          {effectiveSavedCommands.map((item) => (
+            <div
+              key={item.id}
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/25 bg-[#080f1c] px-2 py-1 text-[11px] shrink-0"
+            >
+              <button
+                type="button"
+                disabled={running || planning}
+                onClick={() => submitCommand(item.command)}
+                title={`Run ${item.command}`}
+                className="inline-flex items-center gap-1 font-medium text-cyan-200 hover:text-white disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <Play size={10} className="text-cyan-400 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+              {onDeleteSavedCommand && item.category === 'custom' && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteSavedCommand(item.id)}
+                  aria-label={`Delete saved command ${item.label}`}
+                  className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                >
+                  <X size={10} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Main Content Area */}
       {subTab === 'shell' ? (
         <div
           onClick={() => inputRef.current?.focus()}
-          className="flex-1 min-h-0 overflow-y-auto bg-[#000000] px-3 py-2.5 text-xs leading-relaxed space-y-1.5"
+          className="flex-1 min-h-0 overflow-y-auto bg-[#000000] px-3 py-2.5 text-xs font-mono leading-relaxed space-y-1.5"
         >
           {entries.length === 0 ? (
-            <div className="text-slate-300 space-y-2 py-1">
-              <div className="text-emerald-400 font-bold">Welcome to Termux (DARK MASK AI Edition)</div>
+            <div className="text-slate-300 space-y-2 py-1 font-sans">
+              <div className="text-emerald-400 font-semibold">Termux ready</div>
               <div className="text-[11px] text-slate-400">
-                Packages, Linux tools &amp; live terminal AI ready. Run real commands (<code className="text-cyan-300">ls</code>, <code className="text-cyan-300">pwd</code>, <code className="text-cyan-300">pkg search python</code>, <code className="text-cyan-300">termux-battery-status</code>) or tap the Mic to speak naturally.
+                Run real commands (<code className="font-mono text-cyan-300">ls</code>, <code className="font-mono text-cyan-300">test</code>, <code className="font-mono text-cyan-300">pkg search python</code>, <code className="font-mono text-cyan-300">termux-battery-status</code>) or tap a saved command above.
               </div>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {['pwd', 'ls', 'pkg search python', 'python3 --version', 'help'].map((ex) => (
+              <div className="flex flex-wrap gap-1.5 pt-1 font-mono">
+                {['pwd', 'ls', 'test', 'pkg search python', 'python3 --version', 'help'].map((ex) => (
                   <button
                     key={ex}
                     type="button"
@@ -818,7 +922,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                       e.stopPropagation();
                       submitCommand(ex);
                     }}
-                    className="rounded border border-white/15 bg-[#0a0f18] px-2 py-1 text-[10px] text-cyan-300 hover:border-cyan-400/50 cursor-pointer whitespace-nowrap"
+                    className="rounded-lg border border-white/15 bg-[#0a0f18] px-2.5 py-1 text-[10px] text-cyan-300 hover:border-cyan-400/50 cursor-pointer whitespace-nowrap"
                   >
                     $ {ex}
                   </button>
@@ -870,24 +974,47 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                   </div>
                 )}
 
-                {entry.kind === 'stderr' && onExplainError && (
-                  <button
-                    type="button"
-                    disabled={explainingId === entry.id}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      setExplainingId(entry.id);
-                      try {
-                        await onExplainError(entry);
-                      } finally {
-                        setExplainingId(null);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
-                  >
-                    <Sparkles size={10} />
-                    <span>{explainingId === entry.id ? 'Diagnosing...' : 'AI Explain & Fix'}</span>
-                  </button>
+                {entry.kind === 'stderr' && (onExplainError || onApplyErrorFix) && (
+                  <div className="flex flex-wrap items-center gap-1.5 font-sans">
+                    {onExplainError && (
+                      <button
+                        type="button"
+                        disabled={explainingId === entry.id}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setExplainingId(entry.id);
+                          try {
+                            await onExplainError(entry);
+                          } finally {
+                            setExplainingId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles size={11} />
+                        <span>{explainingId === entry.id ? 'Diagnosing...' : 'Diagnose error'}</span>
+                      </button>
+                    )}
+                    {onApplyErrorFix && (
+                      <button
+                        type="button"
+                        disabled={fixingId === entry.id}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setFixingId(entry.id);
+                          try {
+                            await onApplyErrorFix(entry);
+                          } finally {
+                            setFixingId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Wrench size={11} />
+                        <span>{fixingId === entry.id ? 'Applying...' : 'Apply fix'}</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ))
@@ -895,70 +1022,150 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <div ref={endRef} />
         </div>
       ) : subTab === 'api' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto bg-[#030508] px-3 py-2.5 text-xs space-y-3">
-          {/* Android com.termux + com.termux.api Bridge Diagnostics */}
-          <div className="rounded-xl border border-cyan-500/30 bg-[#070b12] p-3 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#030508] p-3 text-xs space-y-3">
+          {/* Interactive Termux Setup Wizard */}
+          <div className="rounded-2xl border border-cyan-500/30 bg-[#070b12] p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
-                <Cpu size={13} />
-                <span>Termux &amp; Termux:API Android Integration</span>
+              <div className="text-xs font-semibold text-cyan-200 flex items-center gap-2">
+                <Cpu size={14} className="text-cyan-400" />
+                <span>Termux bridge setup wizard</span>
               </div>
-              {onRequestTermuxPermission && !termuxDiagnostics?.runCommandPermissionGranted && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await onRequestTermuxPermission();
-                    setPermStatusText(
-                      res.granted
-                        ? 'RUN_COMMAND permission granted cleanly.'
-                        : 'Grant "Run commands in Termux environment" in Android App Settings.',
-                    );
-                  }}
-                  className="rounded-lg border border-emerald-400/55 bg-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-200 cursor-pointer whitespace-nowrap"
-                >
-                  Request RUN_COMMAND Permission
-                </button>
-              )}
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  effectiveConnectionStatus === 'connected'
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                    : effectiveConnectionStatus === 'needs-setup'
+                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                      : 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                {effectiveConnectionStatus === 'connected'
+                  ? 'Connected'
+                  : effectiveConnectionStatus === 'needs-setup'
+                    ? 'Needs setup'
+                    : 'Not installed'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-              <div className="rounded border border-white/10 bg-black/70 px-2.5 py-1.5">
-                <span className="text-slate-400">com.termux:</span>{' '}
-                <span className={termuxDiagnostics?.termuxInstalled ? 'text-emerald-300' : 'text-amber-300'}>
-                  {termuxDiagnostics?.termuxInstalled ? `Installed (${termuxDiagnostics.termuxVersion})` : 'Not detected in WebView'}
+            <div className="space-y-2 text-[11px]">
+              {/* Step 1 */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/70 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-100">1. Install Termux app</div>
+                  <div className="text-[10px] text-slate-400">
+                    Package <code className="font-mono text-cyan-300">com.termux</code> ({termuxDiagnostics?.termuxVersion || 'not detected'})
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 text-[10px] font-semibold ${
+                    termuxDiagnostics?.termuxInstalled ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {termuxDiagnostics?.termuxInstalled ? 'Ready' : 'Missing'}
                 </span>
               </div>
-              <div className="rounded border border-white/10 bg-black/70 px-2.5 py-1.5">
-                <span className="text-slate-400">com.termux.api:</span>{' '}
-                <span className={termuxDiagnostics?.termuxApiInstalled ? 'text-emerald-300' : 'text-amber-300'}>
-                  {termuxDiagnostics?.termuxApiInstalled ? `Installed (${termuxDiagnostics.termuxApiVersion})` : termuxDiagnostics?.termuxApiVersion || 'Not installed'}
-                </span>
+
+              {/* Step 2 */}
+              <div className="rounded-xl border border-white/10 bg-black/70 px-3 py-2 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-100">2. Enable external app commands</div>
+                    <div className="text-[10px] text-slate-400">
+                      Set <code className="font-mono text-cyan-300">allow-external-apps = true</code> inside Termux
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold ${
+                      termuxDiagnostics?.allowExternalAppsStatus === 'configured'
+                        ? 'text-emerald-400'
+                        : termuxDiagnostics?.allowExternalAppsStatus === 'blocked'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                    }`}
+                  >
+                    {termuxDiagnostics?.allowExternalAppsStatus === 'configured'
+                      ? 'Verified'
+                      : termuxDiagnostics?.allowExternalAppsStatus === 'blocked'
+                        ? 'Blocked'
+                        : 'Check needed'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#05080d] px-2.5 py-1.5">
+                  <code className="font-mono text-[10px] text-emerald-300 truncate">
+                    mkdir -p ~/.termux && echo &quot;allow-external-apps = true&quot; &gt;&gt; ~/.termux/termux.properties && termux-reload-settings
+                  </code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const cmd = 'mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings';
+                      try {
+                        await navigator.clipboard.writeText(cmd);
+                        setCopiedSetupCmd(true);
+                        setTimeout(() => setCopiedSetupCmd(false), 1600);
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-medium text-cyan-200 shrink-0 cursor-pointer"
+                  >
+                    <Copy size={10} />
+                    <span>{copiedSetupCmd ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
               </div>
-              <div className="rounded border border-white/10 bg-black/70 px-2.5 py-1.5">
-                <span className="text-slate-400">RUN_COMMAND Permission:</span>{' '}
-                <span className={termuxDiagnostics?.runCommandPermissionGranted ? 'text-emerald-300' : 'text-amber-300'}>
-                  {termuxDiagnostics?.runCommandPermissionGranted ? 'Granted' : 'Pending / Android APK only'}
-                </span>
-              </div>
-              <div className="rounded border border-white/10 bg-black/70 px-2.5 py-1.5">
-                <span className="text-slate-400">Arch / Platform:</span>{' '}
-                <span className="text-cyan-200">
-                  {termuxDiagnostics?.androidRelease || hostEnv?.platform || 'browser'}{' '}
-                  {termuxDiagnostics?.supportedAbis?.length ? `(${termuxDiagnostics.supportedAbis.join(', ')})` : ''}
-                </span>
+
+              {/* Step 3 */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/70 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-100">3. Grant RUN_COMMAND permission</div>
+                  <div className="text-[10px] text-slate-400">
+                    Allows DARK MASK AI to run real shell scripts in Android Termux
+                  </div>
+                </div>
+                {onRequestTermuxPermission && !termuxDiagnostics?.runCommandPermissionGranted ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await onRequestTermuxPermission();
+                      setPermStatusText(
+                        res.granted
+                          ? 'RUN_COMMAND permission granted cleanly.'
+                          : 'Grant "Run commands in Termux environment" in Android App Settings.',
+                      );
+                    }}
+                    className="rounded-lg border border-cyan-400/55 bg-cyan-500/20 px-2.5 py-1 text-[10px] font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Grant permission
+                  </button>
+                ) : (
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold ${
+                      termuxDiagnostics?.runCommandPermissionGranted ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {termuxDiagnostics?.runCommandPermissionGranted ? 'Granted' : 'Pending'}
+                  </span>
+                )}
               </div>
             </div>
 
             {permStatusText && (
-              <div className="text-[10px] text-cyan-300">{permStatusText}</div>
+              <div className="text-[11px] text-cyan-300">{permStatusText}</div>
             )}
 
-            <div className="rounded border border-white/10 bg-black p-2 text-[10px] text-slate-300 space-y-1">
-              <div className="text-cyan-300 font-semibold">Termux External Execution Config:</div>
-              <code className="block break-all text-emerald-300">
-                {termuxDiagnostics?.allowExternalAppsNote ||
-                  'mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings'}
-              </code>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="rounded-xl border border-white/10 bg-black/60 px-2.5 py-1.5">
+                <span className="text-slate-400">Termux:API:</span>{' '}
+                <span className={termuxDiagnostics?.termuxApiInstalled ? 'text-emerald-300' : 'text-amber-300'}>
+                  {termuxDiagnostics?.termuxApiInstalled ? `Installed (${termuxDiagnostics.termuxApiVersion})` : 'Optional'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-black/60 px-2.5 py-1.5">
+                <span className="text-slate-400">Arch / OS:</span>{' '}
+                <span className="text-cyan-200 font-mono text-[10px]">
+                  {termuxDiagnostics?.androidRelease || hostEnv?.platform || 'browser'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1056,11 +1263,63 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           </div>
         </div>
       ) : subTab === 'history' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto bg-[#030508] px-3 py-2.5 text-xs space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#030508] p-3 text-xs space-y-3">
+          {/* Clickable Command History */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <History size={12} className="text-cyan-400" />
+                <span>Command history ({commandHistory.length})</span>
+              </span>
+              <span className="text-[10px] text-slate-500">Tap any command to run again</span>
+            </div>
+            {commandHistory.length === 0 ? (
+              <p className="text-[11px] text-slate-500">No commands executed yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {[...commandHistory].reverse().slice(0, 30).map((cmdText, idx) => (
+                  <div
+                    key={`${cmdText}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070b12] px-3 py-2 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => submitCommand(cmdText)}
+                      className="min-w-0 flex-1 text-left font-mono text-cyan-200 hover:text-white truncate cursor-pointer"
+                    >
+                      $ {cmdText}
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInput(cmdText);
+                          setSubTab('shell');
+                          inputRef.current?.focus();
+                        }}
+                        className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => submitCommand(cmdText)}
+                        className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 cursor-pointer"
+                      >
+                        <Play size={10} />
+                        <span>Run</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
-              <Download size={11} />
-              <span className="tabular-nums">Package Verifications ({downloads.length})</span>
+            <div className="text-[11px] font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+              <Download size={12} className="text-cyan-400" />
+              <span className="tabular-nums">Package verifications ({downloads.length})</span>
             </div>
             {downloads.length === 0 ? (
               <p className="text-[11px] text-slate-500">No registry downloads triggered yet.</p>
@@ -1421,7 +1680,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         }}
         className="flex items-center gap-2 border-t border-cyan-500/20 bg-[#000000] px-3 py-2 shrink-0"
       >
-        <span className="text-xs font-bold text-emerald-400 shrink-0">
+        <span className="font-mono text-xs font-bold text-emerald-400 shrink-0">
           {aiMode ? 'AI$' : '$'}
         </span>
         <input
@@ -1435,15 +1694,26 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           aria-label="Terminal command input"
           placeholder={
             aiMode
-              ? 'Type shell command or ask AI (e.g. "Python install karo")...'
-              : 'Enter Linux command (ls, pkg search, python3, git)...'
+              ? 'Type shell command or ask AI...'
+              : 'Enter Linux command (ls, test, python3, git)...'
           }
-          className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-slate-500"
+          className="min-w-0 flex-1 bg-transparent font-mono text-xs text-white outline-none placeholder:text-slate-500"
         />
+        <button
+          type="button"
+          onClick={handleSaveCurrentCommand}
+          disabled={!input.trim() && commandHistory.length === 0}
+          title="Save command button"
+          aria-label="Save command"
+          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-[#0a0f18] px-2 text-[11px] font-medium text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <BookmarkPlus size={12} />
+          <span className="hidden sm:inline">Save</span>
+        </button>
         <button
           type="submit"
           disabled={!input.trim() || running || planning}
-          className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-400/55 bg-cyan-500/20 px-3 text-[11px] font-bold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+          className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-400/55 bg-cyan-500/20 px-3 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
         >
           <Play size={11} />
           <span>Run</span>

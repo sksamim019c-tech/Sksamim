@@ -95,6 +95,7 @@ import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSetting
 import { WhatsAppHubModal } from './WhatsAppHubModal';
 import { NeuralHudHome } from './NeuralHudHome';
 import { CodingStudio } from './coding/CodingStudio';
+import { classifyCodingIntent, detectCodingModeToggle } from './coding/codingModeRouter';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -444,6 +445,16 @@ export default function MobileApp() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
   const [showCodingStudio, setShowCodingStudio] = useState(false);
+  const [codingMode, setCodingMode] = useState(false);
+  const codingModeRef = useRef(false);
+  codingModeRef.current = codingMode;
+  const [pendingCodingPrompt, setPendingCodingPrompt] = useState<{
+    id: string;
+    text: string;
+    source: 'text' | 'voice';
+  } | null>(null);
+  const [codingSwitchHint, setCodingSwitchHint] = useState(false);
+  const codingSwitchPromptedRef = useRef(false);
   const [showDeviceDeck, setShowDeviceDeck] = useState(false);
   const [showWhatsAppHub, setShowWhatsAppHub] = useState(false);
   const [activeHomeTab, setActiveHomeTab] = useState<'home' | 'chat'>('home');
@@ -1876,6 +1887,30 @@ export default function MobileApp() {
 
       const liveActive = Boolean(liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected');
 
+      const modeToggle = detectCodingModeToggle(text);
+      if (modeToggle) {
+        setCodingMode(modeToggle.enabled);
+        setCodingSwitchHint(false);
+        setUserCaption('');
+        setModelCaption(modeToggle.confirmationText);
+        lastReplyRef.current = modeToggle.confirmationText;
+        appendMessageLog('user', text);
+        appendMessageLog('model', modeToggle.confirmationText);
+        setNoticeText(modeToggle.confirmationText);
+        if (modeToggle.enabled) {
+          if (liveState !== 'disconnected') stopVoice();
+          if (voiceInputActive) {
+            bridge?.stopVoiceInput?.();
+            setVoiceInputActive(false);
+          }
+          setShowCodingStudio(true);
+        }
+        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(modeToggle.confirmationText);
+        }
+        return;
+      }
+
       if (detectAlreadySubscribedProactive(text)) {
         awaitingSubscriptionRef.current = false;
         liveAwaitingSubRef.current = false;
@@ -1943,6 +1978,18 @@ export default function MobileApp() {
         }
       }
 
+      // 0b. When Coding mode is active, route every message/voice command directly to the coding agent
+      if (codingModeRef.current && !liveActive) {
+        appendMessageLog('user', text);
+        setPendingCodingPrompt({
+          id: crypto.randomUUID(),
+          text,
+          source: fromVoice ? 'voice' : 'text',
+        });
+        setShowCodingStudio(true);
+        return;
+      }
+
       // 1. Mobile Android actions (open app, YouTube, browser search, WhatsApp draft)
       const mobile = parseMobileAction(text);
       if (mobile) {
@@ -1982,6 +2029,29 @@ export default function MobileApp() {
           speakWithAssistantVoice(CREATOR_OWNER_RESPONSE);
         }
         return;
+      }
+
+      // 2b. Backup intent classifier when Coding mode is OFF
+      if (!codingModeRef.current && !liveActive) {
+        const codingIntent = classifyCodingIntent(text);
+        if (codingIntent.isCodingTask) {
+          appendMessageLog('user', text);
+          setPendingCodingPrompt({
+            id: crypto.randomUUID(),
+            text,
+            source: fromVoice ? 'voice' : 'text',
+          });
+          setShowCodingStudio(true);
+          if (!codingSwitchPromptedRef.current) {
+            codingSwitchPromptedRef.current = true;
+            setCodingSwitchHint(true);
+            const switchQuestion = 'Opened Coding Studio to build this — switch to Coding mode?';
+            setModelCaption(switchQuestion);
+            setNoticeText(switchQuestion);
+            appendMessageLog('model', switchQuestion);
+          }
+          return;
+        }
       }
 
       // 3. If Live voice session is open, route text into Live session
@@ -2105,7 +2175,7 @@ export default function MobileApp() {
       avatarSystemRef.current?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
       bridge.chat(text, reqId);
     },
-    [appendMessageLog, bridge, markSubscriptionStatus, openOwnerUrlOnce, recordTrace, runMobileActionWithPolicy, speakWithAssistantVoice, textBusy, updateExt],
+    [appendMessageLog, bridge, liveState, markSubscriptionStatus, openOwnerUrlOnce, recordTrace, runMobileActionWithPolicy, speakWithAssistantVoice, stopVoice, textBusy, updateExt, voiceInputActive],
   );
 
   sendTextPromptRef.current = sendTextPrompt;
@@ -2860,10 +2930,37 @@ export default function MobileApp() {
                   alt={BRAND_NAME}
                   className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-amber-400/50 shadow-sm"
                 />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 flex items-center gap-2">
                   <span className="block text-sm sm:text-base font-bold tracking-[0.06em] text-slate-900 dark:text-amber-50 font-display truncate">
                     {BRAND_NAME}
                   </span>
+                  {codingMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic();
+                        setShowCodingStudio(true);
+                      }}
+                      className="shrink-0 inline-flex items-center gap-1 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-medium text-cyan-700 dark:text-cyan-200 cursor-pointer"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                      Coding mode
+                    </button>
+                  )}
+                  {!codingMode && codingSwitchHint && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic();
+                        setCodingMode(true);
+                        setCodingSwitchHint(false);
+                        setShowCodingStudio(true);
+                      }}
+                      className="shrink-0 inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-700 dark:text-cyan-300 cursor-pointer"
+                    >
+                      Switch to Coding mode
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -4371,7 +4468,16 @@ export default function MobileApp() {
 
         {/* Dedicated Full-Screen AI Coding Studio */}
         {showCodingStudio && (
-          <CodingStudio onClose={() => setShowCodingStudio(false)} />
+          <CodingStudio
+            onClose={() => setShowCodingStudio(false)}
+            codingMode={codingMode}
+            onToggleCodingMode={(enabled) => {
+              setCodingMode(enabled);
+              setCodingSwitchHint(false);
+            }}
+            initialPrompt={pendingCodingPrompt}
+            onConsumeInitialPrompt={() => setPendingCodingPrompt(null)}
+          />
         )}
 
         {/* First-run Obsidian Security Keystore Gate (allows offline bypass too) */}

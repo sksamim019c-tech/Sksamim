@@ -1331,67 +1331,204 @@ export async function runTerminalCommand(
   }
 
   if (cmd === 'test') {
+    const jsHelperFiles = project.nodes.filter(
+      (n) =>
+        n.kind === 'file' &&
+        n.language === 'javascript' &&
+        !n.path.startsWith('dist/') &&
+        !/\.(test|spec)\.js$/i.test(n.path) &&
+        n.path !== 'sw.js',
+    );
     const testFiles = project.nodes.filter(
       (n) =>
         n.kind === 'file' &&
         n.language === 'javascript' &&
-        (/\.(test|spec)\.js$/i.test(n.path) || (n.content || '').includes('console.assert')),
+        (/\.(test|spec)\.js$/i.test(n.path) || (n.content || '').includes('console.assert') || (n.content || '').includes('assert.')),
     );
-    if (!testFiles.length) {
-      const files = project.nodes.filter((n) => n.kind === 'file');
-      let errs = 0;
-      const lines: string[] = [];
-      for (const f of files) {
-        const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text').filter(
-          (d) => d.severity === 'error',
-        );
-        if (diags.length) {
-          errs += diags.length;
-          lines.push(`FAIL  ${f.path}: ${diags[0].message}`);
-        } else {
-          lines.push(`SYNTAX OK  ${f.path} (static syntax check — no unit tests executed)`);
-        }
-      }
-      return {
-        nextCwd: cwd,
-        entries: [
-          {
-            kind: errs > 0 ? 'stderr' : 'success',
-            text: lines.join('\n') || 'No test files found. Create a *.test.js file to run JS unit tests.',
-            failedCommand: errs > 0 ? trimmed : undefined,
+
+    const runCodeSnippet = async (sourceCode: string): Promise<{ ok: boolean; logs: Array<{ kind: 'stdout' | 'stderr'; text: string }>; durationMs: number }> => {
+      const domPrelude = `
+        const __mockEl = () => ({
+          textContent: '',
+          innerHTML: '',
+          value: '',
+          style: {},
+          setAttribute: () => {},
+          getAttribute: () => 'dark',
+          addEventListener: () => {},
+          classList: { add: () => {}, remove: () => {}, toggle: () => {} }
+        });
+        const document = typeof globalThis.document !== 'undefined' ? globalThis.document : {
+          documentElement: __mockEl(),
+          getElementById: () => __mockEl(),
+          querySelector: () => __mockEl(),
+          querySelectorAll: () => [],
+          addEventListener: () => {},
+          createElement: () => __mockEl(),
+          body: __mockEl()
+        };
+        const window = typeof globalThis.window !== 'undefined' ? globalThis.window : {
+          addEventListener: () => {},
+          location: { href: 'http://localhost/' },
+          innerWidth: 390
+        };
+        const assert = {
+          _passed: 0,
+          strictEqual(a, b, msg) {
+            if (a !== b) throw new Error(msg || ('Expected ' + JSON.stringify(b) + ' but got ' + JSON.stringify(a)));
+            assert._passed += 1;
           },
-        ],
+          deepStrictEqual(a, b, msg) {
+            if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(msg || 'Deep equality assertion failed');
+            assert._passed += 1;
+          },
+          ok(v, msg) {
+            if (!v) throw new Error(msg || 'Assertion failed');
+            assert._passed += 1;
+          }
+        };
+      `;
+      const combined = `${domPrelude}\n${sourceCode}\nif (assert._passed > 0) { console.log('Assertions passed: ' + assert._passed); }`;
+
+      if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined') {
+        const runner = executeJavaScriptIsolated(combined);
+        onSpawnWorkerAbort?.(runner.abort);
+        const out = await runner.promise;
+        onSpawnWorkerAbort?.(null);
+        return out;
+      }
+
+      // Direct sandboxed function evaluation fallback for non-Worker unit test environments
+      const t0 = Date.now();
+      const logs: Array<{ kind: 'stdout' | 'stderr'; text: string }> = [];
+      const mockConsole = {
+        log: (...a: unknown[]) => logs.push({ kind: 'stdout', text: a.map(String).join(' ') }),
+        info: (...a: unknown[]) => logs.push({ kind: 'stdout', text: a.map(String).join(' ') }),
+        warn: (...a: unknown[]) => logs.push({ kind: 'stderr', text: a.map(String).join(' ') }),
+        error: (...a: unknown[]) => logs.push({ kind: 'stderr', text: a.map(String).join(' ') }),
+        assert: (cond: unknown, msg?: string) => {
+          if (!cond) throw new Error(msg || 'console.assert failed');
+        },
       };
-    }
+      try {
+        const fn = new Function('console', `"use strict";\n${combined}`);
+        fn(mockConsole);
+        return { ok: true, logs, durationMs: Math.max(1, Date.now() - t0) };
+      } catch (err: any) {
+        logs.push({ kind: 'stderr', text: err?.message || String(err) });
+        return { ok: false, logs, durationMs: Math.max(1, Date.now() - t0) };
+      }
+    };
 
     const outEntries: Array<Omit<TerminalEntry, 'id' | 'at' | 'cwd'>> = [];
-    let failed = 0;
-    for (const tf of testFiles) {
-      const wrapped = `
-        const assert = {
-          strictEqual(a, b, msg) { if (a !== b) throw new Error(msg || ('Expected ' + JSON.stringify(b) + ' but got ' + JSON.stringify(a))); },
-          ok(v, msg) { if (!v) throw new Error(msg || 'Assertion failed'); }
-        };
-        ${tf.content || ''}
-      `;
-      const runner = executeJavaScriptIsolated(wrapped);
-      onSpawnWorkerAbort?.(runner.abort);
-      const outcome = await runner.promise;
-      onSpawnWorkerAbort?.(null);
-      for (const log of outcome.logs) {
-        outEntries.push({ kind: log.kind, text: log.text });
+    let passedCount = 0;
+    let failedCount = 0;
+
+    // 1. Real HTML/CSS/JSON structural & reference smoke checks
+    const htmlFiles = project.nodes.filter((n) => n.kind === 'file' && (n.path.endsWith('.html') || n.path.endsWith('.htm')) && !n.path.startsWith('dist/'));
+    const allFilePaths = new Set(project.nodes.filter((n) => n.kind === 'file').map((n) => n.path));
+    for (const hf of htmlFiles) {
+      const html = hf.content || '';
+      const diags = analyzeCodeDiagnostics(html, 'html').filter((d) => d.severity === 'error');
+      const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(html);
+      const hasTitle = /<title>[^<]+<\/title>/i.test(html);
+      const brokenRefs: string[] = [];
+      const refRe = /(?:src|href)=["']([^"':#?]+)["']/gi;
+      let rm: RegExpExecArray | null;
+      while ((rm = refRe.exec(html)) !== null) {
+        const refPath = rm[1].replace(/^\.\//, '');
+        if (!refPath.startsWith('http') && !allFilePaths.has(refPath)) {
+          brokenRefs.push(refPath);
+        }
       }
-      if (!outcome.ok) failed += 1;
-      outEntries.push({
-        kind: outcome.ok ? 'success' : 'stderr',
-        text: `${outcome.ok ? 'PASS' : 'FAIL'}  ${tf.path} (${outcome.durationMs}ms)`,
-        failedCommand: outcome.ok ? undefined : trimmed,
-      });
+      if (diags.length || !hasViewport || !hasTitle || brokenRefs.length) {
+        failedCount += 1;
+        const reasons = [
+          ...diags.map((d) => `line ${d.line}: ${d.message}`),
+          ...(!hasViewport ? ['missing responsive viewport meta'] : []),
+          ...(!hasTitle ? ['missing <title>'] : []),
+          ...(brokenRefs.length ? [`missing linked asset(s): ${brokenRefs.join(', ')}`] : []),
+        ];
+        outEntries.push({ kind: 'stderr', text: `FAIL  ${hf.path} — ${reasons.join('; ')}`, failedCommand: trimmed });
+      } else {
+        passedCount += 1;
+        outEntries.push({ kind: 'success', text: `PASS  ${hf.path} (HTML structure, meta & asset links verified)` });
+      }
     }
-    if (failed > 0) {
-      outEntries.push({ kind: 'stderr', text: `${failed} test file(s) failed.`, failedCommand: trimmed });
+
+    // 2. Real JS unit tests OR runtime execution smoke test over app scripts
+    if (testFiles.length > 0) {
+      const sharedLibs = jsHelperFiles.map((h) => `/* ${h.path} */\n${h.content || ''}`).join('\n\n');
+      for (const tf of testFiles) {
+        const outcome = await runCodeSnippet(`${sharedLibs}\n\n/* ${tf.path} */\n${tf.content || ''}`);
+        for (const log of outcome.logs) {
+          outEntries.push({ kind: log.kind, text: log.text });
+        }
+        if (!outcome.ok) {
+          failedCount += 1;
+          outEntries.push({
+            kind: 'stderr',
+            text: `FAIL  ${tf.path} (${outcome.durationMs}ms)`,
+            failedCommand: trimmed,
+          });
+        } else {
+          passedCount += 1;
+          outEntries.push({
+            kind: 'success',
+            text: `PASS  ${tf.path} (${outcome.durationMs}ms)`,
+          });
+        }
+      }
+    } else if (jsHelperFiles.length > 0) {
+      for (const jf of jsHelperFiles) {
+        const outcome = await runCodeSnippet(jf.content || '');
+        for (const log of outcome.logs) {
+          outEntries.push({ kind: log.kind, text: log.text });
+        }
+        if (!outcome.ok) {
+          failedCount += 1;
+          outEntries.push({
+            kind: 'stderr',
+            text: `FAIL  ${jf.path} runtime smoke test (${outcome.durationMs}ms)`,
+            failedCommand: trimmed,
+          });
+        } else {
+          passedCount += 1;
+          outEntries.push({
+            kind: 'success',
+            text: `PASS  ${jf.path} runtime smoke check (${outcome.durationMs}ms)`,
+          });
+        }
+      }
     }
-    return { nextCwd: cwd, entries: outEntries };
+
+    // 3. Validate remaining non-HTML/non-JS source files (JSON/CSS/Python/Kotlin/Java/C/C++)
+    const otherFiles = project.nodes.filter(
+      (n) =>
+        n.kind === 'file' &&
+        !n.path.startsWith('dist/') &&
+        n.language !== 'html' &&
+        n.language !== 'javascript' &&
+        n.language !== 'markdown' &&
+        n.language !== 'text',
+    );
+    for (const f of otherFiles) {
+      const diags = analyzeCodeDiagnostics(f.content || '', f.language || 'text').filter((d) => d.severity === 'error');
+      if (diags.length) {
+        failedCount += 1;
+        outEntries.push({ kind: 'stderr', text: `FAIL  ${f.path}:${diags[0].line} — ${diags[0].message}`, failedCommand: trimmed });
+      } else {
+        passedCount += 1;
+        outEntries.push({ kind: 'success', text: `PASS  ${f.path} (validated)` });
+      }
+    }
+
+    outEntries.push({
+      kind: failedCount > 0 ? 'stderr' : 'info',
+      text: `Test summary: ${passedCount} passed, ${failedCount} failed.`,
+      failedCommand: failedCount > 0 ? trimmed : undefined,
+    });
+    return { nextCwd: cwd, exitCode: failedCount > 0 ? 1 : 0, entries: outEntries };
   }
 
   return {

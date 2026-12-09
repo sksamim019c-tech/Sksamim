@@ -514,8 +514,12 @@ export async function executeOfficeWorkspaceAction(
     if (operation === 'create_project') {
       const allowedTemplates: ProjectTemplateId[] = [
         'web-app',
+        'landing-page',
         'portfolio-site',
         'admin-dashboard',
+        'pwa-app',
+        'game-app',
+        'api-app',
         'management-system',
         'login-system',
         'kotlin-android',

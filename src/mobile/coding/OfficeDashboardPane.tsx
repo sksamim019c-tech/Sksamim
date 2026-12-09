@@ -73,33 +73,57 @@ const STARTER_CARDS: Array<{
   defaultName: string;
 }> = [
   {
+    template: 'landing-page',
+    title: 'Landing page',
+    desc: 'Responsive conversion-ready hero, feature grid, pricing, SEO tags, dark/light toggle & tested interactions.',
+    defaultName: 'Product Landing Page',
+  },
+  {
     template: 'admin-dashboard',
-    title: 'Cyber Admin Dashboard',
-    desc: 'Futuristic obsidian & cyan operations dashboard with live charts, audit logs, and role controls.',
-    defaultName: 'Cyber Admin Dashboard',
+    title: 'Admin dashboard',
+    desc: 'Operations dashboard with metrics, interactive charts, search filters, audit logs, and SQL schema.',
+    defaultName: 'Operations Admin Dashboard',
+  },
+  {
+    template: 'pwa-app',
+    title: 'Installable PWA app',
+    desc: 'Offline-capable Progressive Web App with manifest.json, service worker sw.js, and unit tests.',
+    defaultName: 'My PWA App',
+  },
+  {
+    template: 'game-app',
+    title: 'Interactive HTML5 game',
+    desc: 'Smooth arcade canvas game with touch controls, local high score, audio feedback & unit tests.',
+    defaultName: 'Cyber Pulse Game',
+  },
+  {
+    template: 'api-app',
+    title: 'REST API playground',
+    desc: 'Endpoint tester with request builder, schema validation, live JSON response inspector & tests.',
+    defaultName: 'API Explorer App',
   },
   {
     template: 'management-system',
-    title: 'Management System',
+    title: 'Management system',
     desc: 'Interactive task & inventory tracker with SQL schema, local persistence, and live filters.',
     defaultName: 'Ops Management System',
   },
   {
     template: 'login-system',
-    title: 'Secure Auth Portal',
-    desc: 'Cyber authentication portal with validation, session token preview, and auth SQL schema.',
-    defaultName: 'Cyber Auth Portal',
+    title: 'Secure auth portal',
+    desc: 'Authentication portal with validation, session preview, and auth SQL schema.',
+    defaultName: 'Auth Portal',
   },
   {
     template: 'portfolio-site',
-    title: 'Personal Website',
+    title: 'Personal website',
     desc: 'Responsive multi-section creator portfolio with filterable grid & contact form.',
     defaultName: 'My Personal Website',
   },
   {
     template: 'web-app',
-    title: 'Web App Starter',
-    desc: 'Interactive HTML5, CSS3 & modular JavaScript workspace with Live Preview.',
+    title: 'Web app starter',
+    desc: 'Interactive HTML5, CSS3 & modular JavaScript workspace with live preview and unit tests.',
     defaultName: 'Interactive Web App',
   },
   {
@@ -219,15 +243,15 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
       : 'idle';
 
   return (
-    <div className="cyber-panel-enter h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 p-3 sm:p-6">
+    <div className="cyber-panel-enter h-full min-h-0 overflow-y-auto bg-slate-50 dark:bg-[#040710] text-slate-900 dark:text-slate-100 p-3 sm:p-6 font-sans">
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Workspace Hero Header + 3D Cyber Neural Core */}
         <section className="rounded-2xl border border-slate-200 dark:border-cyan-500/25 bg-white dark:bg-[#060b16] p-4 sm:p-5 space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
             <div className={`${showCyberStage ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3 min-w-0`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-700 dark:text-cyan-400">
-                  DARK MASK AI · 3D CYBER CODING STUDIO
+                <div className="text-[11px] font-semibold text-cyan-700 dark:text-cyan-400">
+                  DARK MASK AI · Coding Studio
                 </div>
                 <button
                   type="button"
@@ -328,25 +352,25 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
           <button
             type="button"
             onClick={() => onNavigateSection('ide')}
-            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
+            className="cyber-card-hover rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3 text-left hover:border-cyan-500/45 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span>SOURCE FILES</span>
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span>Source files</span>
               <FileCode2 size={14} className="text-cyan-500" />
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">{stats.filesCount}</div>
             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Click to open Code IDE
+              Open code editor
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigateSection('debugger')}
-            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
+            className="cyber-card-hover rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3 text-left hover:border-cyan-500/45 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span>DIAGNOSTICS</span>
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span>Diagnostics</span>
               <AlertTriangle
                 size={14}
                 className={stats.errors > 0 ? 'text-rose-500' : 'text-emerald-500'}
@@ -356,39 +380,39 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
               {stats.errors} <span className="text-sm font-normal text-slate-500">/ {stats.warnings} warn</span>
             </div>
             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Open cross-file Debugger
+              Open debugger
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigateSection('packages')}
-            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
+            className="cyber-card-hover rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3 text-left hover:border-cyan-500/45 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span>DEPENDENCIES</span>
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span>Dependencies</span>
               <Package size={14} className="text-cyan-500" />
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">{stats.packagesCount}</div>
             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Manage npm / pip packages
+              Manage npm &amp; pip packages
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigateSection('preview')}
-            className="cyber-card-hover rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3.5 text-left hover:border-cyan-500/45 cursor-pointer"
+            className="cyber-card-hover rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070c17] p-3 text-left hover:border-cyan-500/45 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span>RUNTIME LOGS</span>
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span>Runtime logs</span>
               <Globe size={14} className={stats.runtimeErrors > 0 ? 'text-rose-500' : 'text-emerald-500'} />
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums">
               {runtimeLogs.length} <span className="text-sm font-normal text-slate-500">({stats.runtimeErrors} err)</span>
             </div>
             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Inspect Live Website Preview
+              Inspect live preview
             </div>
           </button>
         </section>
@@ -628,10 +652,10 @@ export const OfficeDashboardPane: React.FC<OfficeDashboardPaneProps> = ({
         </div>
 
         {/* Starter Templates Grid */}
-        <section className="space-y-2.5">
+        <section className="space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              1-Click New Project Templates
+            <h3 className="font-sans text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Starter templates
             </h3>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

@@ -215,6 +215,7 @@ public class MainActivity extends Activity {
   private volatile MediaPlayer activeMediaPlayer;
   private volatile HttpsURLConnection activeTtsConnection;
   private volatile boolean foreground;
+  private volatile String allowExternalAppsStatus = "unknown";
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
   private final ExecutorService codingNetwork = Executors.newSingleThreadExecutor();
@@ -1744,6 +1745,7 @@ public class MainActivity extends Activity {
         info.put("termuxInstalled", termuxInstalled);
         info.put("termuxApiInstalled", apiInstalled);
         info.put("runCommandPermissionGranted", hasRunPerm);
+        info.put("allowExternalAppsStatus", allowExternalAppsStatus);
         info.put("androidSdk", Build.VERSION.SDK_INT);
         info.put("androidRelease", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
         info.put("supportedAbis", new JSONArray(Arrays.asList(Build.SUPPORTED_ABIS)));
@@ -2005,6 +2007,7 @@ public class MainActivity extends Activity {
       try { getPackageManager().getPackageInfo("com.termux.api", 0); apiInstalled = true; } catch (Exception ignored) {}
       info.put("termuxApiInstalled", apiInstalled);
       info.put("runCommandPermissionGranted", hasRunPerm);
+      info.put("allowExternalAppsStatus", allowExternalAppsStatus);
     } catch (Exception ignored) {}
     return info;
   }
@@ -2060,10 +2063,12 @@ public class MainActivity extends Activity {
       }
       if (Build.VERSION.SDK_INT >= 26) startForegroundService(runIntent);
       else startService(runIntent);
+      allowExternalAppsStatus = "configured";
       emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", captureInBackground ? "RUN_COMMAND_BG" : "RUN_COMMAND_UI",
         "message", "Executing " + binaryPath + " via Termux RunCommandService..."));
       return true;
     } catch (SecurityException secEx) {
+      allowExternalAppsStatus = "blocked";
       emit(json("type", "termux-exec-result", "id", id, "ok", false, "exitCode", 126, "stdout", "",
         "stderr", "Termux blocked direct RUN_COMMAND. Ensure allow-external-apps=true in ~/.termux/termux.properties and permission RUN_COMMAND is granted."));
       return false;
@@ -2120,12 +2125,14 @@ public class MainActivity extends Activity {
           }
           if (Build.VERSION.SDK_INT >= 26) startForegroundService(runIntent);
           else startService(runIntent);
+          allowExternalAppsStatus = "configured";
           emit(json("type", "termux-exec-status", "id", id, "ok", true, "installed", true, "mode", captureInBackground ? "RUN_COMMAND_BG" : "RUN_COMMAND_UI",
             "message", captureInBackground
               ? "Executing command inside Android Termux RunCommandService (awaiting output)..."
               : "Dispatched command to Termux RunCommandService (also copied to clipboard)."));
           return true;
         } catch (SecurityException secEx) {
+          allowExternalAppsStatus = "blocked";
           emit(json("type", "termux-exec-status", "id", id, "ok", false, "installed", true, "fallbackOpened", true,
             "message", "Termux blocked direct RUN_COMMAND (enable allow-external-apps=true in ~/.termux/termux.properties). Command copied to clipboard and Termux opened."));
         } catch (Exception runEx) {

@@ -180,12 +180,12 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 select-none">
+    <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 font-sans select-none">
       {/* Project Switcher */}
-      <div className="border-b border-slate-200 dark:border-white/10 p-2.5 space-y-2 shrink-0">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-            Workspace Project
+      <div className="border-b border-slate-200 dark:border-white/10 p-3 space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Workspace project
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -292,11 +292,15 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               value={newProjTemplate}
               onChange={(e) => setNewProjTemplate(e.target.value as ProjectTemplateId)}
               aria-label="Project template"
-              className="w-full rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 px-2 py-1.5 text-xs outline-none"
+              className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 px-2.5 py-1.5 text-xs outline-none"
             >
               <option value="web-app">HTML / CSS / JS Web App</option>
+              <option value="landing-page">Modern Landing Page</option>
               <option value="portfolio-site">Personal Website (Portfolio)</option>
-              <option value="admin-dashboard">Cyber Admin Dashboard</option>
+              <option value="admin-dashboard">Operations Admin Dashboard</option>
+              <option value="pwa-app">Installable PWA App</option>
+              <option value="game-app">Interactive HTML5 Game</option>
+              <option value="api-app">REST API Explorer App</option>
               <option value="management-system">Inventory &amp; Ops Management</option>
               <option value="login-system">Secure Auth &amp; Login System</option>
               <option value="kotlin-android">Kotlin Android Module</option>
@@ -352,8 +356,8 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       </div>
 
       {/* File Operations Bar */}
-      <div className="flex items-center justify-between gap-1 border-b border-slate-200 dark:border-white/10 px-2.5 py-1.5 shrink-0">
-        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-3 py-1.5 shrink-0">
+        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
           Files
         </span>
         <div className="flex items-center gap-1">
@@ -617,15 +621,17 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               </div>
 
               {confirmDeletePath === node.path && (
-                <div className="mx-2 my-1 flex items-center justify-between gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px]">
-                  <span className="truncate text-rose-700 dark:text-rose-200">Delete {node.name}?</span>
+                <div className="mx-2 my-1 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px]">
+                  <span className="truncate text-rose-700 dark:text-rose-200">
+                    Delete &ldquo;{node.name}&rdquo;? This cannot be undone easily.
+                  </span>
                   <div className="flex gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => setConfirmDeletePath(null)}
-                      className="text-slate-500 cursor-pointer"
+                      className="rounded px-1.5 py-0.5 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
                     >
-                      No
+                      Cancel
                     </button>
                     <button
                       type="button"
@@ -633,9 +639,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                         setConfirmDeletePath(null);
                         onDeleteNode(node.path);
                       }}
-                      className="font-semibold text-rose-600 dark:text-rose-300 cursor-pointer"
+                      className="rounded bg-rose-600 px-2 py-0.5 font-semibold text-white cursor-pointer"
                     >
-                      Yes
+                      Delete
                     </button>
                   </div>
                 </div>
@@ -707,9 +713,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 
       {/* Recent Projects History */}
       {recentProjects.length > 1 && (
-        <div className="border-t border-slate-200 dark:border-white/10 p-2 shrink-0">
-          <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-1">
-            Recent Projects
+        <div className="border-t border-slate-200 dark:border-white/10 p-2.5 shrink-0">
+          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+            Recent projects
           </div>
           <div className="flex flex-wrap gap-1">
             {recentProjects.slice(0, 4).map((rp) => (

@@ -68,11 +68,13 @@ export const TERMUX_API_TOOLS: TermuxApiToolSpec[] = [
 
 export interface TermuxBridgeDiagnostics {
   environment: 'android-apk' | 'server-host' | 'browser-only';
+  connectionStatus: 'connected' | 'needs-setup' | 'unavailable';
   termuxInstalled: boolean;
   termuxVersion: string;
   termuxApiInstalled: boolean;
   termuxApiVersion: string;
   runCommandPermissionGranted: boolean;
+  allowExternalAppsStatus: 'configured' | 'blocked' | 'unknown';
   androidSdk: number;
   androidRelease: string;
   supportedAbis: string[];
@@ -167,13 +169,25 @@ export function readTermuxBridgeDiagnostics(hostEnv: HostToolchainStatus | null)
     }
     const termuxInstalled = Boolean(rawInfo.termuxInstalled ?? bridge.isTermuxInstalled?.());
     const termuxApiInstalled = Boolean(rawInfo.termuxApiInstalled ?? bridge.isTermuxApiInstalled?.());
+    const runCommandPermissionGranted = Boolean(rawInfo.runCommandPermissionGranted);
+    const rawExtStatus = String(rawInfo.allowExternalAppsStatus || 'unknown');
+    const allowExternalAppsStatus: TermuxBridgeDiagnostics['allowExternalAppsStatus'] =
+      rawExtStatus === 'configured' || rawExtStatus === 'blocked' ? rawExtStatus : 'unknown';
+    const connectionStatus: TermuxBridgeDiagnostics['connectionStatus'] =
+      !termuxInstalled
+        ? 'unavailable'
+        : runCommandPermissionGranted && allowExternalAppsStatus !== 'blocked'
+          ? 'connected'
+          : 'needs-setup';
     return {
       environment: 'android-apk',
+      connectionStatus,
       termuxInstalled,
       termuxVersion: String(rawInfo.termuxVersion || (termuxInstalled ? 'installed' : 'not installed')),
       termuxApiInstalled,
       termuxApiVersion: String(rawInfo.termuxApiVersion || (termuxApiInstalled ? 'installed' : 'not installed')),
-      runCommandPermissionGranted: Boolean(rawInfo.runCommandPermissionGranted),
+      runCommandPermissionGranted,
+      allowExternalAppsStatus,
       androidSdk: Number(rawInfo.androidSdk || 0),
       androidRelease: String(rawInfo.androidRelease || 'Android'),
       supportedAbis: Array.isArray(rawInfo.supportedAbis) ? rawInfo.supportedAbis.map(String) : ['arm64-v8a'],
@@ -185,11 +199,13 @@ export function readTermuxBridgeDiagnostics(hostEnv: HostToolchainStatus | null)
 
   return {
     environment: hostEnv ? 'server-host' : 'browser-only',
+    connectionStatus: hostEnv?.hostMode === 'termux-host' ? 'connected' : hostEnv ? 'needs-setup' : 'unavailable',
     termuxInstalled: hostEnv?.hostMode === 'termux-host',
     termuxVersion: hostEnv?.tools?.pkg?.available ? hostEnv.tools.pkg.version : 'host-linux',
     termuxApiInstalled: false,
     termuxApiVersion: 'Android APK only',
     runCommandPermissionGranted: hostEnv?.hostMode === 'termux-host',
+    allowExternalAppsStatus: hostEnv?.hostMode === 'termux-host' ? 'configured' : 'unknown',
     androidSdk: 0,
     androidRelease: hostEnv ? `${hostEnv.platform}/${hostEnv.arch}` : 'browser',
     supportedAbis: hostEnv ? [hostEnv.arch] : [],

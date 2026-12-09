@@ -148,9 +148,11 @@ test('Server Termux endpoints, Android Java 8 bridge, and UI state machine hooks
   assert.ok(manifestXml.includes('com.termux'));
 
   const terminalPaneSource = fs.readFileSync(path.resolve('src/mobile/coding/TerminalPane.tsx'), 'utf8');
-  assert.ok(terminalPaneSource.includes('History ({installHistory.length + downloads.length})'));
+  assert.ok(terminalPaneSource.includes('History ({commandHistory.length})'));
+  assert.ok(terminalPaneSource.includes('Execution History ({installHistory.length})'));
   assert.ok(terminalPaneSource.includes('Toolchains'));
-  assert.ok(terminalPaneSource.includes("'AI Explain & Fix'"));
+  assert.ok(terminalPaneSource.includes('Diagnose error'));
+  assert.ok(terminalPaneSource.includes('Apply fix'));
   assert.ok(terminalPaneSource.includes('Run in Termux'));
 
   const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');

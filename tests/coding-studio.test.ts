@@ -306,16 +306,18 @@ test('3D Cyber AI Coding Studio shell, WhatsApp-style bottom dock, 3D metallic c
   assert.ok(studioSource.includes('DebuggerPane'));
   assert.ok(studioSource.includes('PackagesAndBuildPane'));
 
-  for (const label of ['TEST', 'RUN', 'EDIT', 'FIX', 'BUILD', 'DOWNLOAD']) {
+  for (const label of ['Run', 'Test', 'Fix', 'Download']) {
     assert.ok(studioSource.includes(`<span>${label}</span>`), `Studio missing ${label}`);
-    assert.ok(previewSource.includes(`<span>${label}</span>`), `Preview toolbar missing ${label}`);
   }
-  for (const dockLabel of ['RUN', 'TEST', 'FIX', 'VOICE', 'CONTROLS']) {
+  for (const previewLabel of ['Phone', 'Tablet', 'Desktop', 'Run', 'Test']) {
+    assert.ok(previewSource.includes(previewLabel), `Preview toolbar missing ${previewLabel}`);
+  }
+  for (const dockLabel of ['Run', 'Test', 'Fix', 'Voice', 'More']) {
     assert.ok(studioSource.includes(`<span>${dockLabel}</span>`), `Bottom dock missing ${dockLabel}`);
   }
   assert.ok(studioSource.includes("callState === 'listening' || callState === 'speaking'"));
-  assert.ok(studioSource.includes("'CALLING...'"));
-  assert.ok(studioSource.includes("'LIVE CALL'"));
+  assert.ok(studioSource.includes('Call (${formatCallDuration(callSeconds)})'));
+  assert.ok(studioSource.includes("'Live call'"));
   assert.ok(editorSource.includes('kotlinLanguage'));
   assert.ok(editorSource.includes('onSaveProject'));
   assert.ok(editorSource.includes('onQuickAiPrompt'));

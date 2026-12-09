@@ -195,19 +195,42 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   };
 
   const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.text || '';
+  const micStatusLabel = voiceListening
+    ? 'Listening'
+    : busy || voicePhase === 'processing' || voicePhase === 'understanding' || voicePhase === 'generating'
+      ? 'Thinking'
+      : voiceSpeaking || voicePhase === 'speaking'
+        ? 'Speaking'
+        : 'Idle';
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100">
+    <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 font-sans">
       {/* Assistant Header */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] px-3 py-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
           <div className="min-w-0">
-            <div className="text-xs font-semibold truncate">AI Coding Assistant</div>
-            <div className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 truncate">
-              {voicePhase !== 'idle'
-                ? `Voice: ${voicePhase.toUpperCase()}`
-                : '3D Cyber Code & Voice Engineer'}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold truncate">AI Coding Assistant</span>
+              <span
+                aria-label={`Voice status: ${micStatusLabel}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shrink-0 ${
+                  micStatusLabel === 'Listening'
+                    ? 'border-rose-500/45 bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                    : micStatusLabel === 'Thinking'
+                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : micStatusLabel === 'Speaking'
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                }`}
+              >
+                {micStatusLabel}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {voiceSettings.voiceInputMode === 'continuous' || voiceSettings.continuousLoop
+                ? 'Continuous voice loop · Senior builder'
+                : 'Push-to-talk · Senior builder'}
             </div>
           </div>
         </div>
@@ -281,8 +304,8 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
       {showVoiceSettings && (
         <div className="cyber-panel-enter border-b border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#0b1220] p-3 text-xs space-y-2.5 shrink-0">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
-              Coding Voice &amp; Noise Filter Settings
+            <span className="font-sans text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+              Voice and noise filter settings
             </span>
             <select
               aria-label="Coding Voice Recognition Language"
@@ -368,15 +391,15 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
       )}
 
       {/* Quick Coding Prompts */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-white/10 px-2.5 py-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-200 dark:border-white/10 px-3 py-2 font-sans shrink-0">
         {hasDiagnostics && (
           <button
             type="button"
             onClick={onRunQuickFix}
             disabled={busy}
-            className="cyber-3d-btn cyber-3d-amber-active inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 shrink-0 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-amber-active inline-flex items-center gap-1 rounded-xl border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0 cursor-pointer"
           >
-            Fix Errors
+            Fix errors
           </button>
         )}
         {onRunResearch && (
@@ -387,7 +410,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
               const q = input.trim() || lastUserPrompt || 'Best practices and up-to-date docs for this project stack';
               onRunResearch(q);
             }}
-            className="cyber-3d-btn inline-flex items-center gap-1 rounded-md border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[10px] font-mono font-semibold text-indigo-700 dark:text-indigo-200 shrink-0 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn inline-flex items-center gap-1 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 py-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-200 shrink-0 disabled:opacity-40 cursor-pointer"
           >
             {researchLoading ? <Loader2 size={10} className="animate-spin" /> : <Globe size={10} />}
             <span>Research</span>
@@ -404,7 +427,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
                 'text',
               )
             }
-            className="cyber-3d-btn rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2 py-1 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 shrink-0 disabled:opacity-40 cursor-pointer"
+            className="cyber-3d-btn rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-500/40 shrink-0 disabled:opacity-40 cursor-pointer"
           >
             {qa.label}
           </button>
@@ -482,8 +505,8 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
                     : 'mr-2 border-slate-200 dark:border-white/10 bg-white dark:bg-[#0c1322] text-slate-800 dark:text-slate-100'
               }`}
             >
-              <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                <span className="uppercase font-semibold">
+              <div className="mb-1.5 flex items-center justify-between gap-2 font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-semibold">
                   {isUser ? (msg.source === 'voice' ? 'You (Voice)' : 'You') : 'Coding AI'}
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -571,15 +594,15 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           const activeFileTag = fileMatches.length ? fileMatches[fileMatches.length - 1][1] : null;
           const lineCount = streamingText.split('\n').length;
           return (
-            <div className="mr-2 rounded-xl border border-cyan-500/35 bg-white dark:bg-[#0c1322] p-3 text-xs leading-relaxed">
-              <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-mono text-cyan-600 dark:text-cyan-300">
-                <span className="inline-flex items-center gap-1.5">
+            <div className="mr-2 rounded-2xl border border-cyan-500/35 bg-white dark:bg-[#0c1322] p-3 text-xs leading-relaxed">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-cyan-600 dark:text-cyan-300">
+                <span className="inline-flex items-center gap-1.5 font-medium">
                   <Loader2 size={11} className="animate-spin" />
-                  <span>{activeFileTag ? `Writing ${activeFileTag}...` : 'STREAMING CODE...'}</span>
+                  <span>{activeFileTag ? `Writing ${activeFileTag}...` : 'Writing code...'}</span>
                 </span>
-                <span className="tabular-nums text-slate-500 dark:text-slate-400">{lineCount} lines</span>
+                <span className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">{lineCount} lines</span>
               </div>
-              <div className="whitespace-pre-wrap break-words">{streamingText}</div>
+              <div className="whitespace-pre-wrap break-words font-mono text-[11px]">{streamingText}</div>
             </div>
           );
         })()}

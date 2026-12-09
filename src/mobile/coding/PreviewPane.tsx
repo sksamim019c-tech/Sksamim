@@ -14,6 +14,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Smartphone,
+  Tablet,
   TerminalSquare,
   TestTube2,
   Wrench,
@@ -46,7 +47,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onClearConsole,
   onQuickAction,
 }) => {
-  const [viewportMode, setViewportMode] = useState<'desktop' | 'mobile'>('desktop');
+  const [viewportMode, setViewportMode] = useState<'phone' | 'tablet' | 'desktop'>('desktop');
   const [refreshTick, setRefreshTick] = useState(0);
   const [consoleLines, setConsoleLines] = useState<PreviewConsoleLine[]>([]);
   const [showConsole, setShowConsole] = useState(false);
@@ -87,32 +88,51 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5 font-sans">
           <button
             type="button"
-            onClick={() => setViewportMode('mobile')}
-            title="Mobile Viewport (375px)"
-            aria-pressed={viewportMode === 'mobile'}
-            className={`cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
-              viewportMode === 'mobile'
+            onClick={() => setViewportMode('phone')}
+            title="Phone (375px)"
+            aria-label="Phone (375px)"
+            aria-pressed={viewportMode === 'phone'}
+            className={`cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium cursor-pointer ${
+              viewportMode === 'phone'
                 ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
-            <Smartphone size={14} />
+            <Smartphone size={13} />
+            <span className="hidden md:inline">Phone</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewportMode('tablet')}
+            title="Tablet (768px)"
+            aria-label="Tablet (768px)"
+            aria-pressed={viewportMode === 'tablet'}
+            className={`cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium cursor-pointer ${
+              viewportMode === 'tablet'
+                ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Tablet size={13} />
+            <span className="hidden md:inline">Tablet</span>
           </button>
           <button
             type="button"
             onClick={() => setViewportMode('desktop')}
-            title="Desktop Viewport (100%)"
+            title="Desktop (100%)"
+            aria-label="Desktop (100%)"
             aria-pressed={viewportMode === 'desktop'}
-            className={`cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-md border cursor-pointer ${
+            className={`cyber-3d-btn inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium cursor-pointer ${
               viewportMode === 'desktop'
                 ? 'cyber-3d-cyan-active border-cyan-500/45 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                 : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
             }`}
           >
-            <Monitor size={14} />
+            <Monitor size={13} />
+            <span className="hidden md:inline">Desktop</span>
           </button>
 
           {onAttachReferenceImage && (
@@ -221,54 +241,54 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {onQuickAction && (
-        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-cyan-500/20 bg-slate-50 dark:bg-[#060b16] px-2.5 py-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-cyan-500/20 bg-slate-50 dark:bg-[#060b16] px-3 py-1.5 font-sans shrink-0">
           <button
             type="button"
             onClick={() => onQuickAction('test')}
-            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <TestTube2 size={11} />
-            <span>TEST</span>
+            <span>Test</span>
           </button>
           <button
             type="button"
             onClick={() => onQuickAction('run')}
-            className="cyber-3d-btn cyber-3d-emerald-active inline-flex h-7 items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-emerald-active inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
           >
             <Play size={11} />
-            <span>RUN</span>
+            <span>Run</span>
           </button>
           <button
             type="button"
             onClick={() => onQuickAction('edit')}
-            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <Pencil size={11} />
-            <span>EDIT</span>
+            <span>Edit</span>
           </button>
           <button
             type="button"
             onClick={() => onQuickAction('fix')}
-            className="cyber-3d-btn cyber-3d-amber-active inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/15 px-2 text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-amber-active inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer whitespace-nowrap"
           >
             <Wrench size={11} />
-            <span>FIX</span>
+            <span>Fix</span>
           </button>
           <button
             type="button"
             onClick={() => onQuickAction('build')}
-            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-white/5 px-2.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-500/45 cursor-pointer whitespace-nowrap"
           >
             <Hammer size={11} />
-            <span>BUILD</span>
+            <span>Build</span>
           </button>
           <button
             type="button"
             onClick={() => onQuickAction('download')}
-            className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-7 items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+            className="cyber-3d-btn cyber-3d-cyan-active inline-flex h-7 items-center gap-1 rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-2.5 text-[11px] font-medium text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
           >
             <Download size={11} />
-            <span>DOWNLOAD</span>
+            <span>Download</span>
           </button>
         </div>
       )}
@@ -345,9 +365,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         ) : (
           <div
             className={`relative h-full bg-white shadow-xl overflow-hidden transition-all ${
-              viewportMode === 'mobile'
+              viewportMode === 'phone'
                 ? 'w-[375px] max-w-full rounded-2xl border-4 border-slate-800'
-                : 'w-full rounded-lg border border-slate-300 dark:border-white/10'
+                : viewportMode === 'tablet'
+                  ? 'w-[768px] max-w-full rounded-2xl border-4 border-slate-700'
+                  : 'w-full rounded-2xl border border-slate-300 dark:border-white/10'
             }`}
           >
             {compareMode === 'overlay' && activeReference && (
@@ -389,8 +411,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       {/* Live Preview Console */}
       {showConsole && (
         <div className="max-h-32 overflow-y-auto border-t border-slate-200 dark:border-white/10 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-slate-200 shrink-0">
-          <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-            <span>PREVIEW CONSOLE</span>
+          <div className="flex items-center justify-between font-sans text-[11px] font-medium text-slate-400 mb-1">
+            <span>Preview console</span>
             <button
               type="button"
               onClick={() => {

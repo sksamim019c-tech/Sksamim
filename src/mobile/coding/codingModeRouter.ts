@@ -1,0 +1,247 @@
+import type {
+  DiffHunkLine,
+  PendingDiffItem,
+  PendingDiffProposal,
+  ProposedFilePatch,
+  StudioProject,
+} from './types';
+
+export interface CodingModeToggleMatch {
+  matched: boolean;
+  enabled: boolean;
+  confirmationText: string;
+}
+
+/**
+ * Recognizes instant voice or typed mode switches:
+ * - "coding mode on" / "enable coding mode" / "start coding mode" / "coding mode chalu karo"
+ * - "coding mode off" / "exit coding mode" / "back to chat mode" / "chat mode on"
+ */
+export function detectCodingModeToggle(rawText: string): CodingModeToggleMatch | null {
+  const clean = String(rawText || '').trim().toLowerCase().replace(/[.,!?]+$/g, '');
+  if (!clean || clean.length > 90) return null;
+
+  const enableRe =
+    /^(?:turn\s+on\s+coding\s+mode|coding\s+mode\s+(?:on|enable|enabled|start|active|chalu(?:\s+karo)?)|(?:enable|activate|start|switch\s+to|enter|open)\s+coding\s+mode)$/i;
+  if (enableRe.test(clean)) {
+    return {
+      matched: true,
+      enabled: true,
+      confirmationText: 'Coding mode on — ready to build.',
+    };
+  }
+
+  const disableRe =
+    /^(?:turn\s+off\s+coding\s+mode|coding\s+mode\s+(?:off|disable|disabled|stop|band(?:\s+karo)?)|(?:disable|deactivate|exit|leave|close|stop)\s+coding\s+mode|(?:switch\s+to|back\s+to|enable)\s+chat\s+mode|chat\s+mode\s+on)$/i;
+  if (disableRe.test(clean)) {
+    return {
+      matched: true,
+      enabled: false,
+      confirmationText: 'Coding mode off — back to chat.',
+    };
+  }
+
+  return null;
+}
+
+export interface CodingIntentClassification {
+  isCodingTask: boolean;
+  confidence: 'high' | 'medium' | 'low';
+  reason: string;
+}
+
+/**
+ * Backup intent classifier when Coding mode is OFF.
+ * Routes clear software engineering requests ("build a portfolio website",
+ * "fix the login validation bug", "add a dark mode toggle", "write a python API")
+ * directly to the Coding Studio agent.
+ */
+export function classifyCodingIntent(rawText: string): CodingIntentClassification {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return { isCodingTask: false, confidence: 'low', reason: 'empty' };
+  }
+  const lower = text.toLowerCase();
+
+  // Exclude clear non-coding conversational or assistant hardware requests
+  if (
+    /^(?:hi|hello|hey|namaste|salam|assalamualaikum|kaise ho|kya haal|who made you|who created you|tumhe kisne banaya|good morning|good night|thank you|thanks|ok|okay|haan|acha|hmm)\b/i.test(
+      lower,
+    ) &&
+    text.split(/\s+/).length <= 5
+  ) {
+    return { isCodingTask: false, confidence: 'low', reason: 'greeting' };
+  }
+
+  if (
+    /\b(?:youtube|whatsapp|namaz|prayer|azan|alarm|battery|volume|weather|news|time|date|joke|story|shayari)\b/i.test(
+      lower,
+    ) &&
+    !/\b(?:code|website|app|dashboard|api|clone|html|css|script|function|bug)\b/i.test(lower)
+  ) {
+    return { isCodingTask: false, confidence: 'low', reason: 'assistant-non-coding' };
+  }
+
+  const strongArtifacts =
+    /\b(?:website|web\s*app|landing\s*page|portfolio|dashboard|pwa|game|api(?:\s*app)?|rest\s*api|frontend|backend|component|function|class|module|database|schema|sql|html|css|javascript|typescript|react|python|kotlin|java|c\+\+|termux|npm|script|algo(?:rithm)?|regex|unit\s*test|form\s*validation|navbar|sidebar|modal|login\s*page|signup|todo\s*app|calculator)\b/i;
+  const strongVerbs =
+    /\b(?:build|create|make|generate|code|write|develop|fix|debug|refactor|add|implement|design|scaffold|optimize|compile|deploy|clone|upgrade|style|animate|test)\b/i;
+
+  const hasArtifact = strongArtifacts.test(lower);
+  const hasVerb = strongVerbs.test(lower);
+
+  if (hasArtifact && hasVerb) {
+    return {
+      isCodingTask: true,
+      confidence: 'high',
+      reason: 'Matched engineering action + software artifact',
+    };
+  }
+
+  if (
+    /\b(?:fix\s+(?:this|the|my)?\s*(?:bug|error|crash|syntax|issue|code)|write\s+code|make\s+me\s+a\s+(?:site|page|app|tool)|build\s+(?:a|an|my)\s+[a-z0-9\s-]{2,24})\b/i.test(
+      lower,
+    )
+  ) {
+    return {
+      isCodingTask: true,
+      confidence: 'medium',
+      reason: 'Matched software build/fix phrase',
+    };
+  }
+
+  return { isCodingTask: false, confidence: 'low', reason: 'general-chat' };
+}
+
+/** Detect voice cancellation phrases such as "stop", "cancel", "ruk jao", "bas". */
+export function sanitizeVoiceControlCommand(rawTranscript: string): 'stop' | 'undo' | null {
+  const clean = String(rawTranscript || '').trim().toLowerCase().replace(/[.,!?]+$/g, '');
+  if (!clean) return null;
+  if (/^(?:stop|stop\s+(?:mic|listening|this|it)(?:\s+now)?|stop\s+now|cancel|abort|ruk\s+jao|roko|band\s+karo)$/i.test(clean)) {
+    return 'stop';
+  }
+  if (/^(?:undo|undo\s+last(?:\s+(?:edit|change))?|revert)$/i.test(clean)) {
+    return 'undo';
+  }
+  return null;
+}
+
+/**
+ * Compute a concise bounded line-by-line diff hunk summary for UI pre-apply review.
+ */
+export function computeLineDiff(
+  beforeText: string,
+  afterText: string,
+  maxLines = 48,
+): { lines: DiffHunkLine[]; added: number; removed: number } {
+  const oldLines = (beforeText || '').split('\n');
+  const newLines = (afterText || '').split('\n');
+  const lines: DiffHunkLine[] = [];
+  let added = 0;
+  let removed = 0;
+
+  if (!beforeText && afterText) {
+    for (let i = 0; i < newLines.length; i += 1) {
+      added += 1;
+      if (lines.length < maxLines) {
+        lines.push({ type: 'add', text: newLines[i], newLine: i + 1 });
+      }
+    }
+    return { lines, added, removed };
+  }
+
+  // Build frequency / match index map to highlight concrete additions & removals cleanly
+  const oldSet = new Set(oldLines);
+  const newSet = new Set(newLines);
+
+  let oi = 0;
+  let ni = 0;
+  while (oi < oldLines.length || ni < newLines.length) {
+    const oLine = oi < oldLines.length ? oldLines[oi] : undefined;
+    const nLine = ni < newLines.length ? newLines[ni] : undefined;
+
+    if (oLine !== undefined && nLine !== undefined && oLine === nLine) {
+      if (lines.length < maxLines && (oi === 0 || (lines[lines.length - 1]?.type ?? 'context') !== 'context')) {
+        lines.push({ type: 'context', text: oLine, oldLine: oi + 1, newLine: ni + 1 });
+      }
+      oi += 1;
+      ni += 1;
+      continue;
+    }
+
+    if (oLine !== undefined && !newSet.has(oLine)) {
+      removed += 1;
+      if (lines.length < maxLines) {
+        lines.push({ type: 'remove', text: oLine, oldLine: oi + 1 });
+      }
+      oi += 1;
+      continue;
+    }
+
+    if (nLine !== undefined && !oldSet.has(nLine)) {
+      added += 1;
+      if (lines.length < maxLines) {
+        lines.push({ type: 'add', text: nLine, newLine: ni + 1 });
+      }
+      ni += 1;
+      continue;
+    }
+
+    if (oLine !== undefined) {
+      removed += 1;
+      if (lines.length < maxLines) {
+        lines.push({ type: 'remove', text: oLine, oldLine: oi + 1 });
+      }
+      oi += 1;
+    }
+    if (nLine !== undefined) {
+      added += 1;
+      if (lines.length < maxLines) {
+        lines.push({ type: 'add', text: nLine, newLine: ni + 1 });
+      }
+      ni += 1;
+    }
+  }
+
+  return { lines, added, removed };
+}
+
+export function buildPendingDiffProposal(
+  project: StudioProject,
+  patches: ProposedFilePatch[],
+  deletes: string[],
+  renames: Array<{ from: string; to: string }>,
+  installs: Array<{ manager: 'npm' | 'pip'; pkg: string }>,
+  sourceSummary: string,
+  replyText: string,
+): PendingDiffProposal {
+  const existingMap = new Map(
+    project.nodes.filter((n) => n.kind === 'file').map((n) => [n.path, n.content || '']),
+  );
+  const items: PendingDiffItem[] = patches.map((patch) => {
+    const before = existingMap.get(patch.path);
+    const isNew = before === undefined;
+    const diff = computeLineDiff(before || '', patch.content || '');
+    return {
+      path: patch.path,
+      language: patch.language,
+      action: isNew ? 'create' : 'modify',
+      beforeContent: before || '',
+      afterContent: patch.content || '',
+      addedLines: diff.added,
+      removedLines: diff.removed,
+      diffLines: diff.lines,
+    };
+  });
+
+  return {
+    id: `diff_${Date.now().toString(36)}`,
+    projectId: project.id,
+    summary: sourceSummary || `Review changes across ${items.length} file(s)`,
+    items,
+    deletes,
+    renames,
+    installs,
+    rawReplyText: replyText,
+  };
+}

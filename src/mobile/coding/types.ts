@@ -21,8 +21,12 @@ export type EditorThemeId =
 
 export type ProjectTemplateId =
   | 'web-app'
+  | 'landing-page'
   | 'portfolio-site'
   | 'admin-dashboard'
+  | 'pwa-app'
+  | 'game-app'
+  | 'api-app'
   | 'management-system'
   | 'login-system'
   | 'kotlin-android'
@@ -53,6 +57,66 @@ export interface OfficeOperationLog {
   operation: string;
   detail: string;
   status: 'ok' | 'error';
+}
+
+export type AgentStepPhase = 'planning' | 'writing' | 'running' | 'testing' | 'fixing' | 'summary';
+export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped';
+
+export interface AgentStepItem {
+  id: string;
+  phase: AgentStepPhase;
+  label: string;
+  detail?: string;
+  status: AgentStepStatus;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export type StudioLogLevel = 'info' | 'warning' | 'error';
+
+export interface StudioLogEntry {
+  id: string;
+  at: number;
+  level: StudioLogLevel;
+  stepLabel?: string;
+  message: string;
+  detail?: string;
+}
+
+export interface DiffHunkLine {
+  type: 'context' | 'add' | 'remove';
+  text: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
+export interface PendingDiffItem {
+  path: string;
+  language: LanguageId;
+  action: 'create' | 'modify';
+  beforeContent: string;
+  afterContent: string;
+  addedLines: number;
+  removedLines: number;
+  diffLines: DiffHunkLine[];
+}
+
+export interface PendingDiffProposal {
+  id: string;
+  projectId: string;
+  summary: string;
+  items: PendingDiffItem[];
+  deletes: string[];
+  renames: Array<{ from: string; to: string }>;
+  installs: Array<{ manager: 'npm' | 'pip'; pkg: string }>;
+  rawReplyText: string;
+}
+
+export interface SavedTerminalCommand {
+  id: string;
+  label: string;
+  command: string;
+  category?: 'build' | 'test' | 'git' | 'runtime' | 'custom';
 }
 
 export interface StudioNode {
