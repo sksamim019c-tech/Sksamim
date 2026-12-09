@@ -518,3 +518,34 @@ html.dark, html.dark body, html.dark #root {
 .dm-press:active:not(:disabled) {
   transform: scale(0.97);
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes dm-hud-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.dm-hud-marquee-track {
+  display: inline-flex;
+  width: max-content;
+  will-change: transform;
+  animation: dm-hud-marquee 26s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-hud-marquee-track {
+    animation: none !important;
+  }
+}
+

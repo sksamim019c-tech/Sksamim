@@ -93,6 +93,7 @@ import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction, type MobileAction } from './actions';
 import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSettingsPanel';
 import { WhatsAppHubModal } from './WhatsAppHubModal';
+import { NeuralHudHome } from './NeuralHudHome';
 import { CodingStudio } from './coding/CodingStudio';
 import {
   MOBILE_MODELS,
@@ -673,6 +674,17 @@ export default function MobileApp() {
     setAutoReplyState(loadAutoReplyState(bridge));
     setPermissionStatus(loadPermissionStatus(bridge));
     refreshDeviceSnapshot();
+  }, [bridge, refreshDeviceSnapshot]);
+
+  useEffect(() => {
+    refreshDeviceSnapshot();
+    if (!bridge?.getDeviceSnapshot) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshDeviceSnapshot();
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
   }, [bridge, refreshDeviceSnapshot]);
 
   const handleGrantFullPermissions = useCallback(() => {
@@ -2359,27 +2371,7 @@ export default function MobileApp() {
       ? 'Auto'
       : MOBILE_MODELS.find((m) => m.id === nativeState.model)?.displayName ?? nativeState.model;
 
-  const presenceLabel =
-    liveState === 'connecting'
-      ? 'Connecting live…'
-      : liveState === 'speaking'
-        ? 'Speaking with you'
-        : liveState === 'listening'
-          ? 'Live · listening to you'
-          : 'Here with you';
-
   const showGate = !nativeState.keyConfigured && !offlineBypass && !showSettings;
-
-  const activeTextType = modelCaption ? 'model' : userCaption ? 'user' : 'status';
-  const activeSubtitle = modelCaption
-    ? modelCaption
-    : userCaption
-      ? userCaption
-      : liveState === 'listening'
-        ? 'I am listening. Speak freely...'
-        : liveState === 'connecting'
-          ? 'Connecting voice…'
-          : 'Type a message or start voice.';
 
   const hasAutoReplyChannel = Boolean(
     autoReplyState.autoDetectEnabled !== false &&
@@ -2776,181 +2768,198 @@ export default function MobileApp() {
 
   const isInterfaceHidden = Boolean(ext.uiHidden || ext.companionMode === 'hidden') && !showSettings;
 
-  const scaleClass = !fullBody
-    ? 'scale-110'
-    : ext.companionScale >= 1.35
-      ? 'scale-110'
-      : ext.companionScale <= 0.75
-        ? 'scale-90'
-        : 'scale-100';
-
-  const standOutClass =
-    ext.standOut >= 0.8 ? 'brightness-110 contrast-105' : ext.standOut <= 0.3 ? 'opacity-80' : 'opacity-100';
+  const hudHomeActive = activeHomeTab === 'home' && !isInterfaceHidden;
 
   return (
     <MotionConfig reducedMotion={uiMotion ? 'never' : 'always'}>
       <div
         id="myraa-holographic-desktop"
         data-ui-motion={uiMotion ? 'full' : 'reduced'}
-        className={`relative w-full max-w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-2.5 sm:p-5 select-none ${
-          isDarkMode ? `bg-[#02050a] text-slate-100 ${getAmbientStyles(true)}` : `text-slate-900 ${getAmbientStyles(false)}`
+        className={`relative w-full max-w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-3 sm:p-4 select-none ${
+          hudHomeActive
+            ? 'bg-[#05080d] text-slate-100'
+            : isDarkMode
+              ? `bg-[#02050a] text-slate-100 ${getAmbientStyles(true)}`
+              : `text-slate-900 ${getAmbientStyles(false)}`
         }`}
       >
-        {/* Ambient technical grid & subtle gold-cyan studio vignette in Dark mode */}
-        <div
-          className={`absolute inset-0 pointer-events-none ${
-            isDarkMode
-              ? 'bg-[linear-gradient(rgba(232,184,75,0.032)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.028)_1px,transparent_1px)] bg-[size:32px_32px] opacity-75'
-              : 'opacity-0'
-          }`}
-        />
+        {/* Ambient technical grid & soft vignette */}
+        {hudHomeActive ? (
+          <>
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                backgroundImage:
+                  'linear-gradient(rgba(34,211,238,0.038) 1px, transparent 1px), linear-gradient(90deg, rgba(34,211,238,0.038) 1px, transparent 1px)',
+                backgroundSize: '28px 28px',
+              }}
+            />
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(ellipse at 50% 34%, rgba(34,211,238,0.07) 0%, rgba(5,8,13,0.45) 58%, rgba(2,4,8,0.92) 100%)',
+              }}
+            />
+          </>
+        ) : (
+          <div
+            className={`absolute inset-0 pointer-events-none ${
+              isDarkMode
+                ? 'bg-[linear-gradient(rgba(232,184,75,0.032)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.028)_1px,transparent_1px)] bg-[size:32px_32px] opacity-75'
+                : 'opacity-0'
+            }`}
+          />
+        )}
 
-        {/* CLEAN TOP HEADER BAR (Zero overlap between avatar and brand title) */}
-        <div className="relative z-30 flex w-full max-w-4xl mx-auto flex-col gap-1.5 shrink-0 select-none">
-          <header
-            className={`flex items-center justify-between gap-3 w-full rounded-2xl border ${
-              isDarkMode ? 'border-amber-400/20 bg-[#050a14]/95' : `${lockTheme.headerBorder} bg-white/95`
-            } px-3 py-2.5 shadow-lg`}
-          >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <img
-                src={darkMaskLogo}
-                alt={BRAND_NAME}
-                className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-amber-400/50 shadow-sm"
-              />
-              <div className="min-w-0 flex-1">
-                <span className="block text-sm sm:text-base font-bold tracking-[0.06em] text-slate-900 dark:text-amber-50 font-display truncate">
-                  {BRAND_NAME}
-                </span>
+        {/* CLEAN TOP HEADER BAR (Chat tab & minimized view; Home HUD uses its own Sci-Fi Command Header) */}
+        {!hudHomeActive && (
+          <div className="relative z-30 flex w-full max-w-4xl mx-auto flex-col gap-1.5 shrink-0 select-none">
+            <header
+              className={`flex items-center justify-between gap-3 w-full rounded-2xl border ${
+                isDarkMode ? 'border-amber-400/20 bg-[#050a14]/95' : `${lockTheme.headerBorder} bg-white/95`
+              } px-3 py-2.5 shadow-lg`}
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <img
+                  src={darkMaskLogo}
+                  alt={BRAND_NAME}
+                  className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-amber-400/50 shadow-sm"
+                />
+                <div className="min-w-0 flex-1">
+                  <span className="block text-sm sm:text-base font-bold tracking-[0.06em] text-slate-900 dark:text-amber-50 font-display truncate">
+                    {BRAND_NAME}
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {/* Brain / Model Picker */}
-              <div ref={modelPopoverRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic();
-                    setShowModelPopover((v) => !v);
-                  }}
-                  aria-expanded={showModelPopover}
-                  aria-haspopup="dialog"
-                  className="dm-press inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 hover:border-cyan-400/45 whitespace-nowrap cursor-pointer"
-                  aria-label="Choose AI model"
-                >
-                  <Brain size={15} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
-                  <span className="hidden sm:inline max-w-[6.5rem] truncate">{brainName}</span>
-                  <ChevronDown size={13} className="shrink-0 opacity-75" />
-                </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Brain / Model Picker */}
+                <div ref={modelPopoverRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic();
+                      setShowModelPopover((v) => !v);
+                    }}
+                    aria-expanded={showModelPopover}
+                    aria-haspopup="dialog"
+                    className="dm-press inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 hover:border-cyan-400/45 whitespace-nowrap cursor-pointer"
+                    aria-label="Choose AI model"
+                  >
+                    <Brain size={15} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
+                    <span className="hidden sm:inline max-w-[6.5rem] truncate">{brainName}</span>
+                    <ChevronDown size={13} className="shrink-0 opacity-75" />
+                  </button>
 
-                <AnimatePresence>
-                  {showModelPopover && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -6 }}
-                      role="dialog"
-                      aria-label="AI models"
-                      className="fixed right-3 top-16 z-50 w-[min(92vw,21rem)] rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
-                    >
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          Brain AI Model
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowModelPopover(false);
-                            setSettingsSection('ai');
-                            setShowSettings(true);
-                          }}
-                          className="text-xs font-medium text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
-                        >
-                          All settings →
-                        </button>
-                      </div>
-                      <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleConfigure({ model: 'auto' });
-                            setShowModelPopover(false);
-                          }}
-                          className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
-                            nativeState.model === 'auto'
-                              ? 'border-cyan-500/50 bg-cyan-500/10'
-                              : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
-                          }`}
-                        >
-                          <span className="mt-0.5 w-4 shrink-0 text-cyan-600 dark:text-cyan-300">
-                            {nativeState.model === 'auto' && <Check size={15} />}
+                  <AnimatePresence>
+                    {showModelPopover && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        role="dialog"
+                        aria-label="AI models"
+                        className="fixed right-3 top-16 z-50 w-[min(92vw,21rem)] rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950/95 p-4 shadow-2xl backdrop-blur-2xl"
+                      >
+                        <div className="mb-2.5 flex items-center justify-between">
+                          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Brain AI Model
                           </span>
-                          <span>
-                            <span className="block text-sm font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
-                            <span className="block text-xs text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
-                          </span>
-                        </button>
-                        {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
                           <button
-                            key={m.id}
                             type="button"
                             onClick={() => {
-                              handleConfigure({ model: m.id });
+                              setShowModelPopover(false);
+                              setSettingsSection('ai');
+                              setShowSettings(true);
+                            }}
+                            className="text-xs font-medium text-cyan-600 dark:text-cyan-300 hover:underline cursor-pointer"
+                          >
+                            All settings →
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleConfigure({ model: 'auto' });
                               setShowModelPopover(false);
                             }}
                             className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
-                              nativeState.model === m.id
+                              nativeState.model === 'auto'
                                 ? 'border-cyan-500/50 bg-cyan-500/10'
                                 : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
                             }`}
                           >
                             <span className="mt-0.5 w-4 shrink-0 text-cyan-600 dark:text-cyan-300">
-                              {nativeState.model === m.id && <Check size={15} />}
+                              {nativeState.model === 'auto' && <Check size={15} />}
                             </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium text-slate-900 dark:text-white">{m.displayName}</span>
-                              <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{m.description}</span>
+                            <span>
+                              <span className="block text-sm font-medium text-slate-900 dark:text-white">Auto (recommended)</span>
+                              <span className="block text-xs text-slate-500 dark:text-slate-400">Switches automatically on quota limits</span>
                             </span>
                           </button>
-                        ))}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                          {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                handleConfigure({ model: m.id });
+                                setShowModelPopover(false);
+                              }}
+                              className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                                nativeState.model === m.id
+                                  ? 'border-cyan-500/50 bg-cyan-500/10'
+                                  : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03]'
+                              }`}
+                            >
+                              <span className="mt-0.5 w-4 shrink-0 text-cyan-600 dark:text-cyan-300">
+                                {nativeState.model === m.id && <Check size={15} />}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm font-medium text-slate-900 dark:text-white">{m.displayName}</span>
+                                <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{m.description}</span>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                {/* Dark / Light Mode Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    updateExt({ themeMode: isDarkMode ? 'light' : 'dark' });
+                  }}
+                  aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                  title={isDarkMode ? 'Light mode' : 'Dark mode'}
+                  className="dm-press flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/45 cursor-pointer shrink-0"
+                >
+                  {isDarkMode ? <Sun size={16} /> : <Moon size={16} />}
+                </button>
+
+                {/* Quick More / Controls Drawer Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    refreshBackgroundStatus();
+                    setShowMoreSheet(true);
+                  }}
+                  aria-label="More controls"
+                  title="More controls"
+                  className="dm-press flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/45 cursor-pointer shrink-0"
+                >
+                  <MoreHorizontal size={17} />
+                </button>
               </div>
-
-              {/* Dark / Light Mode Toggle */}
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic();
-                  updateExt({ themeMode: isDarkMode ? 'light' : 'dark' });
-                }}
-                aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-                title={isDarkMode ? 'Light mode' : 'Dark mode'}
-                className="dm-press flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-amber-300 hover:border-cyan-400/45 cursor-pointer shrink-0"
-              >
-                {isDarkMode ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
-
-              {/* Quick More / Controls Drawer Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic();
-                  refreshBackgroundStatus();
-                  setShowMoreSheet(true);
-                }}
-                aria-label="More controls"
-                title="More controls"
-                className="dm-press flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/45 cursor-pointer shrink-0"
-              >
-                <MoreHorizontal size={17} />
-              </button>
-            </div>
-          </header>
-        </div>
+            </header>
+          </div>
+        )}
 
         {/* MINIMIZED / HIDDEN ASSISTANT PILL */}
         {isInterfaceHidden && (
@@ -2996,130 +3005,96 @@ export default function MobileApp() {
           </div>
         )}
 
-        {/* CENTER STAGE: Centered Hero Reactor (or Conversation Thread in Chat Tab) */}
+        {/* Hidden 3D Avatar mount host preserved for custom PMX import & diagnostics */}
+        <div
+          id="avatar"
+          ref={avatarHostRef}
+          className={avatarLoaded && showStudio ? 'fixed inset-0 z-25 pointer-events-auto' : 'sr-only pointer-events-none'}
+        />
+
+        {/* CENTER STAGE: Sci-Fi HUD Command Center (Home Tab) or Conversation Thread (Chat Tab) */}
         <main
           className={`relative z-10 flex-1 w-full max-w-4xl mx-auto flex flex-col justify-between py-1 min-h-0 overflow-hidden ${
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
           {activeHomeTab === 'home' ? (
-            <>
-              {/* Centered Large 3D Arc Reactor Hero Stage */}
-              <div
-                className={`relative flex-1 min-h-[220px] w-full flex items-center justify-center overflow-hidden pointer-events-auto select-none transition-all duration-300 ${scaleClass} ${standOutClass}`}
-              >
-                <div
-                  id="avatar"
-                  ref={avatarHostRef}
-                  onPointerMove={(e) => {
-                    const box = e.currentTarget.getBoundingClientRect();
-                    avatarSystemRef.current?.setPointer(
-                      ((e.clientX - box.left) / box.width) * 2 - 1,
-                      1 - ((e.clientY - box.top) / box.height) * 2,
-                    );
-                  }}
-                  className={`absolute inset-0 z-15 ${avatarLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                />
-                {!avatarLoaded && (
-                  <MyraaCoreVisualizer
-                    session={audioSession}
-                    state={liveState}
-                    themeColor={themeColor}
-                    activeEmotion={activeEmotion}
-                    characterState={characterState}
-                    reflectionStrength={ext.characterShine / 50}
-                    animateBackground={uiMotion}
-                    isDarkMode={isDarkMode}
-                    exploded={reactorExploded}
-                    onExplodedChange={setReactorExploded}
-                    modelName={brainName}
-                    compactMode
-                    hideBottomReadout
-                  />
-                )}
-              </div>
-
-              {/* MERGED SINGLE STATUS LINE + ONE UNIFIED REPLY BUBBLE */}
-              <div className="w-full max-w-2xl mx-auto flex flex-col items-center justify-end text-center px-2 relative z-20 mb-2 shrink-0 gap-2">
-                <div className="flex items-center justify-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-300">
-                  <span
-                    className={`h-2 w-2 rounded-full shrink-0 ${
-                      errorText
-                        ? 'bg-rose-500'
-                        : liveState === 'speaking' || characterState === 'talking'
-                          ? 'bg-cyan-400 animate-pulse'
-                          : liveState === 'listening' || voiceInputActive
-                            ? 'bg-amber-400 animate-pulse'
-                            : 'bg-emerald-400'
-                    }`}
-                  />
-                  <span id="presence" className="truncate max-w-[82vw]">
-                    {errorText ? errorText : noticeText ? noticeText : textBusy ? 'Thinking…' : presenceLabel}
-                  </span>
-                  {nativeState.dndManual && (
-                    <span className="text-xs font-semibold text-amber-600 dark:text-amber-300">· DND</span>
-                  )}
-                  {errorText && (
-                    <button
-                      type="button"
-                      onClick={() => setErrorText(null)}
-                      className="text-xs font-semibold text-rose-600 dark:text-rose-400 underline cursor-pointer shrink-0"
-                    >
-                      Dismiss
-                    </button>
-                  )}
-                </div>
-
-                {(modelCaption || userCaption || liveState !== 'disconnected') && (
-                  <AnimatePresence mode="wait">
-                    <motion.div
-                      key={`${activeTextType}-${activeSubtitle.slice(0, 24)}`}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="w-full flex justify-center"
-                    >
-                      {activeTextType === 'model' && (
-                        <div className="rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/85 dark:bg-slate-950/80 px-4 py-2.5 text-sm sm:text-base font-normal text-slate-900 dark:text-slate-100 leading-relaxed shadow-lg backdrop-blur-md max-h-[18vh] overflow-y-auto text-left">
-                          <WordRevealText text={activeSubtitle} animate={uiMotion} />
-                          {liveState === 'disconnected' && (
-                            <div className="mt-1.5 flex items-center justify-end gap-3 text-xs">
-                              <button
-                                type="button"
-                                className="font-medium text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer"
-                                onClick={() => {
-                                  if (localSpeaking) {
-                                    bridge?.stopSpeech();
-                                    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-                                    setLocalSpeaking(false);
-                                    return;
-                                  }
-                                  stopVoice();
-                                  speakWithAssistantVoice(activeSubtitle);
-                                }}
-                              >
-                                {localSpeaking ? 'Stop speech' : 'Speak aloud'}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      {activeTextType === 'user' && (
-                        <p className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-2 text-cyan-800 dark:text-cyan-200 text-sm font-medium backdrop-blur">
-                          &ldquo;{activeSubtitle}&rdquo;
-                        </p>
-                      )}
-                      {activeTextType === 'status' && liveState !== 'disconnected' && (
-                        <span className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-slate-950/85 px-4 py-2 text-sm font-medium text-slate-800 dark:text-slate-100 shadow-lg">
-                          {activeSubtitle}
-                        </span>
-                      )}
-                    </motion.div>
-                  </AnimatePresence>
-                )}
-              </div>
-            </>
+            <NeuralHudHome
+              brandName={BRAND_NAME}
+              brainName={brainName}
+              nativeState={nativeState}
+              liveState={liveState}
+              voiceInputActive={voiceInputActive}
+              textBusy={textBusy}
+              localSpeaking={localSpeaking}
+              audioSession={audioSession}
+              deviceSnapshot={deviceSnapshot}
+              autoReplyState={autoReplyState}
+              autoReplyPaused={autoReplyPaused}
+              userCaption={userCaption}
+              modelCaption={modelCaption}
+              noticeText={noticeText}
+              errorText={errorText}
+              messagesLog={messagesLog}
+              textMessage={textMessage}
+              onTextMessageChange={setTextMessage}
+              textInputRef={textInputRef}
+              onFormSubmit={handleFormSubmit}
+              onSendQuickPrompt={(prompt) => {
+                void sendTextPrompt(prompt);
+              }}
+              onToggleVoiceInput={handleToggleVoiceInput}
+              onToggleLiveCall={handleToggleVoice}
+              onStopAll={() => handleCharacterControl('stop')}
+              onToggleMute={() => {
+                if (nativeState.spokenReplies && !nativeState.dndManual) {
+                  bridge?.stopSpeech?.();
+                  localSpeechStopRef.current?.();
+                  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+                  setLocalSpeaking(false);
+                  handleConfigure({ spokenReplies: false });
+                } else {
+                  handleConfigure({ spokenReplies: true, dndManual: false });
+                }
+              }}
+              onOpenSettings={() => {
+                refreshBackgroundStatus();
+                setSettingsSection('general');
+                setShowSettings(true);
+              }}
+              onOpenMore={() => {
+                refreshBackgroundStatus();
+                setShowMoreSheet(true);
+              }}
+              onOpenChatTab={() => {
+                setShowCodingStudio(false);
+                setShowSettings(false);
+                setActiveHomeTab('chat');
+              }}
+              onToggleAutoReply={() => {
+                if (autoReplyPaused) {
+                  handleConfigureAutoReply({ pauseMinutes: 0 });
+                } else if (autoReplyState.ccDraftModeEnabled) {
+                  handleConfigureAutoReply({ aiMaxEnabled: true, enabled: true, ccDraftModeEnabled: false });
+                } else {
+                  handleConfigureAutoReply({ aiMaxEnabled: !autoReplyState.enabled });
+                }
+              }}
+              onOpenModelPicker={() => setShowModelPopover((v) => !v)}
+              showModelPopover={showModelPopover}
+              onSelectModel={(modelId) => {
+                handleConfigure({ model: modelId });
+                setShowModelPopover(false);
+              }}
+              onOpenAiSettings={() => {
+                setShowModelPopover(false);
+                setSettingsSection('ai');
+                setShowSettings(true);
+              }}
+              modelPopoverRef={modelPopoverRef}
+              reducedMotion={!uiMotion}
+              triggerHaptic={triggerHaptic}
+            />
           ) : (
             /* DEDICATED CHAT TAB VIEW */
             <div className="flex-1 min-h-0 flex flex-col justify-between gap-2 px-1 py-1 overflow-hidden">
@@ -3293,131 +3268,136 @@ export default function MobileApp() {
             isInterfaceHidden ? 'hidden' : ''
           }`}
         >
-          {/* Suggested Quick-Action Prompt Chips */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar" aria-label="Suggested prompts">
-            {[
-              { label: 'Battery & Status', prompt: 'Check phone battery and network status' },
-              { label: 'Set 7 AM Alarm', prompt: 'Set alarm for 7:00 am' },
-              { label: 'Open WhatsApp', prompt: 'Open WhatsApp' },
-              { label: 'Who created you?', prompt: 'Who developed you?' },
-            ].map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                onClick={() => {
-                  triggerHaptic();
-                  void sendTextPrompt(chip.prompt);
-                }}
-                className="dm-press shrink-0 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/45 cursor-pointer"
+          {/* Chat Tab Suggested Chips & Composer (Home HUD already includes integrated command console & controls) */}
+          {!hudHomeActive && (
+            <>
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar" aria-label="Suggested prompts">
+                {[
+                  { label: 'Battery & Status', prompt: 'Check phone battery and network status' },
+                  { label: 'Set 7 AM Alarm', prompt: 'Set alarm for 7:00 am' },
+                  { label: 'Open WhatsApp', prompt: 'Open WhatsApp' },
+                  { label: 'Who created you?', prompt: 'Who developed you?' },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic();
+                      void sendTextPrompt(chip.prompt);
+                    }}
+                    className="dm-press shrink-0 rounded-xl border border-slate-200 dark:border-white/10 bg-white/85 dark:bg-white/[0.04] px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/45 cursor-pointer"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    setShowGuide((v) => !v);
+                  }}
+                  className="dm-press shrink-0 inline-flex items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-200 cursor-pointer"
+                >
+                  <Compass size={13} />
+                  <span>Prompts</span>
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleFormSubmit}
+                className="flex w-full items-center gap-1.5 rounded-2xl border border-slate-200/90 dark:border-amber-400/20 bg-white/95 dark:bg-[#050a14] p-1.5 shadow-xl"
               >
-                {chip.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic();
-                setShowGuide((v) => !v);
-              }}
-              className="dm-press shrink-0 inline-flex items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-200 cursor-pointer"
-            >
-              <Compass size={13} />
-              <span>Prompts</span>
-            </button>
-          </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    handleToggleVoiceInput();
+                  }}
+                  aria-pressed={voiceInputActive}
+                  aria-label={voiceInputActive ? 'Stop voice input' : 'Speak prompt'}
+                  title={voiceInputActive ? 'Listening' : 'Voice input'}
+                  className={`dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border cursor-pointer ${
+                    voiceInputActive
+                      ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/45'
+                  }`}
+                >
+                  <Mic size={17} />
+                </button>
 
-          {/* Focused Composer + Voice / Live Call */}
-          <form
-            onSubmit={handleFormSubmit}
-            className="flex w-full items-center gap-1.5 rounded-2xl border border-slate-200/90 dark:border-amber-400/20 bg-white/95 dark:bg-[#050a14] p-1.5 shadow-xl"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic();
-                handleToggleVoiceInput();
-              }}
-              aria-pressed={voiceInputActive}
-              aria-label={voiceInputActive ? 'Stop voice input' : 'Speak prompt'}
-              title={voiceInputActive ? 'Listening' : 'Voice input'}
-              className={`dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border cursor-pointer ${
-                voiceInputActive
-                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
-                  : 'border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-cyan-400/45'
-              }`}
-            >
-              <Mic size={17} />
-            </button>
+                <input
+                  id="input"
+                  ref={textInputRef}
+                  value={textMessage}
+                  onChange={(event) => setTextMessage(event.target.value)}
+                  aria-label={`Message ${BRAND_NAME}`}
+                  placeholder="Ask in Hindi, বাংলা, Hinglish, or English..."
+                  className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
+                />
 
-            <input
-              id="input"
-              ref={textInputRef}
-              value={textMessage}
-              onChange={(event) => setTextMessage(event.target.value)}
-              aria-label={`Message ${BRAND_NAME}`}
-              placeholder="Ask in Hindi, বাংলা, Hinglish, or English..."
-              className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
-            />
+                <button
+                  id="voice"
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    handleToggleVoice();
+                  }}
+                  aria-pressed={liveState !== 'disconnected'}
+                  aria-label={liveState === 'disconnected' ? 'Start Live Call' : 'Stop Live Call'}
+                  title={liveState === 'disconnected' ? 'Live Call' : 'Stop Live Call'}
+                  className={`dm-press flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs sm:text-sm font-semibold shrink-0 cursor-pointer ${
+                    liveState !== 'disconnected'
+                      ? 'border-rose-500/50 bg-rose-500/18 text-rose-700 dark:text-rose-200'
+                      : 'border-amber-400/40 bg-amber-400/14 text-amber-800 dark:text-amber-200 hover:border-amber-400/70'
+                  }`}
+                >
+                  {liveState === 'connecting' ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Volume2 size={15} />
+                  )}
+                  <span className="hidden sm:inline">
+                    {liveState === 'disconnected' ? 'Live Call' : liveState === 'connecting' ? 'Connecting' : 'Stop'}
+                  </span>
+                </button>
 
-            <button
-              id="voice"
-              type="button"
-              onClick={() => {
-                triggerHaptic();
-                handleToggleVoice();
-              }}
-              aria-pressed={liveState !== 'disconnected'}
-              aria-label={liveState === 'disconnected' ? 'Start Live Call' : 'Stop Live Call'}
-              title={liveState === 'disconnected' ? 'Live Call' : 'Stop Live Call'}
-              className={`dm-press flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs sm:text-sm font-semibold shrink-0 cursor-pointer ${
-                liveState !== 'disconnected'
-                  ? 'border-rose-500/50 bg-rose-500/18 text-rose-700 dark:text-rose-200'
-                  : 'border-amber-400/40 bg-amber-400/14 text-amber-800 dark:text-amber-200 hover:border-amber-400/70'
-              }`}
-            >
-              {liveState === 'connecting' ? (
-                <Loader2 size={15} className="animate-spin" />
-              ) : (
-                <Volume2 size={15} />
-              )}
-              <span className="hidden sm:inline">
-                {liveState === 'disconnected' ? 'Live Call' : liveState === 'connecting' ? 'Connecting' : 'Stop'}
-              </span>
-            </button>
-
-            {textBusy ? (
-              <button
-                type="button"
-                aria-label="Cancel reply"
-                onClick={() => {
-                  bridge?.cancel();
-                  setTextBusy(false);
-                  setCharacterState('idle');
-                  setNoticeText('Cancelled.');
-                }}
-                className="dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-200 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            ) : (
-              <button
-                id="send"
-                type="submit"
-                aria-label="Send message"
-                disabled={liveState === 'connecting' || textBusy}
-                className={`dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${lockTheme.sendBtn}`}
-              >
-                <Send size={16} />
-              </button>
-            )}
-          </form>
+                {textBusy ? (
+                  <button
+                    type="button"
+                    aria-label="Cancel reply"
+                    onClick={() => {
+                      bridge?.cancel();
+                      setTextBusy(false);
+                      setCharacterState('idle');
+                      setNoticeText('Cancelled.');
+                    }}
+                    className="dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-200 cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
+                ) : (
+                  <button
+                    id="send"
+                    type="submit"
+                    aria-label="Send message"
+                    disabled={liveState === 'connecting' || textBusy}
+                    className={`dm-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${lockTheme.sendBtn}`}
+                  >
+                    <Send size={16} />
+                  </button>
+                )}
+              </form>
+            </>
+          )}
 
           {/* FIXED BOTTOM NAVIGATION BAR (Home, Chat, Studio, Settings) */}
           <nav
             aria-label="Primary app sections"
-            className={`grid grid-cols-4 gap-1 rounded-2xl border ${
-              isDarkMode ? 'border-white/10 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'
-            } p-1 shadow-xl backdrop-blur-xl`}
+            className={`grid grid-cols-4 gap-1 p-1 shadow-xl backdrop-blur-xl ${
+              hudHomeActive
+                ? 'rounded-[14px] border border-cyan-400/20 bg-[#08101c]/85'
+                : `rounded-2xl border ${isDarkMode ? 'border-white/10 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'}`
+            }`}
           >
             <button
               type="button"
@@ -3428,14 +3408,16 @@ export default function MobileApp() {
                 setShowSettings(false);
                 setActiveHomeTab('home');
               }}
-              className={`dm-press flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-xs font-medium cursor-pointer ${
+              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
                 !showCodingStudio && !showSettings && activeHomeTab === 'home'
-                  ? 'bg-amber-400/16 text-amber-700 dark:text-amber-300 border border-amber-400/40'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                  ? 'bg-cyan-400/15 text-cyan-200 border border-cyan-400/40'
+                  : hudHomeActive
+                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
               }`}
             >
-              <Home size={18} />
-              <span>Home</span>
+              <Home size={17} />
+              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Home</span>
             </button>
 
             <button
@@ -3448,14 +3430,16 @@ export default function MobileApp() {
                 setActiveHomeTab('chat');
                 setTimeout(() => textInputRef.current?.focus(), 60);
               }}
-              className={`dm-press flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-xs font-medium cursor-pointer ${
+              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
                 !showCodingStudio && !showSettings && activeHomeTab === 'chat'
                   ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                  : hudHomeActive
+                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
               }`}
             >
-              <MessageSquare size={18} />
-              <span>Chat</span>
+              <MessageSquare size={17} />
+              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Chat</span>
             </button>
 
             <button
@@ -3473,14 +3457,16 @@ export default function MobileApp() {
                 bridge?.stopSpeech?.();
                 setShowCodingStudio(true);
               }}
-              className={`dm-press flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-xs font-medium cursor-pointer ${
+              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
                 showCodingStudio
                   ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                  : hudHomeActive
+                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
               }`}
             >
-              <Code2 size={18} />
-              <span>Studio</span>
+              <Code2 size={17} />
+              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Studio</span>
             </button>
 
             <button
@@ -3499,14 +3485,16 @@ export default function MobileApp() {
               aria-label="Settings"
               aria-expanded={showSettings}
               aria-haspopup="dialog"
-              className={`dm-press flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-xs font-medium cursor-pointer ${
+              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
                 showSettings
                   ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                  : hudHomeActive
+                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
               }`}
             >
-              <SettingsIcon size={18} />
-              <span>Settings</span>
+              <SettingsIcon size={17} />
+              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Settings</span>
             </button>
           </nav>
         </footer>
@@ -4182,10 +4170,29 @@ export default function MobileApp() {
                 </button>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-4 space-y-2">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-4 space-y-3">
                 <div className="text-xs font-medium text-slate-900 dark:text-white">
                   Active Stage: {avatarLoaded ? customModelLabel || 'Evelyn (3D PMX)' : `${BRAND_NAME} Holographic Core`}
                 </div>
+                {!avatarLoaded && (
+                  <div className="h-44 w-full rounded-xl overflow-hidden border border-cyan-400/20 bg-[#05080d]">
+                    <MyraaCoreVisualizer
+                      session={audioSession}
+                      state={liveState}
+                      themeColor={themeColor}
+                      activeEmotion={activeEmotion}
+                      characterState={characterState}
+                      reflectionStrength={ext.characterShine / 50}
+                      animateBackground={uiMotion}
+                      isDarkMode={isDarkMode}
+                      exploded={reactorExploded}
+                      onExplodedChange={setReactorExploded}
+                      modelName={brainName}
+                      compactMode
+                      hideBottomReadout
+                    />
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                   Import a local MMD character (.pmx and textures) from your phone storage, or switch theme atmosphere and poses. Imported models stay privately on your phone.
                 </p>
