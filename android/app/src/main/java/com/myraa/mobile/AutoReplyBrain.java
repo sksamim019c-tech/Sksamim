@@ -47,6 +47,7 @@ public final class AutoReplyBrain {
   public static final String KEY_INCOMING_CAPTURE_ENABLED = "whatsappIncomingCaptureEnabled";
   public static final String KEY_INCOMING_MESSAGES_JSON = "wa_incoming_messages_v1";
   public static final String KEY_AI_MAX_ENABLED = "whatsappAiMaxEnabled";
+  public static final String KEY_CC_DRAFT_MODE_ENABLED = "whatsappCcDraftModeEnabled";
   public static final String KEY_DAILY_DIGEST_ENABLED = "whatsappDailyDigestEnabled";
   public static final String KEY_LAST_DIGEST_DATE = "wa_last_digest_date";
   public static final String KEY_SCHEDULE_JSON = "wa_schedule_v1";
@@ -167,6 +168,10 @@ public final class AutoReplyBrain {
   public static boolean isAiMaxEnabled(SharedPreferences prefs) {
     if (prefs == null) return true;
     return prefs.getBoolean(KEY_AI_MAX_ENABLED, prefs.getBoolean("whatsappAutoReplyEnabled", true));
+  }
+
+  public static boolean isCcDraftModeEnabled(SharedPreferences prefs) {
+    return prefs != null && prefs.getBoolean(KEY_CC_DRAFT_MODE_ENABLED, false);
   }
 
   public static boolean isDailyDigestEnabled(SharedPreferences prefs) {
@@ -421,7 +426,8 @@ public final class AutoReplyBrain {
       String sender,
       String incomingText,
       boolean hasUnreadDivider) {
-    if (!isCatchUpMissedEnabled(prefs)) return false;
+    boolean ccMode = isCcDraftModeEnabled(prefs);
+    if (!ccMode && !isCatchUpMissedEnabled(prefs)) return false;
     if (wasMessageAlreadyReplied(prefs, chatKey, incomingText, 0L)) return false;
     if (hasUnreadDivider) return true;
     // Also catch up if this exact latest message from this sender was captured as pending or failed in the inbox.
@@ -1162,9 +1168,10 @@ public final class AutoReplyBrain {
     String speakingStyle = prefs.getString("speakingStyle", "natural");
     String proactivity = prefs.getString("proactivity", "balanced");
     String personalityMode = getPersonalityMode(prefs);
-    String replySpeed = getReplySpeed(prefs);
+    boolean ccDraftMode = isCcDraftModeEnabled(prefs);
+    String replySpeed = ccDraftMode ? "instant" : getReplySpeed(prefs);
     boolean languageAutoDetect = isLanguageAutoDetectEnabled(prefs);
-    boolean instantAutoReply = !"thoughtful".equals(replySpeed);
+    boolean instantAutoReply = ccDraftMode || !"thoughtful".equals(replySpeed);
     String bgModel = prefs.getString("backgroundModel", "auto");
     String primaryModel = "auto".equals(bgModel) ? prefs.getString("model", "gemini-3.5-flash-lite") : bgModel;
     boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);

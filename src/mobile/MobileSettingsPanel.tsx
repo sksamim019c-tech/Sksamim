@@ -39,6 +39,7 @@ import {
   CalendarClock,
   Download,
   Plus,
+  PenLine,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -138,7 +139,7 @@ const SECTIONS: { id: MobileSettingsSection; label: string; subtitle: string; gr
   { id: 'general', label: 'General', subtitle: 'Theme, accents, personality & interface', group: 'Core', keywords: 'theme dark light accent personality proactivity dnd hide ui', icon: Power },
   { id: 'ai', label: 'AI models & keys', subtitle: 'Gemini API key, models & fallback routing', group: 'Core', keywords: 'api key gemini model live background quota test', icon: Brain },
   { id: 'voice', label: 'Voice', subtitle: 'Speech language, voice tone, wake word & mic', group: 'Core', keywords: 'language tts voice speed pitch wake word mic test', icon: Mic },
-  { id: 'agent', label: 'PC control & safety', subtitle: 'AI Max WhatsApp engine, Tone Style, rules & logs', group: 'Intelligence & Safety', keywords: 'ai max whatsapp auto reply text incoming hub filter memory logs speed language catch up schedule templates analytics', icon: ShieldCheck },
+  { id: 'agent', label: 'PC control & safety', subtitle: 'CC Draft Mode, AI Max WhatsApp engine, Tone Style & logs', group: 'Intelligence & Safety', keywords: 'cc draft compose type ai max whatsapp auto reply text incoming hub filter memory logs speed language catch up schedule templates analytics', icon: ShieldCheck },
   { id: 'permissions', label: 'Permissions', subtitle: 'Microphone, contacts, notifications & accessibility', group: 'Intelligence & Safety', keywords: 'permissions mic contacts notifications accessibility overlay battery', icon: KeyRound },
   { id: 'privacy', label: 'Privacy', subtitle: 'PIN vault, biometric unlock & device sensing', group: 'Intelligence & Safety', keywords: 'privacy pin lock biometric fingerprint face history clipboard', icon: Lock },
   { id: 'presence', label: 'Presence', subtitle: 'Away detection & automatic Do Not Disturb', group: 'Intelligence & Safety', keywords: 'away checkin greeting fullscreen meetings recording dnd', icon: Bell },
@@ -1574,13 +1575,98 @@ export function MobileSettingsPanel({
                     </Row>
                   )}
                 </Group>
+                {/* Standalone CC (Draft-Only Reply Mode) Control */}
+                <Group
+                  title="CC"
+                  icon={PenLine}
+                  hint="Draft-Only Reply Mode — types natural replies directly into the open WhatsApp chat box for you to review and manually tap Send."
+                >
+                  {(() => {
+                    const ccOn = Boolean(autoReplyState.ccDraftModeEnabled);
+                    const aiMaxCurrentlyOn = !ccOn && Boolean(autoReplyState.aiMaxEnabled ?? autoReplyState.enabled);
+                    return (
+                      <div className="px-4 py-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-base font-semibold text-slate-900 dark:text-white">CC</span>
+                              <span
+                                className={`text-xs font-mono font-semibold uppercase ${
+                                  ccOn
+                                    ? 'text-cyan-700 dark:text-cyan-300'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {ccOn ? 'ON · DRAFT-ONLY' : 'OFF'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                              {ccOn
+                                ? 'Active in open WhatsApp chats only · Auto-fills the compose box instantly without sending, skips if you already started typing, and takes priority over AI Max auto-send.'
+                                : 'Off · Turn ON to draft AI replies directly in the active WhatsApp compose box without auto-sending (pauses AI Max background auto-send to avoid conflicts).'}
+                            </p>
+                            {aiMaxCurrentlyOn && (
+                              <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                                Turning CC ON automatically yields AI Max auto-send so only one reply mode runs at a time.
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label="CC"
+                            aria-checked={ccOn}
+                            onClick={() => {
+                              const nextCc = !ccOn;
+                              onConfigureAutoReply({ ccDraftModeEnabled: nextCc });
+                              setActionHint(
+                                nextCc
+                                  ? 'CC Draft Mode ON: replies auto-fill open WhatsApp compose box without sending (AI Max auto-send paused).'
+                                  : 'CC Draft Mode switched OFF.',
+                              );
+                            }}
+                            className={`dm-press inline-flex min-h-[46px] min-w-[116px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                              ccOn
+                                ? 'border-cyan-500/60 bg-cyan-500 text-white shadow-sm'
+                                : 'border-slate-300 dark:border-white/15 bg-slate-200/80 dark:bg-white/10 text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <PenLine size={15} />
+                            <span>{ccOn ? 'CC ON' : 'CC OFF'}</span>
+                          </button>
+                        </div>
+
+                        {ccOn && !autoReplyState.directReplyAccessGranted && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                            <span>Accessibility Access is needed so CC can type drafts into your open WhatsApp input box.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!bridge?.openAccessibilitySettings) {
+                                  setActionHint('Accessibility Service opens in Android Settings inside the APK.');
+                                  return;
+                                }
+                                bridge.openAccessibilitySettings();
+                              }}
+                              className="dm-press min-h-[38px] rounded-lg border border-amber-500/45 bg-amber-500/20 px-3 font-semibold text-amber-900 dark:text-amber-100 whitespace-nowrap cursor-pointer"
+                            >
+                              Enable Accessibility
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </Group>
+
                 <Group
                   title="WhatsApp Auto-Reply — AI Max"
                   icon={Sparkles}
                   hint="One master AI Max engine combining instant language auto-detect, duplicate-free retry queue, Mood Mirror adaptation, Per-contact AI memory, and Behavior & humor adaptation."
                 >
                   {(() => {
-                    const aiMaxOn = Boolean(autoReplyState.aiMaxEnabled ?? autoReplyState.enabled);
+                    const ccOn = Boolean(autoReplyState.ccDraftModeEnabled);
+                    const aiMaxOn = !ccOn && Boolean(autoReplyState.aiMaxEnabled ?? autoReplyState.enabled);
                     const analytics = autoReplyState.analytics;
                     const schedule = autoReplyState.schedule;
                     const contactRules = autoReplyState.contactRules;
@@ -1610,20 +1696,24 @@ export function MobileSettingsPanel({
                                 <span className="text-base font-semibold text-slate-900 dark:text-white">AI Max</span>
                                 <span
                                   className={`text-xs font-mono font-semibold uppercase ${
-                                    !aiMaxOn
-                                      ? 'text-rose-600 dark:text-rose-300'
-                                      : autoReplyState.paused
-                                        ? 'text-amber-600 dark:text-amber-300'
-                                        : 'text-emerald-600 dark:text-emerald-300'
+                                    ccOn
+                                      ? 'text-amber-600 dark:text-amber-300'
+                                      : !aiMaxOn
+                                        ? 'text-rose-600 dark:text-rose-300'
+                                        : autoReplyState.paused
+                                          ? 'text-amber-600 dark:text-amber-300'
+                                          : 'text-emerald-600 dark:text-emerald-300'
                                   }`}
                                 >
-                                  {!aiMaxOn ? 'OFF' : autoReplyState.paused ? 'PAUSED' : 'ON'}
+                                  {ccOn ? 'YIELDED TO CC' : !aiMaxOn ? 'OFF' : autoReplyState.paused ? 'PAUSED' : 'ON'}
                                 </span>
                               </div>
                               <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                                {aiMaxOn
-                                  ? `Active · ${toneLabel} · Auto-language · Duplicate guard & retry ON`
-                                  : 'Turn ON to activate all WhatsApp auto-reply intelligence together.'}
+                                {ccOn
+                                  ? 'Paused while CC Draft Mode is active — only one of AI Max auto-send or CC draft mode is active at a time. Turn ON to resume auto-sending.'
+                                  : aiMaxOn
+                                    ? `Active · ${toneLabel} · Auto-language · Duplicate guard & retry ON`
+                                    : 'Turn ON to activate all WhatsApp auto-reply intelligence together.'}
                               </p>
                             </div>
                             <button
@@ -1633,10 +1723,14 @@ export function MobileSettingsPanel({
                               aria-checked={aiMaxOn}
                               onClick={() => {
                                 const nextOn = !aiMaxOn;
-                                onConfigureAutoReply({ aiMaxEnabled: nextOn, enabled: nextOn });
+                                onConfigureAutoReply({
+                                  aiMaxEnabled: nextOn,
+                                  enabled: nextOn,
+                                  ...(nextOn ? { ccDraftModeEnabled: false } : {}),
+                                });
                                 setActionHint(
                                   nextOn
-                                    ? 'AI Max activated: instant language-matched replies, Mood Mirror, memory & retry queue ON.'
+                                    ? 'AI Max activated: automatic language-matched replies ON (CC Draft Mode turned OFF).'
                                     : 'AI Max switched OFF.',
                                 );
                               }}

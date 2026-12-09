@@ -94,6 +94,7 @@ export interface WhatsAppAnalytics {
 export interface WhatsAppAutoReplyState {
   enabled: boolean;
   aiMaxEnabled?: boolean;
+  ccDraftModeEnabled?: boolean;
   paused?: boolean;
   pausedUntil?: number;
   autoSend: boolean;
@@ -187,6 +188,7 @@ export interface PermissionStatus {
 export interface AutoReplyPatch {
   enabled?: boolean;
   aiMaxEnabled?: boolean;
+  ccDraftModeEnabled?: boolean;
   autoSend?: boolean;
   includeGroups?: boolean;
   notificationReplyEnabled?: boolean;
@@ -240,6 +242,7 @@ export interface NativeState {
   backgroundModel?: string;
   whatsappAutoReplyEnabled?: boolean;
   whatsappAiMaxEnabled?: boolean;
+  whatsappCcDraftModeEnabled?: boolean;
   whatsappAutoReplyPaused?: boolean;
   whatsappAutoReplyPausedUntil?: number;
   whatsappAutoSend?: boolean;
@@ -594,6 +597,7 @@ export const DEFAULT_NATIVE_STATE: NativeState = {
   fallbackAllowed: true,
   whatsappAutoReplyEnabled: true,
   whatsappAiMaxEnabled: true,
+  whatsappCcDraftModeEnabled: false,
   whatsappAutoSend: true,
   whatsappNotificationReplyEnabled: true,
   whatsappDirectReplyEnabled: true,

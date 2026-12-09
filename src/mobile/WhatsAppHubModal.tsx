@@ -218,6 +218,7 @@ export function WhatsAppHubModal({
       ? 'Mood Mirror'
       : (autoReplyState.personalityMode || 'mirror').replace(/^\w/, (c) => c.toUpperCase());
 
+  const ccOn = Boolean(autoReplyState.ccDraftModeEnabled);
   const analytics = autoReplyState.analytics;
   const retryCount = analytics?.retryQueueCount ?? autoReplyState.retryQueueCount ?? 0;
 
@@ -240,7 +241,7 @@ export function WhatsAppHubModal({
                 AI Max WhatsApp Hub
               </h2>
               <p className="truncate text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                {aiMaxOn ? `Active · ${toneLabel}` : 'Off'}
+                {ccOn ? `CC Draft-Only · ${toneLabel}` : aiMaxOn ? `Active · ${toneLabel}` : 'Off'}
                 {analytics ? ` · ${analytics.todayReplied} today` : ''}
                 {retryCount > 0 ? ` · ${retryCount} queued` : ''}
               </p>
@@ -304,27 +305,32 @@ export function WhatsAppHubModal({
             <button
               type="button"
               role="switch"
-              aria-checked={aiMaxOn}
+              aria-checked={!ccOn && aiMaxOn}
               onClick={() => {
                 triggerHaptic();
-                onConfigureAutoReply({ aiMaxEnabled: !aiMaxOn, enabled: !aiMaxOn });
+                const nextAiMax = !(!ccOn && aiMaxOn);
+                onConfigureAutoReply({
+                  aiMaxEnabled: nextAiMax,
+                  enabled: nextAiMax,
+                  ...(nextAiMax ? { ccDraftModeEnabled: false } : {}),
+                });
               }}
               className={`dm-press flex min-h-[54px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
-                aiMaxOn
+                !ccOn && aiMaxOn
                   ? 'border-cyan-500/50 bg-cyan-500/12 text-slate-900 dark:text-cyan-100'
                   : 'border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] text-slate-700 dark:text-slate-300'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <Sparkles size={18} className={aiMaxOn ? 'text-cyan-500 shrink-0' : 'text-slate-400 shrink-0'} />
+                <Sparkles size={18} className={!ccOn && aiMaxOn ? 'text-cyan-500 shrink-0' : 'text-slate-400 shrink-0'} />
                 <div className="min-w-0">
                   <div className="text-sm font-semibold truncate">AI Max</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {aiMaxOn ? 'Unified engine · Duplicate & miss guard ON' : 'Paused / Off'}
+                    {ccOn ? 'Yielded to CC Draft-Only' : aiMaxOn ? 'Unified engine · Duplicate & miss guard ON' : 'Paused / Off'}
                   </div>
                 </div>
               </div>
-              <ToggleSwitch on={aiMaxOn} />
+              <ToggleSwitch on={!ccOn && aiMaxOn} />
             </button>
 
             <button

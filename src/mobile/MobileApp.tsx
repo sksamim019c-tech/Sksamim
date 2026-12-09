@@ -169,6 +169,7 @@ function WordRevealText({ text, animate = true }: { text: string; animate?: bool
 const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   enabled: true,
   aiMaxEnabled: true,
+  ccDraftModeEnabled: false,
   paused: false,
   pausedUntil: 0,
   autoSend: true,
@@ -2393,7 +2394,16 @@ export default function MobileApp() {
   const handleConfigureAutoReply = useCallback(
     (patch: AutoReplyPatch) => {
       const prev = autoReplyStateRef.current;
-      const aiMaxToggle = typeof patch.aiMaxEnabled === 'boolean' ? patch.aiMaxEnabled : undefined;
+      const ccToggle = typeof patch.ccDraftModeEnabled === 'boolean' ? patch.ccDraftModeEnabled : undefined;
+      const rawAiMaxToggle = typeof patch.aiMaxEnabled === 'boolean' ? patch.aiMaxEnabled : undefined;
+      const aiMaxToggle = ccToggle === true ? false : rawAiMaxToggle;
+      const nextCcMode =
+        ccToggle !== undefined
+          ? ccToggle
+          : aiMaxToggle === true || patch.enabled === true
+            ? false
+            : Boolean(prev.ccDraftModeEnabled);
+
       let nextPausedUntil = prev.pausedUntil ?? 0;
       let nextPaused = Boolean(prev.paused);
       if (typeof patch.pausedUntil === 'number') {
@@ -2415,9 +2425,19 @@ export default function MobileApp() {
         nextPaused = false;
       }
 
-      const resolvedEnabled =
-        aiMaxToggle !== undefined ? aiMaxToggle : typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled;
-      const resolvedAiMax = aiMaxToggle !== undefined ? aiMaxToggle : resolvedEnabled;
+      const resolvedEnabled = nextCcMode
+        ? false
+        : aiMaxToggle !== undefined
+          ? aiMaxToggle
+          : typeof patch.enabled === 'boolean'
+            ? patch.enabled
+            : prev.enabled;
+      const resolvedAiMax = nextCcMode ? false : aiMaxToggle !== undefined ? aiMaxToggle : resolvedEnabled;
+      const resolvedAutoSend = nextCcMode
+        ? false
+        : aiMaxToggle === true
+          ? (patch.autoSend ?? true)
+          : (patch.autoSend ?? prev.autoSend ?? true);
 
       let nextContactRules = patch.contactRules ?? prev.contactRules ?? DEFAULT_AUTOREPLY_STATE.contactRules;
       if (patch.overrideContact) {
@@ -2455,12 +2475,16 @@ export default function MobileApp() {
         ...patch,
         enabled: resolvedEnabled,
         aiMaxEnabled: resolvedAiMax,
+        ccDraftModeEnabled: nextCcMode,
+        autoSend: resolvedAutoSend,
         paused: nextPaused,
         pausedUntil: nextPausedUntil,
         notificationReplyEnabled:
           aiMaxToggle === true ? true : (patch.notificationReplyEnabled ?? prev.notificationReplyEnabled ?? true),
-        directReplyEnabled: aiMaxToggle === true ? true : (patch.directReplyEnabled ?? prev.directReplyEnabled ?? true),
-        autoDetectEnabled: aiMaxToggle === true ? true : (patch.autoDetectEnabled ?? prev.autoDetectEnabled ?? true),
+        directReplyEnabled:
+          nextCcMode || aiMaxToggle === true ? true : (patch.directReplyEnabled ?? prev.directReplyEnabled ?? true),
+        autoDetectEnabled:
+          nextCcMode || aiMaxToggle === true ? true : (patch.autoDetectEnabled ?? prev.autoDetectEnabled ?? true),
         duplicateProtectionEnabled:
           aiMaxToggle === true ? true : (patch.duplicateProtectionEnabled ?? prev.duplicateProtectionEnabled ?? true),
         backgroundServiceEnabled:
@@ -2473,7 +2497,7 @@ export default function MobileApp() {
         catchUpMissedEnabled:
           aiMaxToggle === true ? true : (patch.catchUpMissedEnabled ?? prev.catchUpMissedEnabled ?? true),
         incomingCaptureEnabled:
-          aiMaxToggle === true ? true : (patch.incomingCaptureEnabled ?? prev.incomingCaptureEnabled ?? true),
+          nextCcMode || aiMaxToggle === true ? true : (patch.incomingCaptureEnabled ?? prev.incomingCaptureEnabled ?? true),
         dailyDigestEnabled:
           aiMaxToggle === true ? true : (patch.dailyDigestEnabled ?? prev.dailyDigestEnabled ?? true),
         replySpeed: aiMaxToggle === true ? (patch.replySpeed ?? prev.replySpeed ?? 'instant') : (patch.replySpeed ?? prev.replySpeed ?? 'instant'),
@@ -2489,6 +2513,7 @@ export default function MobileApp() {
         const nativePayload: Record<string, unknown> = {
           enabled: next.enabled,
           aiMaxEnabled: next.aiMaxEnabled !== false,
+          ccDraftModeEnabled: next.ccDraftModeEnabled === true,
           autoSend: next.autoSend,
           includeGroups: next.includeGroups,
           directReplyEnabled: next.directReplyEnabled !== false,
@@ -2522,7 +2547,15 @@ export default function MobileApp() {
           if (patch.overrideNote !== undefined) nativePayload.overrideNote = patch.overrideNote;
         }
         bridge.configureWhatsAppAutoReply(JSON.stringify(nativePayload));
-        if (nextPaused) {
+        if (ccToggle === true) {
+          if (!nativeStateRef.current.keyConfigured) {
+            setNoticeText('CC Draft Mode ON — add a Gemini API key in Settings so drafts can generate.');
+          } else if (!next.directReplyAccessGranted) {
+            setNoticeText('CC Draft Mode ON — enable Accessibility Access in Permissions so drafts type into open WhatsApp chats.');
+          } else {
+            setNoticeText('CC Draft Mode ON — replies auto-fill inside open WhatsApp chats without auto-sending (AI Max auto-send paused).');
+          }
+        } else if (nextPaused) {
           setNoticeText(
             nextPausedUntil > 0
               ? `AI Max paused for ${patch.pauseMinutes} min.`
@@ -2537,7 +2570,7 @@ export default function MobileApp() {
           ) {
             setNoticeText('AI Max ON — open Settings → Permissions to enable Notification or Accessibility access.');
           } else if (aiMaxToggle === true) {
-            setNoticeText('AI Max activated — smart reply, Mood Mirror, memory & safety rules are live.');
+            setNoticeText('AI Max activated — smart reply, Mood Mirror, memory & safety rules are live (CC turned off).');
           }
         }
       } else {
@@ -2546,8 +2579,10 @@ export default function MobileApp() {
         } catch {
           /* ignore */
         }
-        if (aiMaxToggle === true) {
-          setNoticeText('AI Max preview activated — all core and advanced auto-reply modules enabled.');
+        if (ccToggle === true) {
+          setNoticeText('CC Draft Mode ON — drafts appear in open WhatsApp compose box only (AI Max auto-send yielded).');
+        } else if (aiMaxToggle === true) {
+          setNoticeText('AI Max preview activated — automatic replies enabled (CC turned off).');
         }
       }
     },
@@ -2926,7 +2961,7 @@ export default function MobileApp() {
               className="h-5 w-5 rounded-md object-cover ring-1 ring-cyan-500/40"
             />
             <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
-              {BRAND_NAME} · {!autoReplyState.enabled ? 'OFF' : autoReplyPaused ? 'PAUSED' : autoReplyNeedsSetup ? 'SETUP' : 'ACTIVE'}
+              {BRAND_NAME} · {autoReplyState.ccDraftModeEnabled ? 'CC DRAFT' : !autoReplyState.enabled ? 'OFF' : autoReplyPaused ? 'PAUSED' : autoReplyNeedsSetup ? 'SETUP' : 'ACTIVE'}
             </span>
             <button
               type="button"
@@ -3513,26 +3548,38 @@ export default function MobileApp() {
                     triggerHaptic();
                     if (autoReplyPaused) {
                       handleConfigureAutoReply({ pauseMinutes: 0 });
+                    } else if (autoReplyState.ccDraftModeEnabled) {
+                      handleConfigureAutoReply({ aiMaxEnabled: true, enabled: true, ccDraftModeEnabled: false });
                     } else {
                       handleConfigureAutoReply({ aiMaxEnabled: !autoReplyState.enabled });
                     }
                   }}
-                  aria-pressed={autoReplyState.enabled && !autoReplyPaused}
+                  aria-pressed={(autoReplyState.enabled && !autoReplyPaused) || Boolean(autoReplyState.ccDraftModeEnabled)}
                   className={`dm-press flex items-center justify-between rounded-xl border p-3.5 text-left cursor-pointer ${
-                    !autoReplyState.enabled
-                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200'
-                      : autoReplyPaused
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-                        : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-100'
+                    autoReplyState.ccDraftModeEnabled
+                      ? 'border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-100'
+                      : !autoReplyState.enabled
+                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                        : autoReplyPaused
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                          : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-100'
                   }`}
                 >
                   <span className="flex items-center gap-2.5">
                     {autoReplyPaused ? <PauseCircle size={17} /> : <Power size={17} />}
                     <span>
                       <span className="block text-sm font-semibold">
-                        {!autoReplyState.enabled ? 'AI MAX: OFF' : autoReplyPaused ? 'PAUSED' : 'AI MAX: ON'}
+                        {autoReplyState.ccDraftModeEnabled
+                          ? 'CC: DRAFT-ONLY'
+                          : !autoReplyState.enabled
+                            ? 'AI MAX: OFF'
+                            : autoReplyPaused
+                              ? 'PAUSED'
+                              : 'AI MAX: ON'}
                       </span>
-                      <span className="block text-xs opacity-80">WhatsApp Auto-Reply</span>
+                      <span className="block text-xs opacity-80">
+                        {autoReplyState.ccDraftModeEnabled ? 'Tap for AI Max Auto-Send' : 'WhatsApp Auto-Reply'}
+                      </span>
                     </span>
                   </span>
                 </button>

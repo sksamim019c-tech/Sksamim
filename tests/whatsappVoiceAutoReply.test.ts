@@ -164,3 +164,43 @@ test('Task 2: AI Max master system across Android Bridge, Settings, Hub, and Mob
   assert.match(appTsx, /PINNED_HISTORY_STORAGE_KEY/);
   assert.match(appTsx, /Grant Recommended Permissions/);
 });
+
+test('CC (Draft-Only Reply Mode): standalone PC control & safety toggle, foreground Accessibility compose fill, user-typing guard, and AI Max priority exclusivity', async () => {
+  const brainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8');
+  const listenerJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8');
+  const directJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppDirectReplyService.java', 'utf8');
+  const mainJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+  const typesTs = await fs.readFile('src/mobile/mobileTypes.ts', 'utf8');
+  const settingsTsx = await fs.readFile('src/mobile/MobileSettingsPanel.tsx', 'utf8');
+  const hubTsx = await fs.readFile('src/mobile/WhatsAppHubModal.tsx', 'utf8');
+  const appTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
+
+  // AutoReplyBrain & NotificationListener guard (CC never auto-sends in background)
+  assert.match(brainJava, /KEY_CC_DRAFT_MODE_ENABLED/);
+  assert.match(brainJava, /isCcDraftModeEnabled\(/);
+  assert.match(listenerJava, /isCcDraftModeEnabled\(/);
+  assert.match(listenerJava, /CC Draft Mode active — open chat in WhatsApp to draft into compose box\./);
+
+  // Foreground WhatsAppDirectReplyService draft-only Accessibility typing + existing user input protection
+  assert.match(directJava, /lastCcDraftByChat/);
+  assert.match(directJava, /lastCcDraftSourceByChat/);
+  assert.match(directJava, /Skipped CC auto-fill — you already started typing in the compose box\./);
+  assert.match(directJava, /Skipped CC auto-fill — compose box already contains your typed text\./);
+  assert.match(directJava, /CC Draft typed into WhatsApp compose box — review & tap Send\./);
+  assert.match(directJava, /ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE/);
+
+  // MainActivity bridge mutual exclusivity & state exposure
+  assert.match(mainJava, /"whatsappCcDraftModeEnabled"/);
+  assert.match(mainJava, /"ccDraftModeEnabled"/);
+  assert.match(mainJava, /KEY_CC_DRAFT_MODE_ENABLED/);
+
+  // TypeScript contracts & standalone UI toggle inside PC control & safety
+  assert.match(typesTs, /ccDraftModeEnabled\?:\s*boolean/);
+  assert.match(typesTs, /whatsappCcDraftModeEnabled\?:\s*boolean/);
+  assert.match(settingsTsx, /title="CC"/);
+  assert.match(settingsTsx, /aria-label="CC"/);
+  assert.match(settingsTsx, /YIELDED TO CC/);
+  assert.match(hubTsx, /CC Draft-Only/);
+  assert.match(appTsx, /CC: DRAFT-ONLY/);
+});
+

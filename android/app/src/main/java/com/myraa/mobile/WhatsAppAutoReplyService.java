@@ -235,7 +235,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
   private void drainRetryQueue() {
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-    if (!prefs.getBoolean("whatsappAutoReplyEnabled", true)
+    if (AutoReplyBrain.isCcDraftModeEnabled(prefs)
+        || !prefs.getBoolean("whatsappAutoReplyEnabled", true)
         || !AutoReplyBrain.isNotificationReplyEnabled(prefs)
         || AutoReplyBrain.isAutoReplyPaused(prefs)) {
       return;
@@ -346,14 +347,19 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     if (!"com.whatsapp".equals(pkg) && !"com.whatsapp.w4b".equals(pkg)) return;
 
     final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+    final boolean ccMode = AutoReplyBrain.isCcDraftModeEnabled(prefs);
     final boolean paused = AutoReplyBrain.isAutoReplyPaused(prefs);
     final boolean autoDetect = AutoReplyBrain.isAutoDetectEnabled(prefs);
-    final boolean textActive = prefs.getBoolean("whatsappAutoReplyEnabled", true)
+    final boolean textActive = !ccMode
+      && prefs.getBoolean("whatsappAutoReplyEnabled", true)
       && AutoReplyBrain.isNotificationReplyEnabled(prefs)
       && autoDetect
       && !paused;
     final boolean captureActive = AutoReplyBrain.isIncomingCaptureEnabled(prefs);
 
+    if (ccMode && fromBacklog) {
+      return;
+    }
     if (!textActive && (!captureActive || fromBacklog)) {
       return;
     }
@@ -400,6 +406,28 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String tagKey = (sbn.getTag() != null && !sbn.getTag().trim().isEmpty())
       ? pkg + "|" + sbn.getTag().trim().toLowerCase(Locale.ROOT)
       : senderKey;
+
+    if (ccMode) {
+      if (captureActive) {
+        if (!payload.contextRoles.isEmpty()) {
+          AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
+        }
+        AutoReplyBrain.upsertIncomingMessage(
+          this,
+          prefs,
+          null,
+          pkg,
+          senderDisplay,
+          isGroup,
+          effectiveIncoming,
+          hasImage,
+          "pending",
+          null,
+          "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
+        );
+      }
+      return;
+    }
 
     if (fromBacklog && AutoReplyBrain.wasMessageAlreadyReplied(prefs, tagKey, effectiveIncoming, payload.timestamp)) {
       return;

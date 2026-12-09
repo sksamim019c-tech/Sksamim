@@ -701,6 +701,7 @@ public class MainActivity extends Activity {
       "backgroundModel", prefs.getString("backgroundModel", "auto"),
       "whatsappAutoReplyEnabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
       "whatsappAiMaxEnabled", AutoReplyBrain.isAiMaxEnabled(prefs),
+      "whatsappCcDraftModeEnabled", AutoReplyBrain.isCcDraftModeEnabled(prefs),
       "whatsappAutoReplyPaused", AutoReplyBrain.isAutoReplyPaused(prefs),
       "whatsappAutoReplyPausedUntil", AutoReplyBrain.getPausedUntil(prefs),
       "whatsappAutoSend", prefs.getBoolean("whatsappAutoSend", true),
@@ -731,6 +732,7 @@ public class MainActivity extends Activity {
     JSONObject obj = json(
       "enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true),
       "aiMaxEnabled", AutoReplyBrain.isAiMaxEnabled(prefs),
+      "ccDraftModeEnabled", AutoReplyBrain.isCcDraftModeEnabled(prefs),
       "paused", paused,
       "pausedUntil", pausedUntil,
       "autoSend", prefs.getBoolean("whatsappAutoSend", true),
@@ -1038,24 +1040,41 @@ public class MainActivity extends Activity {
       try {
         JSONObject input = new JSONObject(raw == null ? "{}" : raw);
         boolean hasAiMax = input.has("aiMaxEnabled");
-        boolean aiMaxEnabled = hasAiMax
-          ? input.optBoolean("aiMaxEnabled", true)
-          : input.optBoolean("enabled", AutoReplyBrain.isAiMaxEnabled(prefs));
-        boolean activatingAiMax = hasAiMax && aiMaxEnabled;
-        boolean enabled = hasAiMax ? aiMaxEnabled : input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true));
+        boolean hasCc = input.has("ccDraftModeEnabled");
+        boolean ccDraftModeEnabled = hasCc
+          ? input.optBoolean("ccDraftModeEnabled", false)
+          : AutoReplyBrain.isCcDraftModeEnabled(prefs);
+        boolean aiMaxRequestedOn = (hasAiMax && input.optBoolean("aiMaxEnabled", false))
+          || (!hasAiMax && input.has("enabled") && input.optBoolean("enabled", false));
+        if (hasCc && ccDraftModeEnabled) {
+          // CC takes priority: pause background/auto-send AI Max so only draft-only typing is active.
+          aiMaxRequestedOn = false;
+        } else if (aiMaxRequestedOn && !hasCc) {
+          // Turning AI Max auto-send ON clears CC Draft Mode so only one mode is active at a time.
+          ccDraftModeEnabled = false;
+        }
+        boolean aiMaxEnabled = ccDraftModeEnabled
+          ? false
+          : (hasAiMax ? input.optBoolean("aiMaxEnabled", true) : input.optBoolean("enabled", AutoReplyBrain.isAiMaxEnabled(prefs)));
+        boolean activatingAiMax = !ccDraftModeEnabled && hasAiMax && aiMaxEnabled;
+        boolean enabled = ccDraftModeEnabled
+          ? false
+          : (hasAiMax ? aiMaxEnabled : input.optBoolean("enabled", prefs.getBoolean("whatsappAutoReplyEnabled", true)));
 
-        boolean autoSend = activatingAiMax ? input.optBoolean("autoSend", true) : input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true));
+        boolean autoSend = ccDraftModeEnabled
+          ? false
+          : (activatingAiMax ? input.optBoolean("autoSend", true) : input.optBoolean("autoSend", prefs.getBoolean("whatsappAutoSend", true)));
         boolean includeGroups = input.optBoolean("includeGroups", prefs.getBoolean("whatsappAutoReplyGroups", false));
         boolean notificationReplyEnabled = activatingAiMax || input.optBoolean("notificationReplyEnabled", AutoReplyBrain.isNotificationReplyEnabled(prefs));
-        boolean directReplyEnabled = activatingAiMax || input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
+        boolean directReplyEnabled = ccDraftModeEnabled || activatingAiMax || input.optBoolean("directReplyEnabled", prefs.getBoolean("whatsappDirectReplyEnabled", true));
         boolean backgroundServiceEnabled = activatingAiMax || input.optBoolean("backgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs));
-        boolean autoDetectEnabled = activatingAiMax || input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
+        boolean autoDetectEnabled = ccDraftModeEnabled || activatingAiMax || input.optBoolean("autoDetectEnabled", AutoReplyBrain.isAutoDetectEnabled(prefs));
         boolean duplicateProtectionEnabled = activatingAiMax || input.optBoolean("duplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs));
         boolean smartMemoryEnabled = activatingAiMax || input.optBoolean("smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs));
         boolean adaptiveToneEnabled = activatingAiMax || input.optBoolean("adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs));
         boolean languageAutoDetect = activatingAiMax || input.optBoolean("languageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs));
         boolean catchUpMissedEnabled = activatingAiMax || input.optBoolean("catchUpMissedEnabled", AutoReplyBrain.isCatchUpMissedEnabled(prefs));
-        boolean incomingCaptureEnabled = activatingAiMax || input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
+        boolean incomingCaptureEnabled = ccDraftModeEnabled || activatingAiMax || input.optBoolean("incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs));
         boolean dailyDigestEnabled = input.has("dailyDigestEnabled")
           ? input.optBoolean("dailyDigestEnabled", true)
           : (activatingAiMax || AutoReplyBrain.isDailyDigestEnabled(prefs));
@@ -1065,6 +1084,7 @@ public class MainActivity extends Activity {
 
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean(AutoReplyBrain.KEY_AI_MAX_ENABLED, aiMaxEnabled)
+          .putBoolean(AutoReplyBrain.KEY_CC_DRAFT_MODE_ENABLED, ccDraftModeEnabled)
           .putBoolean("whatsappAutoReplyEnabled", enabled)
           .putBoolean("whatsappAutoSend", autoSend)
           .putBoolean("whatsappAutoReplyGroups", includeGroups)
@@ -1146,7 +1166,7 @@ public class MainActivity extends Activity {
           }
         }
 
-        final boolean triggerScan = enabled && catchUpMissedEnabled;
+        final boolean triggerScan = enabled && !ccDraftModeEnabled && catchUpMissedEnabled;
         runOnUiThread(() -> {
           syncAutoReplyForegroundService();
           if (enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
