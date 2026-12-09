@@ -210,6 +210,8 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       skipReason = "Skipped by conversation filter rules.";
     } else if (!ccMode && AutoReplyBrain.isUnknownContactBlocked(this, prefs, chatTitle)) {
       skipReason = "Skipped unknown number by contact rule.";
+    } else if (!ccMode && AutoReplyBrain.isOtpOrBankMessage(incomingText)) {
+      skipReason = "Skipped OTP / bank transaction alert.";
     } else if (!ccMode) {
       String scheduleSkip = AutoReplyBrain.getActiveScheduleSkipReason(prefs);
       if (!scheduleSkip.isEmpty()) {
@@ -259,6 +261,10 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
           }
           final String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, finalSender, finalIncoming, finalGroup);
           AutoReplyBrain.removeFromRetryQueue(prefs, finalSender, finalIncoming);
+          if (autoSend && !draftOnly && !stillCc) {
+            long typingDelay = AutoReplyBrain.computeTypingDelayMs(reply);
+            try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
+          }
           mainHandler.post(() -> dispatchDirectReply(prefs, finalIncomingId, finalPkg, finalChatKey, finalSender, finalIncoming, reply, autoSend, draftOnly, stillCc));
           completed = true;
         } catch (Exception error) {

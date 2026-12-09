@@ -712,6 +712,8 @@ public class MainActivity extends Activity {
       "whatsappDuplicateProtectionEnabled", AutoReplyBrain.isDuplicateProtectionEnabled(prefs),
       "whatsappBackgroundServiceEnabled", AutoReplyBrain.isBackgroundServiceEnabled(prefs),
       "whatsappReplySpeed", AutoReplyBrain.getReplySpeed(prefs),
+      "whatsappReplyLength", AutoReplyBrain.getReplyLength(prefs),
+      "whatsappHumorLevel", AutoReplyBrain.getHumorLevel(prefs),
       "whatsappLanguageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs),
       "whatsappCatchUpMissed", AutoReplyBrain.isCatchUpMissedEnabled(prefs),
       "whatsappIncomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs),
@@ -745,6 +747,8 @@ public class MainActivity extends Activity {
       "smartMemoryEnabled", AutoReplyBrain.isSmartMemoryEnabled(prefs),
       "adaptiveToneEnabled", AutoReplyBrain.isAdaptiveToneEnabled(prefs),
       "replySpeed", AutoReplyBrain.getReplySpeed(prefs),
+      "replyLength", AutoReplyBrain.getReplyLength(prefs),
+      "humorLevel", AutoReplyBrain.getHumorLevel(prefs),
       "languageAutoDetect", AutoReplyBrain.isLanguageAutoDetectEnabled(prefs),
       "catchUpMissedEnabled", AutoReplyBrain.isCatchUpMissedEnabled(prefs),
       "incomingCaptureEnabled", AutoReplyBrain.isIncomingCaptureEnabled(prefs),
@@ -1081,6 +1085,12 @@ public class MainActivity extends Activity {
         String replySpeed = activatingAiMax
           ? AutoReplyBrain.normalizeReplySpeed(input.optString("replySpeed", "instant"))
           : AutoReplyBrain.normalizeReplySpeed(input.optString("replySpeed", AutoReplyBrain.getReplySpeed(prefs)));
+        String replyLength = input.has("replyLength")
+          ? AutoReplyBrain.normalizeReplyLength(input.optString("replyLength", "match"))
+          : AutoReplyBrain.getReplyLength(prefs);
+        String humorLevel = input.has("humorLevel")
+          ? AutoReplyBrain.normalizeHumorLevel(input.optString("humorLevel", "light"))
+          : AutoReplyBrain.getHumorLevel(prefs);
 
         SharedPreferences.Editor edit = prefs.edit()
           .putBoolean(AutoReplyBrain.KEY_AI_MAX_ENABLED, aiMaxEnabled)
@@ -1096,6 +1106,8 @@ public class MainActivity extends Activity {
           .putBoolean(AutoReplyBrain.KEY_SMART_MEMORY_ENABLED, smartMemoryEnabled)
           .putBoolean(AutoReplyBrain.KEY_ADAPTIVE_TONE_ENABLED, adaptiveToneEnabled)
           .putString(AutoReplyBrain.KEY_REPLY_SPEED, replySpeed)
+          .putString(AutoReplyBrain.KEY_REPLY_LENGTH, replyLength)
+          .putString(AutoReplyBrain.KEY_HUMOR_LEVEL, humorLevel)
           .putBoolean(AutoReplyBrain.KEY_LANGUAGE_AUTO_DETECT, languageAutoDetect)
           .putBoolean(AutoReplyBrain.KEY_CATCH_UP_MISSED, catchUpMissedEnabled)
           .putBoolean(AutoReplyBrain.KEY_INCOMING_CAPTURE_ENABLED, incomingCaptureEnabled)
@@ -1187,6 +1199,13 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void clearWhatsAppAutoReplyLog() {
       prefs.edit().putString("whatsapp_autoreply_log", "[]").commit();
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void deleteWhatsAppAutoReplyLog(final String id) {
+      AutoReplyBrain.deleteAutoReplyLogEntry(prefs, id);
+      emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+    }
+    @JavascriptInterface public void resendWhatsAppAutoReplyLog(final String id, final String sender, final String incomingText, final String pkg) {
+      replyToWhatsAppMessageNow(id, sender, incomingText, pkg);
     }
     @JavascriptInterface public void clearWhatsAppContactMemory() {
       AutoReplyBrain.clearAllContactMemory(prefs);

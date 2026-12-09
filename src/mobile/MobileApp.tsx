@@ -111,6 +111,7 @@ import {
   type MobileThemeAccent,
   type NativeState,
   type PermissionStatus,
+  type WhatsAppAutoReplyLogItem,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
 
@@ -182,6 +183,8 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   duplicateProtectionEnabled: true,
   replySpeed: 'instant',
   personalityMode: 'mirror',
+  replyLength: 'match',
+  humorLevel: 'light',
   languageAutoDetect: true,
   catchUpMissedEnabled: true,
   incomingCaptureEnabled: true,
@@ -2494,6 +2497,8 @@ export default function MobileApp() {
           aiMaxToggle === true ? true : (patch.dailyDigestEnabled ?? prev.dailyDigestEnabled ?? true),
         replySpeed: aiMaxToggle === true ? (patch.replySpeed ?? prev.replySpeed ?? 'instant') : (patch.replySpeed ?? prev.replySpeed ?? 'instant'),
         personalityMode: patch.personalityMode ?? prev.personalityMode ?? 'mirror',
+        replyLength: patch.replyLength ?? prev.replyLength ?? 'match',
+        humorLevel: patch.humorLevel ?? prev.humorLevel ?? 'light',
         schedule: patch.schedule ?? prev.schedule ?? DEFAULT_AUTOREPLY_STATE.schedule,
         quickTemplates: patch.quickTemplates ?? prev.quickTemplates ?? DEFAULT_AUTOREPLY_STATE.quickTemplates,
         contactRules: nextContactRules,
@@ -2520,11 +2525,15 @@ export default function MobileApp() {
           smartMemoryEnabled: next.smartMemoryEnabled !== false,
           adaptiveToneEnabled: next.adaptiveToneEnabled !== false,
           dailyDigestEnabled: next.dailyDigestEnabled !== false,
+          replyLength: next.replyLength || 'match',
+          humorLevel: next.humorLevel || 'light',
         };
         if (typeof patch.pausedUntil === 'number') nativePayload.pausedUntil = patch.pausedUntil;
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
         if (patch.ruleMode !== undefined) nativePayload.ruleMode = patch.ruleMode;
         if (patch.personalityMode !== undefined) nativePayload.personalityMode = patch.personalityMode;
+        if (patch.replyLength !== undefined) nativePayload.replyLength = patch.replyLength;
+        if (patch.humorLevel !== undefined) nativePayload.humorLevel = patch.humorLevel;
         if (patch.selectedConversations !== undefined) {
           nativePayload.selectedConversations = patch.selectedConversations;
         }
@@ -2596,6 +2605,41 @@ export default function MobileApp() {
       });
     }
   }, [bridge]);
+
+  const handleDeleteAutoReplyLog = useCallback(
+    (logId: string) => {
+      if (bridge?.deleteWhatsAppAutoReplyLog) {
+        bridge.deleteWhatsAppAutoReplyLog(logId);
+      }
+      setAutoReplyState((prev) => {
+        const next = {
+          ...prev,
+          logs: (prev.logs || []).filter((entry) => entry.id !== logId),
+        };
+        if (!bridge?.deleteWhatsAppAutoReplyLog) {
+          try {
+            window.localStorage.setItem(PREVIEW_AUTOREPLY_KEY, JSON.stringify(next));
+          } catch {
+            /* ignore */
+          }
+        }
+        return next;
+      });
+    },
+    [bridge],
+  );
+
+  const handleResendAutoReplyLog = useCallback(
+    (entry: WhatsAppAutoReplyLogItem) => {
+      if (bridge?.resendWhatsAppAutoReplyLog) {
+        bridge.resendWhatsAppAutoReplyLog(entry.id, entry.sender, entry.incoming, 'com.whatsapp');
+        setNoticeText(`Re-queuing AI reply for ${entry.sender}…`);
+      } else {
+        setNoticeText(`Re-sending reply to ${entry.sender} runs inside the Android APK.`);
+      }
+    },
+    [bridge],
+  );
 
   const handleClearIncomingMessages = useCallback(() => {
     if (bridge?.clearWhatsAppIncomingMessages) {
@@ -2777,31 +2821,21 @@ export default function MobileApp() {
         data-ui-motion={uiMotion ? 'full' : 'reduced'}
         className={`relative w-full max-w-full h-[100dvh] max-h-[100dvh] overflow-hidden theme-transition flex flex-col justify-between p-3 sm:p-4 select-none ${
           hudHomeActive
-            ? 'bg-[#05080d] text-slate-100'
+            ? 'bg-[#0A0F16] text-slate-100'
             : isDarkMode
               ? `bg-[#02050a] text-slate-100 ${getAmbientStyles(true)}`
               : `text-slate-900 ${getAmbientStyles(false)}`
         }`}
       >
-        {/* Ambient technical grid & soft vignette */}
+        {/* Ambient radial soft vignette */}
         {hudHomeActive ? (
-          <>
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                backgroundImage:
-                  'linear-gradient(rgba(34,211,238,0.038) 1px, transparent 1px), linear-gradient(90deg, rgba(34,211,238,0.038) 1px, transparent 1px)',
-                backgroundSize: '28px 28px',
-              }}
-            />
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                background:
-                  'radial-gradient(ellipse at 50% 34%, rgba(34,211,238,0.07) 0%, rgba(5,8,13,0.45) 58%, rgba(2,4,8,0.92) 100%)',
-              }}
-            />
-          </>
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(ellipse at 50% 24%, rgba(34,211,238,0.08) 0%, rgba(10,15,22,0.5) 55%, rgba(6,10,16,0.95) 100%)',
+            }}
+          />
         ) : (
           <div
             className={`absolute inset-0 pointer-events-none ${
@@ -3094,6 +3128,11 @@ export default function MobileApp() {
               modelPopoverRef={modelPopoverRef}
               reducedMotion={!uiMotion}
               triggerHaptic={triggerHaptic}
+              onDeleteLogEntry={handleDeleteAutoReplyLog}
+              onResendLogEntry={handleResendAutoReplyLog}
+              onMuteContact={handleToggleWhatsAppChatPause}
+              onClearAutoReplyLog={handleClearAutoReplyLog}
+              onExportBackup={handleExportAiMaxBackup}
             />
           ) : (
             /* DEDICATED CHAT TAB VIEW */
@@ -3390,112 +3429,122 @@ export default function MobileApp() {
             </>
           )}
 
-          {/* FIXED BOTTOM NAVIGATION BAR (Home, Chat, Studio, Settings) */}
+          {/* FIXED BOTTOM NAVIGATION BAR (Home, Chat, Studio, Settings — 56px height, filled active icons) */}
           <nav
             aria-label="Primary app sections"
-            className={`grid grid-cols-4 gap-1 p-1 shadow-xl backdrop-blur-xl ${
+            className={`grid grid-cols-4 gap-1 h-[56px] p-1 shadow-xl backdrop-blur-xl ${
               hudHomeActive
-                ? 'rounded-[14px] border border-cyan-400/20 bg-[#08101c]/85'
+                ? 'rounded-[20px] border border-white/[0.08] bg-[#111A24]/95'
                 : `rounded-2xl border ${isDarkMode ? 'border-white/10 bg-[#050a14]/95' : 'border-slate-200 bg-white/95'}`
             }`}
           >
-            <button
-              type="button"
-              aria-current={!showCodingStudio && !showSettings && activeHomeTab === 'home' ? 'page' : undefined}
-              onClick={() => {
-                triggerHaptic();
-                setShowCodingStudio(false);
-                setShowSettings(false);
-                setActiveHomeTab('home');
-              }}
-              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                !showCodingStudio && !showSettings && activeHomeTab === 'home'
-                  ? 'bg-cyan-400/15 text-cyan-200 border border-cyan-400/40'
-                  : hudHomeActive
-                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <Home size={17} />
-              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Home</span>
-            </button>
+            {(() => {
+              const homeActive = !showCodingStudio && !showSettings && activeHomeTab === 'home';
+              const chatActive = !showCodingStudio && !showSettings && activeHomeTab === 'chat';
+              const studioActive = showCodingStudio;
+              const settingsActive = showSettings;
+              return (
+                <>
+                  <button
+                    type="button"
+                    aria-current={homeActive ? 'page' : undefined}
+                    onClick={() => {
+                      triggerHaptic();
+                      setShowCodingStudio(false);
+                      setShowSettings(false);
+                      setActiveHomeTab('home');
+                    }}
+                    className={`dm-press flex h-full flex-col items-center justify-center gap-0.5 rounded-2xl px-2 text-[11px] font-medium cursor-pointer transition-colors ${
+                      homeActive
+                        ? 'bg-[#22D3EE]/16 text-[#22D3EE] border border-[#22D3EE]/35'
+                        : hudHomeActive
+                          ? 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <Home size={18} fill={homeActive ? 'currentColor' : 'none'} strokeWidth={homeActive ? 2.1 : 1.75} />
+                    <span>Home</span>
+                  </button>
 
-            <button
-              type="button"
-              aria-current={!showCodingStudio && !showSettings && activeHomeTab === 'chat' ? 'page' : undefined}
-              onClick={() => {
-                triggerHaptic();
-                setShowCodingStudio(false);
-                setShowSettings(false);
-                setActiveHomeTab('chat');
-                setTimeout(() => textInputRef.current?.focus(), 60);
-              }}
-              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                !showCodingStudio && !showSettings && activeHomeTab === 'chat'
-                  ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : hudHomeActive
-                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <MessageSquare size={17} />
-              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Chat</span>
-            </button>
+                  <button
+                    type="button"
+                    aria-current={chatActive ? 'page' : undefined}
+                    onClick={() => {
+                      triggerHaptic();
+                      setShowCodingStudio(false);
+                      setShowSettings(false);
+                      setActiveHomeTab('chat');
+                      setTimeout(() => textInputRef.current?.focus(), 60);
+                    }}
+                    className={`dm-press flex h-full flex-col items-center justify-center gap-0.5 rounded-2xl px-2 text-[11px] font-medium cursor-pointer transition-colors ${
+                      chatActive
+                        ? 'bg-[#22D3EE]/16 text-[#22D3EE] border border-[#22D3EE]/35'
+                        : hudHomeActive
+                          ? 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <MessageSquare size={18} fill={chatActive ? 'currentColor' : 'none'} strokeWidth={chatActive ? 2.1 : 1.75} />
+                    <span>Chat</span>
+                  </button>
 
-            <button
-              id="nav-coding-studio"
-              type="button"
-              aria-label="Open AI Coding Studio"
-              title="AI CODING STUDIO"
-              onClick={() => {
-                triggerHaptic();
-                if (liveState !== 'disconnected') stopVoice();
-                if (voiceInputActive) {
-                  bridge?.stopVoiceInput?.();
-                  setVoiceInputActive(false);
-                }
-                bridge?.stopSpeech?.();
-                setShowCodingStudio(true);
-              }}
-              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                showCodingStudio
-                  ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : hudHomeActive
-                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <Code2 size={17} />
-              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Studio</span>
-            </button>
+                  <button
+                    id="nav-coding-studio"
+                    type="button"
+                    aria-label="Open AI Coding Studio"
+                    title="AI CODING STUDIO"
+                    onClick={() => {
+                      triggerHaptic();
+                      if (liveState !== 'disconnected') stopVoice();
+                      if (voiceInputActive) {
+                        bridge?.stopVoiceInput?.();
+                        setVoiceInputActive(false);
+                      }
+                      bridge?.stopSpeech?.();
+                      setShowCodingStudio(true);
+                    }}
+                    className={`dm-press flex h-full flex-col items-center justify-center gap-0.5 rounded-2xl px-2 text-[11px] font-medium cursor-pointer transition-colors ${
+                      studioActive
+                        ? 'bg-[#22D3EE]/16 text-[#22D3EE] border border-[#22D3EE]/35'
+                        : hudHomeActive
+                          ? 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <Code2 size={18} fill={studioActive ? 'currentColor' : 'none'} strokeWidth={studioActive ? 2.1 : 1.75} />
+                    <span>Studio</span>
+                  </button>
 
-            <button
-              id="settings"
-              type="button"
-              onClick={() => {
-                triggerHaptic();
-                if (showSettings) {
-                  setShowSettings(false);
-                } else {
-                  refreshBackgroundStatus();
-                  setSettingsSection('general');
-                  setShowSettings(true);
-                }
-              }}
-              aria-label="Settings"
-              aria-expanded={showSettings}
-              aria-haspopup="dialog"
-              className={`dm-press flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[11px] px-2 py-1 text-[11px] font-medium cursor-pointer ${
-                showSettings
-                  ? 'bg-cyan-500/16 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                  : hudHomeActive
-                    ? 'text-slate-400 hover:bg-cyan-400/[0.06] border border-transparent'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <SettingsIcon size={17} />
-              <span className={hudHomeActive ? 'font-mono text-[10px] uppercase tracking-[0.1em]' : ''}>Settings</span>
-            </button>
+                  <button
+                    id="settings"
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic();
+                      if (showSettings) {
+                        setShowSettings(false);
+                      } else {
+                        refreshBackgroundStatus();
+                        setSettingsSection('general');
+                        setShowSettings(true);
+                      }
+                    }}
+                    aria-label="Settings"
+                    aria-expanded={showSettings}
+                    aria-haspopup="dialog"
+                    className={`dm-press flex h-full flex-col items-center justify-center gap-0.5 rounded-2xl px-2 text-[11px] font-medium cursor-pointer transition-colors ${
+                      settingsActive
+                        ? 'bg-[#22D3EE]/16 text-[#22D3EE] border border-[#22D3EE]/35'
+                        : hudHomeActive
+                          ? 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <SettingsIcon size={18} fill={settingsActive ? 'currentColor' : 'none'} strokeWidth={settingsActive ? 2.1 : 1.75} />
+                    <span>Settings</span>
+                  </button>
+                </>
+              );
+            })()}
           </nav>
         </footer>
 

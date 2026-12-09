@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 
-test('Sci-Fi HUD NeuralOrbCanvas implements 1200/420 point sphere, 3 orbit rings, state colors, ECO 30fps, visibility pause, and reduced motion', async () => {
+test('NeuralOrbCanvas keeps 1200/420 point sphere, 3 orbit rings, state colors, ECO 30fps, visibility pause, and reduced motion', async () => {
   const orbTsx = await fs.readFile('src/mobile/NeuralOrbCanvas.tsx', 'utf8');
 
   assert.match(orbTsx, /HUD_ORB_FULL_POINTS\s*=\s*1200/);
@@ -28,19 +28,31 @@ test('Sci-Fi HUD NeuralOrbCanvas implements 1200/420 point sphere, 3 orbit rings
   assert.match(orbTsx, /reducedMotion/);
 });
 
-test('NeuralHudHome implements portrait #05080d sci-fi command HUD, 48-bar waveform, >=56px mic, collapsible panels, ticker, and global imperative API', async () => {
+test('Modern Home UI uses #0A0F16/#111A24 glass cards, 20px radius, 4 chips, real chat bubbles, Advanced Activity Log, 56px filled-icon bottom nav, and zero terminal clutter', async () => {
   const hudTsx = await fs.readFile('src/mobile/NeuralHudHome.tsx', 'utf8');
   const appTsx = await fs.readFile('src/mobile/MobileApp.tsx', 'utf8');
   const css = await fs.readFile('src/index.css', 'utf8');
 
-  // Top Bar, Brand, NEURAL CORE // V1.0, ONLINE pill, live clock & telemetry chips
-  assert.match(hudTsx, /NEURAL CORE \/\/ V1\.0/);
-  assert.match(hudTsx, /'ONLINE'/);
+  // Modern palette & geometry: #0A0F16 canvas, #111A24 cards, rounded-[20px], p-4, #22D3EE cyan accent
+  assert.match(appTsx, /bg-\[#0A0F16\]/);
+  assert.match(hudTsx, /bg-\[#111A24\]/);
+  assert.match(hudTsx, /rounded-\[20px\]/);
+  assert.match(hudTsx, /#22D3EE/);
+
+  // Header & ONE 4-chip non-scrolling status row (Battery, Network, Auto-reply, ECO)
   assert.match(hudTsx, /hud-live-clock/);
+  assert.match(hudTsx, /grid grid-cols-4 gap-2/);
   assert.match(hudTsx, /hud-autoreply-chip/);
   assert.match(hudTsx, /hud-eco-chip/);
   assert.match(hudTsx, /batteryPercent\s*<\s*20/);
-  assert.match(hudTsx, /rounded-\[14px\]/);
+
+  // Zero terminal visuals or marquee ticker anywhere
+  assert.doesNotMatch(hudTsx, /NEURAL CORE \/\/ V1\.0/);
+  assert.doesNotMatch(hudTsx, /MATRIX \/\//);
+  assert.doesNotMatch(hudTsx, /hud-bottom-ticker/);
+  assert.doesNotMatch(hudTsx, /USR>|SYS>|AI>|ERR \/\//);
+  assert.doesNotMatch(css, /dm-hud-marquee/);
+  assert.match(css, /prefers-reduced-motion/);
 
   // 48-bar live waveform & >= 56px center round Mic + Stop, Mute, Settings controls
   assert.match(hudTsx, /WAVE_BAR_COUNT\s*=\s*48/);
@@ -50,13 +62,19 @@ test('NeuralHudHome implements portrait #05080d sci-fi command HUD, 48-bar wavef
   assert.match(hudTsx, /aria-label="Open Settings"/);
   assert.match(hudTsx, /hud-mute-button/);
 
-  // Collapsible animated panels: CORE STATE, EVENT LOG, CONSOLE + bottom ticker
-  assert.match(hudTsx, /CORE STATE/);
-  assert.match(hudTsx, /EVENT LOG/);
-  assert.match(hudTsx, /CONSOLE/);
-  assert.match(hudTsx, /hud-bottom-ticker/);
-  assert.match(css, /dm-hud-marquee/);
-  assert.match(css, /prefers-reduced-motion/);
+  // Advanced Activity Log: stats, filters, day grouping, language & word counts, row actions
+  assert.match(hudTsx, /hud-activity-log-card/);
+  assert.match(hudTsx, /Replies today/);
+  assert.match(hudTsx, /Avg reply time/);
+  assert.match(hudTsx, /Languages/);
+  assert.match(hudTsx, /Search contact, incoming text, or reply/);
+  assert.match(hudTsx, /All contacts/);
+  assert.match(hudTsx, /Copy reply/);
+  assert.match(hudTsx, /Resend/);
+  assert.match(hudTsx, /Mute this contact/);
+  assert.match(hudTsx, /Export JSON/);
+  assert.match(hudTsx, /Export text/);
+  assert.match(hudTsx, /activity-log-skeleton/);
 
   // Global imperative window controls synced with React state
   assert.match(hudTsx, /window\.setState\s*=/);
@@ -65,8 +83,11 @@ test('NeuralHudHome implements portrait #05080d sci-fi command HUD, 48-bar wavef
   assert.match(hudTsx, /window\.addConsole\s*=/);
   assert.match(hudTsx, /window\.darkMaskHud\s*=/);
 
-  // Wired cleanly into MobileApp Home screen while preserving dark #05080d HUD canvas & bottom navigation
-  assert.match(appTsx, /NeuralHudHome/);
-  assert.match(appTsx, /bg-\[#05080d\]/);
+  // 56px bottom navigation bar with filled active icons & Sentence case labels
   assert.match(appTsx, /Primary app sections/);
+  assert.match(appTsx, /h-\[56px\]/);
+  assert.match(appTsx, /fill=\{homeActive \? 'currentColor' : 'none'\}/);
+  assert.match(appTsx, /fill=\{chatActive \? 'currentColor' : 'none'\}/);
+  assert.match(appTsx, /fill=\{studioActive \? 'currentColor' : 'none'\}/);
+  assert.match(appTsx, /fill=\{settingsActive \? 'currentColor' : 'none'\}/);
 });

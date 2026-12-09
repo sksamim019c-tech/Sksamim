@@ -2,20 +2,28 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type FormEven
 import {
   Activity,
   BatteryCharging,
+  BellOff,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
+  Download,
+  FileText,
   HardDrive,
   Loader2,
+  MessageCircle,
   Mic,
   MicOff,
   MoreHorizontal,
   Power,
+  RotateCw,
+  Search,
   Send,
   Settings as SettingsIcon,
   Square,
-  Terminal,
+  Trash2,
   Volume2,
   VolumeX,
   Wifi,
@@ -25,7 +33,14 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import darkMaskLogo from '../assets/images/dark_mask_logo_1795772669254.jpg';
 import type { MyraaAudioSession, LiveState } from '../lib/audio';
-import { MOBILE_MODELS, type DeviceSnapshot, type NativeState, type WhatsAppAutoReplyState } from './mobileTypes';
+import { detectAutoReplyLanguage, getLanguageBadgeCode } from '../../shared/autoReplyPolicy';
+import {
+  MOBILE_MODELS,
+  type DeviceSnapshot,
+  type NativeState,
+  type WhatsAppAutoReplyLogItem,
+  type WhatsAppAutoReplyState,
+} from './mobileTypes';
 import { NeuralOrbCanvas, type HudOrbState } from './NeuralOrbCanvas';
 
 export type HudLogType = 'info' | 'idle' | 'listening' | 'thinking' | 'done' | 'sent' | 'warn' | 'error';
@@ -62,6 +77,8 @@ declare global {
 
 const WAVE_BAR_COUNT = 48;
 
+type ActivityFilterStatus = 'all' | 'sent' | 'prepared' | 'skipped' | 'failed';
+
 function formatClockTime(date = new Date()): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
@@ -76,56 +93,92 @@ function formatShortTime(ts: number): string {
   return `${hh}:${mm}`;
 }
 
+function formatDayGroupLabel(ts: number): string {
+  const target = new Date(ts);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / 86400000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return target.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 function clamp01(val: number): number {
   if (!Number.isFinite(val)) return 0;
   return Math.max(0, Math.min(1, val));
 }
 
-function logDotClass(type: HudLogType): string {
-  switch (type) {
-    case 'done':
-    case 'sent':
-      return 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]';
-    case 'listening':
-    case 'warn':
-      return 'bg-amber-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]';
-    case 'thinking':
-      return 'bg-fuchsia-400 shadow-[0_0_8px_rgba(232,121,249,0.8)]';
-    case 'error':
-      return 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.8)]';
-    case 'info':
-    case 'idle':
-    default:
-      return 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]';
-  }
+function countWords(text: string): number {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
 }
 
-function stateBadgeStyle(state: HudOrbState): { label: string; colorClass: string; barRgb: string } {
+function formatAvgLatency(ms: number): string {
+  if (!ms || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function statusPillMeta(status: WhatsAppAutoReplyLogItem['status'], note: string): {
+  label: string;
+  badgeClass: string;
+} {
+  if (status === 'sent') {
+    return {
+      label: 'Replied',
+      badgeClass: 'bg-emerald-400/15 text-emerald-300 border border-emerald-400/30',
+    };
+  }
+  if (status === 'prepared') {
+    return {
+      label: /cc draft/i.test(note || '') ? 'CC Draft' : 'Draft',
+      badgeClass: 'bg-cyan-400/15 text-cyan-200 border border-cyan-400/35',
+    };
+  }
+  if (status === 'failed') {
+    return {
+      label: 'Failed',
+      badgeClass: 'bg-rose-400/15 text-rose-300 border border-rose-400/30',
+    };
+  }
+  return {
+    label: 'Skipped',
+    badgeClass: 'bg-amber-400/15 text-amber-200 border border-amber-400/30',
+  };
+}
+
+function orbWaveBarColor(state: HudOrbState): {
+  dotClass: string;
+  pillClass: string;
+  barRgb: string;
+} {
   switch (state) {
     case 'listening':
       return {
-        label: 'LISTENING',
-        colorClass: 'border-amber-400/45 bg-amber-400/12 text-amber-300',
+        dotClass: 'bg-amber-400',
+        pillClass: 'border-amber-400/35 bg-amber-400/12 text-amber-200',
         barRgb: 'rgba(250, 204, 21, 0.9)',
       };
     case 'thinking':
       return {
-        label: 'THINKING',
-        colorClass: 'border-fuchsia-400/45 bg-fuchsia-400/12 text-fuchsia-300',
+        dotClass: 'bg-fuchsia-400',
+        pillClass: 'border-fuchsia-400/35 bg-fuchsia-400/12 text-fuchsia-200',
         barRgb: 'rgba(232, 121, 249, 0.9)',
       };
     case 'done':
       return {
-        label: 'REPLY DONE',
-        colorClass: 'border-emerald-400/45 bg-emerald-400/12 text-emerald-300',
+        dotClass: 'bg-emerald-400',
+        pillClass: 'border-emerald-400/35 bg-emerald-400/12 text-emerald-200',
         barRgb: 'rgba(52, 211, 153, 0.9)',
       };
     case 'idle':
     default:
       return {
-        label: 'IDLE',
-        colorClass: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-300',
-        barRgb: 'rgba(34, 211, 238, 0.88)',
+        dotClass: 'bg-[#22D3EE]',
+        pillClass: 'border-[#22D3EE]/35 bg-[#22D3EE]/12 text-cyan-100',
+        barRgb: 'rgba(34, 211, 238, 0.9)',
       };
   }
 }
@@ -167,6 +220,11 @@ export interface NeuralHudHomeProps {
   modelPopoverRef: React.RefObject<HTMLDivElement | null>;
   reducedMotion: boolean;
   triggerHaptic: () => void;
+  onDeleteLogEntry?: (id: string) => void;
+  onResendLogEntry?: (entry: WhatsAppAutoReplyLogItem) => void;
+  onMuteContact?: (sender: string, muted: boolean) => void;
+  onClearAutoReplyLog?: () => void;
+  onExportBackup?: () => void;
 }
 
 export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
@@ -206,12 +264,24 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
   modelPopoverRef,
   reducedMotion,
   triggerHaptic,
+  onDeleteLogEntry,
+  onResendLogEntry,
+  onMuteContact,
+  onClearAutoReplyLog,
+  onExportBackup,
 }) => {
   // Live clock (HH:MM:SS)
   const [clockText, setClockText] = useState<string>(() => formatClockTime());
   useEffect(() => {
     const id = window.setInterval(() => setClockText(formatClockTime()), 1000);
     return () => window.clearInterval(id);
+  }, []);
+
+  // Brief initial skeleton hydration state for smooth perceived loading
+  const [isHydratingLogs, setIsHydratingLogs] = useState<boolean>(true);
+  useEffect(() => {
+    const id = window.setTimeout(() => setIsHydratingLogs(false), 260);
+    return () => window.clearTimeout(id);
   }, []);
 
   // Browser fallback battery & network telemetry when running in WebView/Preview
@@ -225,20 +295,28 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
-    let batteryObj: { level: number; charging: boolean; addEventListener?: (t: string, cb: () => void) => void; removeEventListener?: (t: string, cb: () => void) => void } | null = null;
+    let batteryObj: {
+      level: number;
+      charging: boolean;
+      addEventListener?: (t: string, cb: () => void) => void;
+      removeEventListener?: (t: string, cb: () => void) => void;
+    } | null = null;
     const syncBattery = () => {
       if (!batteryObj) return;
       setBrowserBattery({ pct: Math.round(batteryObj.level * 100), charging: Boolean(batteryObj.charging) });
     };
     const navAny = navigator as unknown as { getBattery?: () => Promise<typeof batteryObj> };
     if (navAny?.getBattery) {
-      void navAny.getBattery().then((b) => {
-        if (!b) return;
-        batteryObj = b;
-        syncBattery();
-        b.addEventListener?.('levelchange', syncBattery);
-        b.addEventListener?.('chargingchange', syncBattery);
-      }).catch(() => {});
+      void navAny
+        .getBattery()
+        .then((b) => {
+          if (!b) return;
+          batteryObj = b;
+          syncBattery();
+          b.addEventListener?.('levelchange', syncBattery);
+          b.addEventListener?.('chargingchange', syncBattery);
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -259,11 +337,11 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
       : browserBattery?.charging ?? false;
   const isConnected = deviceSnapshot ? deviceSnapshot.connected : onlineState;
   const networkLabel = useMemo(() => {
-    if (!isConnected) return 'OFFLINE';
+    if (!isConnected) return 'Offline';
     if (deviceSnapshot?.networkType) return deviceSnapshot.networkType.toUpperCase();
     const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
     if (conn?.effectiveType) return conn.effectiveType.toUpperCase();
-    return 'ONLINE';
+    return 'Online';
   }, [deviceSnapshot?.networkType, isConnected]);
 
   // ECO mode: auto-enables when battery < 20%, user can manually toggle too
@@ -303,20 +381,19 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
   }, [doneFlash, liveState, localSpeaking, manualOrbState, textBusy, voiceInputActive]);
 
   // Collapsible sections
-  const [openCoreState, setOpenCoreState] = useState(true);
-  const [openEventLog, setOpenEventLog] = useState(true);
   const [openConsole, setOpenConsole] = useState(true);
+  const [openActivityLog, setOpenActivityLog] = useState(true);
+  const [openDeviceStatus, setOpenDeviceStatus] = useState(false);
+
+  // Activity Log Filters & Expanded Row
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityStatusFilter, setActivityStatusFilter] = useState<ActivityFilterStatus>('all');
+  const [activityContactFilter, setActivityContactFilter] = useState<string>('all');
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   // Custom imperative logs & console entries merged with real WhatsApp & Chat feeds
-  const [customLogs, setCustomLogs] = useState<HudEventLogItem[]>(() => [
-    {
-      id: 'init-core',
-      time: formatShortTime(Date.now()),
-      at: Date.now(),
-      type: 'info',
-      text: 'neural core initialized',
-    },
-  ]);
+  const [customLogs, setCustomLogs] = useState<HudEventLogItem[]>([]);
   const [customConsole, setCustomConsole] = useState<HudConsoleItem[]>([]);
 
   const addLog = useCallback((rawType: string, text: string) => {
@@ -334,10 +411,18 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
         ? rawType
         : 'info';
     const now = Date.now();
-    setCustomLogs((prev) => [
-      { id: `log-${now}-${Math.random().toString(36).slice(2, 6)}`, time: formatShortTime(now), at: now, type: normalizedType, text: clean },
-      ...prev,
-    ].slice(0, 28));
+    setCustomLogs((prev) =>
+      [
+        {
+          id: `custom-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          time: formatShortTime(now),
+          at: now,
+          type: normalizedType,
+          text: clean,
+        },
+        ...prev,
+      ].slice(0, 28),
+    );
   }, []);
 
   const addConsole = useCallback((text: string) => {
@@ -346,7 +431,12 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
     const now = Date.now();
     setCustomConsole((prev) => [
       ...prev.slice(-18),
-      { id: `con-${now}-${Math.random().toString(36).slice(2, 6)}`, role: 'system' as const, text: clean, time: formatShortTime(now) },
+      {
+        id: `con-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'system' as const,
+        text: clean,
+        time: formatShortTime(now),
+      },
     ]);
   }, []);
 
@@ -406,7 +496,6 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
         lastTs = now;
         phase += dt * 7.2;
 
-        // Determine active energy level
         let activeLevel = levelRef.current;
         const analyser =
           liveState === 'speaking'
@@ -431,7 +520,6 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
             levelRef.current = activeLevel;
           }
         } else if (now > externalLevelUntilRef.current) {
-          // Synthetic envelope when native SpeechRecognizer / TTS / Gemini thinking is active without WebAudio node
           if (voiceInputActive || liveState === 'listening') {
             activeLevel = 0.34 + 0.24 * Math.abs(Math.sin(phase * 1.4)) + 0.14 * Math.abs(Math.cos(phase * 2.3));
           } else if (localSpeaking || liveState === 'speaking') {
@@ -446,7 +534,6 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
           activeLevel = levelRef.current;
         }
 
-        // Update 48 GPU-composited waveform bars directly
         for (let i = 0; i < WAVE_BAR_COUNT; i++) {
           const el = waveBarRefs.current[i];
           if (!el) continue;
@@ -497,11 +584,12 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
     };
   }, [audioSession, ecoMode, liveState, localSpeaking, reducedMotion, textBusy, voiceInputActive]);
 
-  // Derived Core State telemetry values
+  // Derived Device Status metrics
   const [cpuSimPct, setCpuSimPct] = useState<number>(24);
   useEffect(() => {
     const updateCpu = () => {
-      const base = derivedOrbState === 'thinking' ? 68 : derivedOrbState === 'listening' ? 46 : derivedOrbState === 'done' ? 38 : 18;
+      const base =
+        derivedOrbState === 'thinking' ? 68 : derivedOrbState === 'listening' ? 46 : derivedOrbState === 'done' ? 38 : 18;
       const jitter = ecoMode ? 3 : Math.round(Math.sin(Date.now() / 1700) * 6 + 4);
       setCpuSimPct(Math.max(8, Math.min(96, base + jitter)));
     };
@@ -516,7 +604,7 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
       const pct = Math.max(8, Math.min(98, Math.round((used / deviceSnapshot.ramTotalMb) * 100)));
       return {
         pct,
-        readout: `${(used / 1024).toFixed(1)}/${(deviceSnapshot.ramTotalMb / 1024).toFixed(1)}GB`,
+        readout: `${(used / 1024).toFixed(1)}/${(deviceSnapshot.ramTotalMb / 1024).toFixed(1)} GB`,
       };
     }
     const perfMem = (performance as unknown as { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
@@ -524,13 +612,13 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
       const pct = Math.max(12, Math.min(92, Math.round((perfMem.usedJSHeapSize / perfMem.jsHeapSizeLimit) * 100)));
       return {
         pct,
-        readout: `${Math.round(perfMem.usedJSHeapSize / 1048576)}MB`,
+        readout: `${Math.round(perfMem.usedJSHeapSize / 1048576)} MB`,
       };
     }
     const devMem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
     return {
       pct: 42,
-      readout: devMem ? `~${devMem}GB RAM` : '42% NOMINAL',
+      readout: devMem ? `~${devMem} GB` : '42%',
     };
   }, [deviceSnapshot]);
 
@@ -541,122 +629,301 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
     return networkLabel.includes('WIFI') || networkLabel.includes('5G') ? 92 : 78;
   }, [isConnected, networkLabel]);
 
-  // Merged newest-on-top Event Log (WhatsApp AI Max + CC + manual addLog)
-  const mergedEvents: HudEventLogItem[] = useMemo(() => {
-    const waItems: HudEventLogItem[] = (autoReplyState.logs || []).slice(0, 14).map((entry) => {
-      const isCc = /cc draft/i.test(entry.note || '');
-      const label =
-        entry.status === 'sent'
-          ? `replied → ${entry.sender}`
-          : entry.status === 'prepared'
-            ? isCc
-              ? `reply drafted → ${entry.sender}`
-              : `draft ready → ${entry.sender}`
-            : entry.status === 'failed'
-              ? `failed → ${entry.sender}`
-              : `skipped → ${entry.sender}`;
-      const type: HudLogType =
-        entry.status === 'sent'
-          ? 'sent'
-          : entry.status === 'prepared'
-            ? 'done'
-            : entry.status === 'failed'
-              ? 'error'
-              : 'warn';
+  // Enriched WhatsApp Activity Logs + Imperative custom events normalized
+  const enrichedLogs = useMemo(() => {
+    const baseLogs = (autoReplyState.logs || []).map((item, idx) => {
+      const lang = item.detectedLang || detectAutoReplyLanguage(item.incoming || item.reply || '');
+      const wordCount = typeof item.wordCount === 'number' && item.wordCount > 0 ? item.wordCount : countWords(item.reply || '');
       return {
-        id: `wa-${entry.id || entry.at}`,
-        time: formatShortTime(entry.at || Date.now()),
-        at: entry.at || Date.now(),
-        type,
-        text: label,
+        ...item,
+        id: item.id || `log-${item.at || idx}-${idx}`,
+        at: item.at || Date.now(),
+        detectedLang: lang,
+        langCode: getLanguageBadgeCode(lang),
+        wordCount,
       };
     });
-    return [...customLogs, ...waItems]
-      .sort((a, b) => b.at - a.at)
-      .slice(0, 16);
-  }, [autoReplyState.logs, customLogs]);
+    return baseLogs.sort((a, b) => b.at - a.at);
+  }, [autoReplyState.logs]);
 
-  // Merged Console turns
+  const uniqueSenders = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of enrichedLogs) {
+      if (item.sender && item.sender.trim()) seen.add(item.sender.trim());
+    }
+    return Array.from(seen).sort((a, b) => a.localeCompare(b));
+  }, [enrichedLogs]);
+
+  const filteredLogs = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return enrichedLogs.filter((item) => {
+      if (activityStatusFilter !== 'all' && item.status !== activityStatusFilter) return false;
+      if (activityContactFilter !== 'all' && item.sender !== activityContactFilter) return false;
+      if (!q) return true;
+      return (
+        item.sender.toLowerCase().includes(q) ||
+        item.incoming.toLowerCase().includes(q) ||
+        item.reply.toLowerCase().includes(q) ||
+        item.note.toLowerCase().includes(q)
+      );
+    });
+  }, [activityContactFilter, activitySearch, activityStatusFilter, enrichedLogs]);
+
+  // Day-grouped Activity Timeline
+  const groupedLogs = useMemo(() => {
+    const groups: Array<{ label: string; items: typeof filteredLogs }> = [];
+    const byDay = new Map<string, typeof filteredLogs>();
+    for (const item of filteredLogs) {
+      const label = formatDayGroupLabel(item.at);
+      const bucket = byDay.get(label);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        const arr = [item];
+        byDay.set(label, arr);
+        groups.push({ label, items: arr });
+      }
+    }
+    return groups;
+  }, [filteredLogs]);
+
+  // Live Activity Stats
+  const analytics = autoReplyState.analytics;
+  const todayRepliedCount = useMemo(() => {
+    if (typeof analytics?.todayReplied === 'number' && analytics.todayReplied > 0) {
+      return analytics.todayReplied;
+    }
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return enrichedLogs.filter((l) => l.status === 'sent' && l.at >= startToday).length;
+  }, [analytics?.todayReplied, enrichedLogs]);
+
+  const skippedCount = useMemo(() => {
+    if (typeof analytics?.skippedCount === 'number' && analytics.skippedCount > 0) {
+      return analytics.skippedCount;
+    }
+    return enrichedLogs.filter((l) => l.status === 'skipped').length;
+  }, [analytics?.skippedCount, enrichedLogs]);
+
+  const avgReplyTimeMs = useMemo(() => {
+    if (typeof analytics?.avgLatencyMs === 'number' && analytics.avgLatencyMs > 0) {
+      return analytics.avgLatencyMs;
+    }
+    const samples = enrichedLogs.map((l) => l.responseTimeMs || 0).filter((ms) => ms > 0);
+    if (samples.length === 0) return 0;
+    return Math.round(samples.reduce((sum, n) => sum + n, 0) / samples.length);
+  }, [analytics?.avgLatencyMs, enrichedLogs]);
+
+  const languageStatsSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    const fromAnalytics = analytics?.languageCounts || {};
+    for (const [k, v] of Object.entries(fromAnalytics)) {
+      const count = Number(v);
+      if (count > 0) counts.set(getLanguageBadgeCode(k), (counts.get(getLanguageBadgeCode(k)) || 0) + count);
+    }
+    if (counts.size === 0) {
+      for (const item of enrichedLogs) {
+        counts.set(item.langCode, (counts.get(item.langCode) || 0) + 1);
+      }
+    }
+    if (counts.size === 0) return 'Auto';
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([code]) => code)
+      .join(' · ');
+  }, [analytics?.languageCounts, enrichedLogs]);
+
+  // Export Text helper
+  const handleExportActivityText = useCallback(() => {
+    const lines = filteredLogs.map((item) => {
+      const ts = new Date(item.at).toLocaleString();
+      const statusMeta = statusPillMeta(item.status, item.note);
+      return `[${ts}] (${statusMeta.label} · ${item.langCode} · ${item.wordCount} words) ${item.sender}\n  In: ${item.incoming}\n  Reply: ${item.reply || '-'}`;
+    });
+    const textBody = `DARK MASK AI — Activity Log (${new Date().toLocaleDateString()})\n\n${lines.join('\n\n') || 'No activity entries.'}\n`;
+    try {
+      const blob = new Blob([textBody], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dark-mask-activity-${new Date().toISOString().slice(0, 10)}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore in constrained preview */
+    }
+  }, [filteredLogs]);
+
+  // Merged Console turns (real chat bubbles)
   const consoleFeed: HudConsoleItem[] = useMemo(() => {
+    const nowTime = formatShortTime(Date.now());
     const base: HudConsoleItem[] = messagesLog.slice(-6).map((m, idx) => ({
       id: `msg-${idx}-${m.role}`,
       role: m.role === 'user' ? 'user' : 'model',
       text: m.text,
-      time: '--:--',
+      time: nowTime,
     }));
     const combined = [...base, ...customConsole];
     return combined.slice(-8);
   }, [customConsole, messagesLog]);
 
-  const badgeMeta = stateBadgeStyle(derivedOrbState);
-  const autoReplyStatusText = autoReplyState.ccDraftModeEnabled
-    ? 'CC DRAFT'
+  const orbMeta = orbWaveBarColor(derivedOrbState);
+  const autoReplyActive = Boolean(autoReplyState.ccDraftModeEnabled || (autoReplyState.enabled && !autoReplyPaused));
+
+  const humanHeroStatusLine = useMemo(() => {
+    if (voiceInputActive || liveState === 'listening' || derivedOrbState === 'listening') return 'Listening';
+    if (textBusy || liveState === 'connecting' || derivedOrbState === 'thinking') return 'Thinking';
+    if (localSpeaking || liveState === 'speaking') return 'Speaking';
+    if (derivedOrbState === 'done') return 'Reply ready';
+    if (autoReplyState.ccDraftModeEnabled) return 'CC draft mode is on';
+    if (autoReplyPaused) return 'Auto-reply is paused';
+    if (autoReplyState.enabled) return 'Auto-reply is on';
+    return 'Ready';
+  }, [
+    autoReplyPaused,
+    autoReplyState.ccDraftModeEnabled,
+    autoReplyState.enabled,
+    derivedOrbState,
+    liveState,
+    localSpeaking,
+    textBusy,
+    voiceInputActive,
+  ]);
+
+  const autoReplyChipLabel = autoReplyState.ccDraftModeEnabled
+    ? 'Draft'
     : !autoReplyState.enabled
-      ? 'OFF'
+      ? 'Off'
       : autoReplyPaused
-        ? 'PAUSED'
-        : 'ON';
+        ? 'Paused'
+        : 'On';
 
-  const autoReplyChipActive = Boolean(autoReplyState.ccDraftModeEnabled || (autoReplyState.enabled && !autoReplyPaused));
-
-  const tickerSegments = useMemo(() => {
-    const latestEvt = mergedEvents[0]?.text || 'neural core standby';
-    return [
-      `CORE: ${badgeMeta.label}`,
-      `BRAIN: ${brainName.toUpperCase()}`,
-      `WA AUTO-REPLY: ${autoReplyStatusText}`,
-      `NET: ${networkLabel}`,
-      `BATT: ${batteryPercent}%${batteryCharging ? '⚡' : ''}`,
-      `MODE: ${ecoMode ? 'ECO 30FPS' : 'HYPER 60FPS'}`,
-      `LAST: ${latestEvt.toUpperCase()}`,
-    ].join('   ///   ');
-  }, [autoReplyStatusText, badgeMeta.label, batteryCharging, batteryPercent, brainName, ecoMode, mergedEvents, networkLabel]);
+  const handleCopyReply = useCallback((id: string, replyText: string) => {
+    if (!replyText) return;
+    navigator.clipboard?.writeText(replyText).catch(() => {});
+    setCopiedLogId(id);
+    window.setTimeout(() => {
+      setCopiedLogId((cur) => (cur === id ? null : cur));
+    }, 1500);
+  }, []);
 
   return (
     <div
       data-testid="neural-hud-home"
-      className="relative flex-1 min-h-0 flex flex-col gap-3 w-full max-w-2xl mx-auto text-slate-100 font-mono select-none"
+      className="relative flex-1 min-h-0 flex flex-col gap-3 w-full max-w-2xl mx-auto text-slate-100 font-sans select-none"
     >
-      {/* TOP BAR */}
-      <header className="relative z-30 shrink-0 rounded-[14px] border border-cyan-400/20 bg-[#08101c]/80 backdrop-blur-md p-3 shadow-[0_12px_32px_rgba(0,0,0,0.55)]">
+      {/* CLEAN GLASS HEADER */}
+      <header className="relative z-30 shrink-0 rounded-[20px] border border-white/[0.08] bg-[#111A24]/92 backdrop-blur-xl p-4 shadow-[0_12px_32px_rgba(0,0,0,0.4)]">
         <div className="flex items-center justify-between gap-2">
-          {/* Left: Logo + App Name + ONLINE badge */}
-          <div className="flex items-center gap-2 min-w-0">
+          {/* Left: Logo + Brand Name + Green Online Dot */}
+          <div className="flex items-center gap-3 min-w-0">
             <img
               src={darkMaskLogo}
               alt={brandName}
-              className="h-8 w-8 shrink-0 rounded-[10px] object-cover ring-1 ring-cyan-400/50"
+              className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-white/15 shadow-sm"
             />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold tracking-[0.12em] text-cyan-50 truncate font-display">
-                  {brandName}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.12em] shrink-0 ${
-                    isConnected
-                      ? 'border-emerald-400/40 bg-emerald-400/12 text-emerald-300'
-                      : 'border-rose-400/40 bg-rose-400/12 text-rose-300'
-                  }`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
-                  {isConnected ? 'ONLINE' : 'OFFLINE'}
-                </span>
-              </div>
-              <div className="text-[9px] uppercase tracking-[0.18em] text-cyan-300/75 truncate">
-                NEURAL CORE // V1.0
-              </div>
+            <div className="min-w-0 flex items-center gap-2">
+              <span className="text-sm font-semibold tracking-tight text-white truncate">
+                {brandName}
+              </span>
+              <span
+                title={isConnected ? 'Online' : 'Offline'}
+                aria-label={isConnected ? 'Online' : 'Offline'}
+                className={`inline-block h-2 w-2 rounded-full shrink-0 transition-colors ${
+                  isConnected ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]' : 'bg-rose-400'
+                }`}
+              />
             </div>
           </div>
 
-          {/* Right: Live clock + More controls */}
+          {/* Right: Live clock, model picker & More menu */}
           <div className="flex items-center gap-1.5 shrink-0">
             <span
               data-testid="hud-live-clock"
-              className="rounded-[8px] border border-cyan-400/20 bg-cyan-400/[0.06] px-2 py-1 text-[11px] font-semibold tabular-nums tracking-[0.08em] text-cyan-200"
+              className="rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] font-medium tabular-nums text-slate-200 transition-all"
             >
               {clockText}
             </span>
+
+            {/* Brain Model Picker */}
+            <div ref={modelPopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  onOpenModelPicker();
+                }}
+                aria-expanded={showModelPopover}
+                aria-haspopup="dialog"
+                aria-label="Choose AI model"
+                className="dm-press inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-[#22D3EE]/40 cursor-pointer"
+              >
+                <Brain size={13} className="text-[#22D3EE]" />
+                <span className="max-w-[4.5rem] truncate hidden sm:inline">{brainName}</span>
+                <ChevronDown size={12} className="text-slate-400" />
+              </button>
+
+              <AnimatePresence>
+                {showModelPopover && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    role="dialog"
+                    aria-label="AI models"
+                    className="fixed right-3 top-20 z-50 w-[min(92vw,20rem)] rounded-[20px] border border-white/[0.1] bg-[#111A24]/98 p-4 shadow-2xl backdrop-blur-2xl"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white">AI Model</span>
+                      <button
+                        type="button"
+                        onClick={onOpenAiSettings}
+                        className="text-xs font-medium text-[#22D3EE] hover:underline cursor-pointer"
+                      >
+                        All settings
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectModel('auto')}
+                        className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2 text-left cursor-pointer ${
+                          nativeState.model === 'auto'
+                            ? 'border-[#22D3EE]/50 bg-[#22D3EE]/12 text-white'
+                            : 'border-white/[0.07] bg-white/[0.03] text-slate-300'
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold">Auto (recommended)</span>
+                          <span className="block text-[11px] text-slate-400">Switches automatically on quota limits</span>
+                        </span>
+                      </button>
+                      {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onSelectModel(m.id)}
+                          className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2 text-left cursor-pointer ${
+                            nativeState.model === m.id
+                              ? 'border-[#22D3EE]/50 bg-[#22D3EE]/12 text-white'
+                              : 'border-white/[0.07] bg-white/[0.03] text-slate-300'
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold">{m.displayName}</span>
+                            <span className="block truncate text-[11px] text-slate-400">{m.description}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
             <button
               type="button"
               onClick={() => {
@@ -665,55 +932,63 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
               }}
               aria-label="More controls"
               title="More controls"
-              className="dm-press flex h-8 w-8 items-center justify-center rounded-[10px] border border-cyan-400/20 bg-cyan-400/[0.06] text-cyan-200 hover:border-cyan-400/50 cursor-pointer"
+              className="dm-press flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-slate-200 hover:border-[#22D3EE]/40 cursor-pointer"
             >
-              <MoreHorizontal size={15} />
+              <MoreHorizontal size={16} />
             </button>
           </div>
         </div>
 
-        {/* Telemetry Status Chips Row */}
-        <div className="mt-2.5 pt-2 border-t border-cyan-400/12 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
-          {/* Battery % */}
-          <span
-            className={`inline-flex items-center gap-1 rounded-[8px] border px-2 py-1 text-[10px] tracking-[0.08em] shrink-0 ${
+        {/* ONE 4-CHIP NON-SCROLLING STATUS ROW (Battery, Network, Auto-reply, ECO) */}
+        <div className="mt-3 pt-3 border-t border-white/[0.07] grid grid-cols-4 gap-2">
+          {/* Chip 1: Battery */}
+          <div
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-medium ${
               batteryPercent < 20
-                ? 'border-rose-400/40 bg-rose-400/12 text-rose-300'
-                : 'border-cyan-400/20 bg-cyan-400/[0.05] text-cyan-200'
+                ? 'border-rose-400/35 bg-rose-400/10 text-rose-200'
+                : 'border-white/[0.07] bg-white/[0.03] text-slate-200'
             }`}
           >
-            {batteryCharging && <Zap size={10} className="text-emerald-300 shrink-0" />}
-            <span>BATT {batteryPercent}%</span>
-          </span>
+            {batteryCharging ? (
+              <BatteryCharging size={13} className="text-emerald-400 shrink-0" />
+            ) : (
+              <Zap size={12} className="text-[#22D3EE] shrink-0" />
+            )}
+            <span className="font-mono tabular-nums truncate">{batteryPercent}%</span>
+          </div>
 
-          {/* Network */}
-          <span className="inline-flex items-center gap-1 rounded-[8px] border border-cyan-400/20 bg-cyan-400/[0.05] px-2 py-1 text-[10px] tracking-[0.08em] text-cyan-200 shrink-0">
-            {isConnected ? <Wifi size={10} className="text-cyan-300" /> : <WifiOff size={10} className="text-rose-300" />}
-            <span>{networkLabel}</span>
-          </span>
+          {/* Chip 2: Network */}
+          <div className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.03] px-2 py-1.5 text-xs font-medium text-slate-200">
+            {isConnected ? (
+              <Wifi size={12} className="text-[#22D3EE] shrink-0" />
+            ) : (
+              <WifiOff size={12} className="text-rose-400 shrink-0" />
+            )}
+            <span className="truncate">{networkLabel}</span>
+          </div>
 
-          {/* Auto-Reply ON/OFF Tap-to-Toggle */}
+          {/* Chip 3: Auto-reply toggle */}
           <button
             type="button"
             onClick={() => {
               triggerHaptic();
               onToggleAutoReply();
             }}
-            aria-pressed={autoReplyChipActive}
+            aria-pressed={autoReplyActive}
             data-testid="hud-autoreply-chip"
-            className={`dm-press inline-flex items-center gap-1 rounded-[8px] border px-2 py-1 text-[10px] font-semibold tracking-[0.08em] shrink-0 cursor-pointer ${
+            className={`dm-press flex items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
               autoReplyState.ccDraftModeEnabled
-                ? 'border-cyan-400/45 bg-cyan-400/15 text-cyan-200'
-                : autoReplyChipActive
-                  ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-200'
-                  : 'border-rose-400/35 bg-rose-400/10 text-rose-200'
+                ? 'border-[#22D3EE]/45 bg-[#22D3EE]/15 text-cyan-100'
+                : autoReplyActive
+                  ? 'border-emerald-400/40 bg-emerald-400/12 text-emerald-200'
+                  : 'border-white/[0.08] bg-white/[0.03] text-slate-400'
             }`}
           >
-            <Power size={10} />
-            <span>WA {autoReplyStatusText}</span>
+            <Power size={12} className="shrink-0" />
+            <span className="truncate">{autoReplyChipLabel}</span>
           </button>
 
-          {/* ECO Mode Toggle */}
+          {/* Chip 4: ECO mode toggle */}
           <button
             type="button"
             onClick={() => {
@@ -722,119 +997,45 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
             }}
             aria-pressed={ecoMode}
             data-testid="hud-eco-chip"
-            className={`dm-press inline-flex items-center gap-1 rounded-[8px] border px-2 py-1 text-[10px] font-semibold tracking-[0.08em] shrink-0 cursor-pointer ${
+            className={`dm-press flex items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
               ecoMode
-                ? 'border-amber-400/45 bg-amber-400/15 text-amber-200'
-                : 'border-cyan-400/20 bg-cyan-400/[0.05] text-cyan-300/80'
+                ? 'border-amber-400/40 bg-amber-400/12 text-amber-200'
+                : 'border-white/[0.07] bg-white/[0.03] text-slate-300'
             }`}
           >
-            <Zap size={10} />
-            <span>{ecoMode ? 'ECO ON' : 'ECO'}</span>
+            <Zap size={12} className="shrink-0" />
+            <span className="truncate">{ecoMode ? 'Eco on' : 'Eco'}</span>
           </button>
-
-          {/* Brain Model Picker */}
-          <div ref={modelPopoverRef} className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic();
-                onOpenModelPicker();
-              }}
-              aria-expanded={showModelPopover}
-              aria-haspopup="dialog"
-              aria-label="Choose AI model"
-              className="dm-press inline-flex items-center gap-1 rounded-[8px] border border-cyan-400/20 bg-cyan-400/[0.05] px-2 py-1 text-[10px] tracking-[0.06em] text-cyan-200 hover:border-cyan-400/50 cursor-pointer"
-            >
-              <Brain size={10} className="text-cyan-300" />
-              <span className="max-w-[5.2rem] truncate">{brainName}</span>
-              <ChevronDown size={10} />
-            </button>
-
-            <AnimatePresence>
-              {showModelPopover && (
-                <motion.div
-                  initial={{ opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  role="dialog"
-                  aria-label="AI models"
-                  className="fixed right-3 top-24 z-50 w-[min(92vw,20rem)] rounded-[14px] border border-cyan-400/25 bg-[#05080d]/95 p-3.5 shadow-2xl backdrop-blur-2xl"
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-300">
-                      Brain AI Model
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onOpenAiSettings}
-                      className="text-[10px] uppercase tracking-[0.1em] text-cyan-300 hover:underline cursor-pointer"
-                    >
-                      All settings →
-                    </button>
-                  </div>
-                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectModel('auto')}
-                      className={`flex w-full items-start gap-2 rounded-[10px] border px-2.5 py-2 text-left cursor-pointer ${
-                        nativeState.model === 'auto'
-                          ? 'border-cyan-400/55 bg-cyan-400/12 text-cyan-100'
-                          : 'border-cyan-400/15 bg-white/[0.02] text-slate-300'
-                      }`}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-xs font-semibold">Auto (recommended)</span>
-                        <span className="block text-[10px] text-slate-400">Switches automatically on quota limits</span>
-                      </span>
-                    </button>
-                    {MOBILE_MODELS.filter((m) => !m.liveAudio).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => onSelectModel(m.id)}
-                        className={`flex w-full items-start gap-2 rounded-[10px] border px-2.5 py-2 text-left cursor-pointer ${
-                          nativeState.model === m.id
-                            ? 'border-cyan-400/55 bg-cyan-400/12 text-cyan-100'
-                            : 'border-cyan-400/15 bg-white/[0.02] text-slate-300'
-                        }`}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-semibold">{m.displayName}</span>
-                          <span className="block truncate text-[10px] text-slate-400">{m.description}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
         </div>
       </header>
 
-      {/* SCROLLABLE PORTRAIT HUD WORKSPACE */}
+      {/* SCROLLABLE WORKSPACE */}
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-3 pb-1">
-        {/* CENTER HERO: 3D PARTICLE ORB + 48-BAR WAVEFORM + CONTROL ROW */}
-        <section className="relative rounded-[14px] border border-cyan-400/20 bg-[#08101c]/65 backdrop-blur-md p-3 flex flex-col items-center gap-3 overflow-hidden">
-          {/* Corner HUD reticles */}
-          <span className="pointer-events-none absolute top-2 left-2 h-3 w-3 border-t border-l border-cyan-400/40 rounded-tl-[4px]" />
-          <span className="pointer-events-none absolute top-2 right-2 h-3 w-3 border-t border-r border-cyan-400/40 rounded-tr-[4px]" />
-          <span className="pointer-events-none absolute bottom-2 left-2 h-3 w-3 border-b border-l border-cyan-400/40 rounded-bl-[4px]" />
-          <span className="pointer-events-none absolute bottom-2 right-2 h-3 w-3 border-b border-r border-cyan-400/40 rounded-br-[4px]" />
+        {/* HERO CARD: 3D PARTICLE ORB + HUMAN STATUS + WAVEFORM + CONTROLS */}
+        <section className="relative rounded-[20px] border border-white/[0.08] bg-[#111A24]/92 backdrop-blur-xl p-4 shadow-[0_14px_38px_rgba(0,0,0,0.45)] flex flex-col items-center gap-3 overflow-hidden">
+          {/* Soft radial ambient cyan glow */}
+          <div
+            className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-60 w-60 rounded-full opacity-25 blur-3xl"
+            style={{ background: 'radial-gradient(circle, rgba(34,211,238,0.42) 0%, transparent 72%)' }}
+          />
 
-          {/* Hero Orb Status Header */}
-          <div className="w-full flex items-center justify-between text-[10px] uppercase tracking-[0.16em]">
-            <span className="text-cyan-300/75">MATRIX // {ecoMode ? '420 PTS' : '1200 PTS'}</span>
+          {/* Human Status Pill & Live Counter */}
+          <div className="relative z-10 w-full flex flex-wrap items-center justify-between gap-2">
             <span
               data-testid="hud-orb-state-label"
-              className={`rounded-[6px] border px-2 py-0.5 font-semibold ${badgeMeta.colorClass}`}
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${orbMeta.pillClass}`}
             >
-              {badgeMeta.label}
+              <span className={`h-2 w-2 rounded-full ${orbMeta.dotClass}`} />
+              <span>{humanHeroStatusLine}</span>
+            </span>
+            <span className="text-xs text-slate-300 tabular-nums">
+              <span className="font-mono font-semibold text-white">{todayRepliedCount}</span> replies today ·{' '}
+              <span className="font-mono font-semibold text-slate-200">{skippedCount}</span> skipped
             </span>
           </div>
 
           {/* 3D Particle Sphere Stage */}
-          <div className="relative w-full h-[215px] sm:h-[245px] flex items-center justify-center">
+          <div className="relative z-10 w-full h-[215px] sm:h-[240px] flex items-center justify-center">
             <NeuralOrbCanvas
               state={derivedOrbState}
               levelRef={levelRef}
@@ -852,7 +1053,7 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
           <div
             data-testid="hud-waveform"
             aria-label="Live audio waveform"
-            className="w-full h-8 flex items-end justify-between gap-[2px] px-1"
+            className="relative z-10 w-full h-8 flex items-end justify-between gap-[2px] px-1"
           >
             {Array.from({ length: WAVE_BAR_COUNT }).map((_, i) => (
               <div
@@ -863,7 +1064,7 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                 data-testid="hud-waveform-bar"
                 className="flex-1 h-full rounded-[2px] origin-bottom transition-colors duration-300"
                 style={{
-                  backgroundColor: badgeMeta.barRgb,
+                  backgroundColor: orbMeta.barRgb,
                   transform: 'scaleY(0.14)',
                   opacity: 0.45,
                 }}
@@ -871,8 +1072,8 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
             ))}
           </div>
 
-          {/* Command Control Row (Stop, Live, Center Big Mic >= 56px, Mute, Settings) */}
-          <div className="w-full flex items-center justify-center gap-3 pt-1">
+          {/* Control Row (Stop, Live, >=56px Round Mic, Mute, Settings) */}
+          <div className="relative z-10 w-full flex items-center justify-center gap-3 pt-1">
             {/* Stop Button */}
             <button
               type="button"
@@ -882,14 +1083,14 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                 onStopAll();
               }}
               aria-label="Stop"
-              title="Stop active speech / generation"
-              className="dm-press flex h-11 w-11 flex-col items-center justify-center rounded-[14px] border border-rose-400/30 bg-rose-400/10 text-rose-200 hover:border-rose-400/60 cursor-pointer"
+              title="Stop active speech or generation"
+              className="dm-press flex h-11 w-11 flex-col items-center justify-center rounded-2xl border border-rose-400/25 bg-rose-400/10 text-rose-200 hover:border-rose-400/50 cursor-pointer"
             >
               <Square size={14} />
-              <span className="text-[8px] uppercase tracking-[0.12em] mt-0.5">Stop</span>
+              <span className="text-[10px] font-medium mt-0.5">Stop</span>
             </button>
 
-            {/* Live Call Quick Button */}
+            {/* Live Call Button */}
             <button
               id="voice"
               type="button"
@@ -901,18 +1102,18 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
               aria-pressed={liveState !== 'disconnected'}
               aria-label={liveState === 'disconnected' ? 'Start Live Call' : 'Stop Live Call'}
               title="Gemini Live Call"
-              className={`dm-press flex h-11 px-2.5 flex-col items-center justify-center rounded-[14px] border cursor-pointer ${
+              className={`dm-press flex h-11 px-3 flex-col items-center justify-center rounded-2xl border cursor-pointer ${
                 liveState !== 'disconnected'
-                  ? 'border-amber-400/55 bg-amber-400/18 text-amber-200'
-                  : 'border-cyan-400/25 bg-cyan-400/[0.06] text-cyan-200 hover:border-cyan-400/55'
+                  ? 'border-amber-400/45 bg-amber-400/15 text-amber-200'
+                  : 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:border-[#22D3EE]/45'
               }`}
             >
               {liveState === 'connecting' ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={14} className="animate-spin text-[#22D3EE]" />
               ) : (
-                <Activity size={14} />
+                <Activity size={14} className={liveState !== 'disconnected' ? 'text-amber-300' : 'text-[#22D3EE]'} />
               )}
-              <span className="text-[8px] uppercase tracking-[0.12em] mt-0.5">
+              <span className="text-[10px] font-medium mt-0.5">
                 {liveState === 'disconnected' ? 'Live' : 'End'}
               </span>
             </button>
@@ -930,8 +1131,8 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
               data-testid="hud-mic-button"
               className={`dm-press flex h-14 w-14 min-h-[56px] min-w-[56px] items-center justify-center rounded-full border transition cursor-pointer ${
                 voiceInputActive
-                  ? 'border-amber-300 bg-amber-400/25 text-amber-100 shadow-[0_0_24px_rgba(250,204,21,0.45)]'
-                  : 'border-cyan-300/60 bg-cyan-400/18 text-cyan-50 shadow-[0_0_22px_rgba(34,211,238,0.3)] hover:bg-cyan-400/25'
+                  ? 'border-amber-300 bg-amber-400/25 text-amber-100 shadow-[0_0_24px_rgba(250,204,21,0.42)]'
+                  : 'border-[#22D3EE]/60 bg-[#22D3EE]/18 text-white shadow-[0_0_24px_rgba(34,211,238,0.28)] hover:bg-[#22D3EE]/26'
               }`}
             >
               {voiceInputActive ? <MicOff size={22} /> : <Mic size={22} />}
@@ -947,14 +1148,14 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
               aria-pressed={!nativeState.spokenReplies || Boolean(nativeState.dndManual)}
               aria-label={nativeState.spokenReplies && !nativeState.dndManual ? 'Mute AI voice' : 'Unmute AI voice'}
               data-testid="hud-mute-button"
-              className={`dm-press flex h-11 w-11 flex-col items-center justify-center rounded-[14px] border cursor-pointer ${
+              className={`dm-press flex h-11 w-11 flex-col items-center justify-center rounded-2xl border cursor-pointer ${
                 !nativeState.spokenReplies || nativeState.dndManual
-                  ? 'border-amber-400/40 bg-amber-400/12 text-amber-200'
-                  : 'border-cyan-400/25 bg-cyan-400/[0.06] text-cyan-200 hover:border-cyan-400/55'
+                  ? 'border-amber-400/35 bg-amber-400/12 text-amber-200'
+                  : 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:border-[#22D3EE]/45'
               }`}
             >
               {!nativeState.spokenReplies || nativeState.dndManual ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              <span className="text-[8px] uppercase tracking-[0.12em] mt-0.5">
+              <span className="text-[10px] font-medium mt-0.5">
                 {!nativeState.spokenReplies || nativeState.dndManual ? 'Muted' : 'Sound'}
               </span>
             </button>
@@ -967,154 +1168,30 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                 onOpenSettings();
               }}
               aria-label="Open Settings"
-              className="dm-press flex h-11 w-11 flex-col items-center justify-center rounded-[14px] border border-cyan-400/25 bg-cyan-400/[0.06] text-cyan-200 hover:border-cyan-400/55 cursor-pointer"
+              className="dm-press flex h-11 w-11 flex-col items-center justify-center rounded-2xl border border-white/[0.1] bg-white/[0.04] text-slate-200 hover:border-[#22D3EE]/45 cursor-pointer"
             >
               <SettingsIcon size={14} />
-              <span className="text-[8px] uppercase tracking-[0.12em] mt-0.5">Config</span>
+              <span className="text-[10px] font-medium mt-0.5">Settings</span>
             </button>
           </div>
         </section>
 
-        {/* COLLAPSIBLE PANEL 1: CORE STATE */}
-        <section className="rounded-[14px] border border-cyan-400/20 bg-[#08101c]/75 backdrop-blur-md overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setOpenCoreState((v) => !v)}
-            aria-expanded={openCoreState}
-            className="w-full flex items-center justify-between p-3 text-left hover:bg-cyan-400/[0.04] cursor-pointer"
-          >
-            <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-cyan-200">
-              <Cpu size={13} className="text-cyan-400" />
-              <span>CORE STATE</span>
-            </span>
-            <span className="flex items-center gap-2 text-[10px] text-cyan-300/75">
-              <span>CPU {cpuSimPct}% · MEM {memMetric.pct}%</span>
-              {openCoreState ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </span>
-          </button>
-
-          <AnimatePresence initial={false}>
-            {openCoreState && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: reducedMotion ? 0.01 : 0.2 }}
-                className="overflow-hidden"
-              >
-                <div className="px-3 pb-3 pt-1 border-t border-cyan-400/10 grid grid-cols-2 gap-3 text-[11px]">
-                  {[
-                    {
-                      label: 'CPU',
-                      pct: cpuSimPct,
-                      readout: `${cpuSimPct}%`,
-                      barClass: 'bg-cyan-400',
-                      icon: <Cpu size={11} className="text-cyan-300" />,
-                    },
-                    {
-                      label: 'MEMORY',
-                      pct: memMetric.pct,
-                      readout: memMetric.readout,
-                      barClass: 'bg-sky-400',
-                      icon: <HardDrive size={11} className="text-sky-300" />,
-                    },
-                    {
-                      label: 'BATTERY',
-                      pct: batteryPercent,
-                      readout: `${batteryPercent}%${batteryCharging ? ' ⚡' : ''}`,
-                      barClass: batteryPercent < 20 ? 'bg-rose-400' : 'bg-emerald-400',
-                      icon: <BatteryCharging size={11} className="text-emerald-300" />,
-                    },
-                    {
-                      label: 'NETWORK',
-                      pct: netPct,
-                      readout: networkLabel,
-                      barClass: isConnected ? 'bg-cyan-300' : 'bg-rose-400',
-                      icon: <Wifi size={11} className="text-cyan-300" />,
-                    },
-                  ].map((metric) => (
-                    <div key={metric.label} className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="flex items-center gap-1 uppercase tracking-[0.12em] text-slate-300">
-                          {metric.icon}
-                          {metric.label}
-                        </span>
-                        <span className="tabular-nums text-cyan-200 font-semibold">{metric.readout}</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-cyan-950/75 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${metric.barClass}`}
-                          style={{ width: `${Math.max(4, Math.min(100, metric.pct))}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </section>
-
-        {/* COLLAPSIBLE PANEL 2: EVENT LOG */}
-        <section className="rounded-[14px] border border-cyan-400/20 bg-[#08101c]/75 backdrop-blur-md overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setOpenEventLog((v) => !v)}
-            aria-expanded={openEventLog}
-            className="w-full flex items-center justify-between p-3 text-left hover:bg-cyan-400/[0.04] cursor-pointer"
-          >
-            <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-cyan-200">
-              <Activity size={13} className="text-cyan-400" />
-              <span>EVENT LOG</span>
-            </span>
-            <span className="flex items-center gap-2 text-[10px] text-cyan-300/75">
-              <span>{mergedEvents.length} EVENTS</span>
-              {openEventLog ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </span>
-          </button>
-
-          <AnimatePresence initial={false}>
-            {openEventLog && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: reducedMotion ? 0.01 : 0.2 }}
-                className="overflow-hidden"
-              >
-                <div
-                  data-testid="hud-event-log-list"
-                  className="px-3 pb-3 pt-1.5 border-t border-cyan-400/10 max-h-36 overflow-y-auto space-y-1.5 text-[11px]"
-                >
-                  {mergedEvents.map((ev) => (
-                    <div key={ev.id} className="flex items-center gap-2 min-w-0">
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${logDotClass(ev.type)}`} />
-                      <span className="text-cyan-300/70 tabular-nums shrink-0">{ev.time}</span>
-                      <span className="text-slate-200 truncate">{ev.text}</span>
-                    </div>
-                  ))}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </section>
-
-        {/* COLLAPSIBLE PANEL 3: CONSOLE (Chat & Live AI Status + Quick Command Composer) */}
-        <section className="rounded-[14px] border border-cyan-400/20 bg-[#08101c]/75 backdrop-blur-md overflow-hidden">
-          <div className="flex items-center justify-between p-3">
+        {/* CONSOLE CARD: REAL CHAT BUBBLES + COMPOSER */}
+        <section className="rounded-[20px] border border-white/[0.08] bg-[#111A24]/92 backdrop-blur-xl overflow-hidden shadow-[0_12px_32px_rgba(0,0,0,0.38)]">
+          <div className="flex items-center justify-between p-4">
             <button
               type="button"
               onClick={() => setOpenConsole((v) => !v)}
               aria-expanded={openConsole}
               className="flex-1 flex items-center justify-between text-left cursor-pointer"
             >
-              <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-cyan-200">
-                <Terminal size={13} className="text-cyan-400" />
-                <span>CONSOLE</span>
+              <span className="flex items-center gap-2 text-sm font-semibold text-white">
+                <MessageCircle size={16} className="text-[#22D3EE]" />
+                <span>Assistant chat</span>
               </span>
-              <span className="flex items-center gap-2 text-[10px] text-cyan-300/75 mr-2">
-                <span>{textBusy ? 'PROCESSING' : 'READY'}</span>
-                {openConsole ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span className="flex items-center gap-2 text-xs text-slate-400 mr-2">
+                <span>{textBusy ? 'Thinking...' : 'Ready'}</span>
+                {openConsole ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               </span>
             </button>
             <button
@@ -1123,9 +1200,9 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                 triggerHaptic();
                 onOpenChatTab();
               }}
-              className="rounded-[8px] border border-cyan-400/25 bg-cyan-400/[0.07] px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] text-cyan-200 hover:border-cyan-400/55 cursor-pointer"
+              className="dm-press rounded-xl border border-[#22D3EE]/30 bg-[#22D3EE]/10 px-2.5 py-1 text-xs font-medium text-[#22D3EE] hover:bg-[#22D3EE]/20 cursor-pointer"
             >
-              Full Chat
+              Full chat
             </button>
           </div>
 
@@ -1138,65 +1215,73 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                 transition={{ duration: reducedMotion ? 0.01 : 0.2 }}
                 className="overflow-hidden"
               >
-                <div className="px-3 pb-3 pt-2 border-t border-cyan-400/10 space-y-2.5">
-                  {/* Live Status Banner */}
+                <div className="px-4 pb-4 pt-2 border-t border-white/[0.07] space-y-3">
+                  {/* Live Status / Caption Banner */}
                   {(errorText || noticeText || userCaption || modelCaption) && (
                     <div
-                      className={`rounded-[10px] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                      className={`rounded-2xl border px-3 py-2 text-xs leading-relaxed ${
                         errorText
                           ? 'border-rose-400/35 bg-rose-400/10 text-rose-200'
-                          : 'border-cyan-400/20 bg-cyan-400/[0.05] text-cyan-100'
+                          : 'border-[#22D3EE]/25 bg-[#22D3EE]/[0.06] text-slate-100'
                       }`}
                     >
-                      {errorText ? (
-                        <span>ERR // {errorText}</span>
-                      ) : modelCaption ? (
-                        <span>AI // {modelCaption}</span>
-                      ) : userCaption ? (
-                        <span>YOU // &ldquo;{userCaption}&rdquo;</span>
-                      ) : (
-                        <span>SYS // {noticeText}</span>
-                      )}
+                      {errorText || modelCaption || userCaption || noticeText}
                     </div>
                   )}
 
-                  {/* Chat Transcript Feed */}
+                  {/* Real Chat Bubbles */}
                   <div
                     data-testid="hud-console-feed"
-                    className="max-h-32 overflow-y-auto space-y-1.5 text-[11px] font-sans"
+                    className="max-h-40 overflow-y-auto space-y-2 text-xs"
                   >
                     {consoleFeed.length === 0 ? (
-                      <p className="font-mono text-[11px] text-slate-400">
-                        &gt; Awaiting voice or text command...
+                      <p className="text-slate-400 py-1">
+                        Ask anything, or tap a quick suggestion below.
                       </p>
                     ) : (
-                      consoleFeed.map((item) => (
-                        <div
-                          key={item.id}
-                          className={`rounded-[10px] px-2.5 py-1.5 border ${
-                            item.role === 'user'
-                              ? 'border-cyan-400/25 bg-cyan-400/10 text-cyan-50 ml-4'
-                              : item.role === 'system'
-                                ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-100 font-mono text-[10px]'
-                                : 'border-white/10 bg-white/[0.04] text-slate-100 mr-4'
-                          }`}
-                        >
-                          <span className="font-mono text-[9px] uppercase tracking-[0.12em] opacity-65 mr-1.5">
-                            {item.role === 'user' ? 'USR>' : item.role === 'system' ? 'SYS>' : 'AI>'}
-                          </span>
-                          <span className="break-words">{item.text}</span>
-                        </div>
-                      ))
+                      consoleFeed.map((item) => {
+                        const isUser = item.role === 'user';
+                        const isSystem = item.role === 'system';
+                        if (isSystem) {
+                          return (
+                            <div
+                              key={item.id}
+                              className="mx-auto max-w-[90%] rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-3 py-1.5 text-center text-[11px] text-emerald-200"
+                            >
+                              {item.text}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={item.id}
+                            className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                          >
+                            <div
+                              className={`max-w-[84%] rounded-2xl px-3.5 py-2 leading-relaxed ${
+                                isUser
+                                  ? 'bg-[#22D3EE]/18 border border-[#22D3EE]/35 text-white rounded-br-md'
+                                  : 'bg-white/[0.05] border border-white/[0.08] text-slate-100 rounded-bl-md'
+                              }`}
+                            >
+                              <p className="break-words">{item.text}</p>
+                            </div>
+                            <span className="mt-0.5 px-1 font-mono text-[10px] tabular-nums text-slate-500">
+                              {item.time}
+                            </span>
+                          </div>
+                        );
+                      })
                     )}
                   </div>
 
                   {/* Suggested Prompts */}
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar" aria-label="Suggested prompts">
                     {[
-                      { label: 'Battery Status', prompt: 'Check phone battery and network status' },
-                      { label: 'Set 7 AM Alarm', prompt: 'Set alarm for 7:00 am' },
+                      { label: 'Battery status', prompt: 'Check phone battery and network status' },
+                      { label: 'Set 7 AM alarm', prompt: 'Set alarm for 7:00 am' },
                       { label: 'Open WhatsApp', prompt: 'Open WhatsApp' },
-                      { label: 'Creator Info', prompt: 'Who developed you?' },
+                      { label: 'Creator info', prompt: 'Who developed you?' },
                     ].map((chip) => (
                       <button
                         key={chip.label}
@@ -1205,17 +1290,17 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                           triggerHaptic();
                           onSendQuickPrompt(chip.prompt);
                         }}
-                        className="dm-press shrink-0 rounded-[8px] border border-cyan-400/20 bg-cyan-400/[0.05] px-2 py-1 text-[10px] uppercase tracking-[0.08em] text-cyan-200 hover:border-cyan-400/50 cursor-pointer"
+                        className="dm-press shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#22D3EE]/40 cursor-pointer"
                       >
                         {chip.label}
                       </button>
                     ))}
                   </div>
 
-                  {/* Direct Command Input */}
+                  {/* Message Input Composer */}
                   <form
                     onSubmit={onFormSubmit}
-                    className="flex items-center gap-1.5 rounded-[12px] border border-cyan-400/25 bg-[#05080d]/90 p-1"
+                    className="flex items-center gap-2 rounded-2xl border border-white/[0.1] bg-[#0A0F16]/85 p-1.5"
                   >
                     <input
                       id="input"
@@ -1223,17 +1308,17 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
                       value={textMessage}
                       onChange={(e) => onTextMessageChange(e.target.value)}
                       aria-label={`Message ${brandName}`}
-                      placeholder="Execute command or ask AI..."
-                      className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs font-sans text-cyan-50 outline-none placeholder:font-mono placeholder:text-[11px] placeholder:text-slate-400"
+                      placeholder="Ask or give a command..."
+                      className="min-w-0 flex-1 bg-transparent px-3 py-1.5 text-sm font-sans text-white outline-none placeholder:text-slate-400"
                     />
                     <button
                       id="send"
                       type="submit"
                       aria-label="Send message"
                       disabled={liveState === 'connecting' || textBusy}
-                      className="dm-press flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-cyan-400/40 bg-cyan-400/15 text-cyan-100 hover:bg-cyan-400/25 disabled:opacity-40 cursor-pointer"
+                      className="dm-press flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/18 text-white hover:bg-[#22D3EE]/30 disabled:opacity-40 cursor-pointer"
                     >
-                      <Send size={14} />
+                      <Send size={15} />
                     </button>
                   </form>
                 </div>
@@ -1241,19 +1326,441 @@ export const NeuralHudHome: React.FC<NeuralHudHomeProps> = ({
             )}
           </AnimatePresence>
         </section>
-      </div>
 
-      {/* BOTTOM SCROLLING TERMINAL TICKER STRIP */}
-      <div
-        data-testid="hud-bottom-ticker"
-        className="shrink-0 overflow-hidden rounded-[10px] border border-cyan-400/20 bg-[#05080d]/90 py-1.5 px-2 text-[10px] uppercase tracking-[0.14em] text-cyan-300/85"
-      >
-        <div className="dm-hud-marquee-track whitespace-nowrap">
-          <span className="pr-10">{tickerSegments}</span>
-          <span aria-hidden="true" className="pr-10">
-            {tickerSegments}
-          </span>
-        </div>
+        {/* ADVANCED ACTIVITY LOG CARD */}
+        <section
+          data-testid="hud-activity-log-card"
+          className="rounded-[20px] border border-white/[0.08] bg-[#111A24]/92 backdrop-blur-xl overflow-hidden shadow-[0_12px_32px_rgba(0,0,0,0.38)]"
+        >
+          <div className="flex items-center justify-between gap-2 p-4">
+            <button
+              type="button"
+              onClick={() => setOpenActivityLog((v) => !v)}
+              aria-expanded={openActivityLog}
+              className="flex-1 flex items-center justify-between text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Activity size={16} className="text-[#22D3EE]" />
+                <span>Activity log</span>
+              </span>
+              <span className="flex items-center gap-2 text-xs text-slate-400 mr-2 tabular-nums">
+                <span>{filteredLogs.length} items</span>
+                {openActivityLog ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onExportBackup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    onExportBackup();
+                  }}
+                  title="Export JSON"
+                  aria-label="Export JSON"
+                  className="dm-press inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-xs font-medium text-slate-200 hover:border-[#22D3EE]/40 cursor-pointer"
+                >
+                  <Download size={12} className="text-[#22D3EE]" />
+                  <span>JSON</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic();
+                  handleExportActivityText();
+                }}
+                title="Export text log"
+                aria-label="Export text"
+                className="dm-press inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-xs font-medium text-slate-200 hover:border-[#22D3EE]/40 cursor-pointer"
+              >
+                <FileText size={12} className="text-slate-300" />
+                <span>Text</span>
+              </button>
+              {onClearAutoReplyLog && enrichedLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    onClearAutoReplyLog();
+                  }}
+                  title="Clear log"
+                  aria-label="Clear activity log"
+                  className="dm-press inline-flex items-center gap-1 rounded-xl border border-rose-400/25 bg-rose-400/10 px-2 py-1 text-xs font-medium text-rose-200 hover:border-rose-400/50 cursor-pointer"
+                >
+                  <Trash2 size={12} />
+                  <span className="hidden sm:inline">Clear</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <AnimatePresence initial={false}>
+            {openActivityLog && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: reducedMotion ? 0.01 : 0.2 }}
+                className="overflow-hidden"
+              >
+                <div className="px-4 pb-4 pt-3 border-t border-white/[0.07] space-y-3">
+                  {/* Top Live Stats */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-2.5">
+                      <div className="text-[11px] text-slate-400">Replies today</div>
+                      <div className="mt-0.5 font-mono text-base font-semibold tabular-nums text-white transition-all">
+                        {todayRepliedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-2.5">
+                      <div className="text-[11px] text-slate-400">Avg reply time</div>
+                      <div className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#22D3EE] transition-all">
+                        {formatAvgLatency(avgReplyTimeMs)}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-2.5">
+                      <div className="text-[11px] text-slate-400">Languages</div>
+                      <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100 truncate pt-1">
+                        {languageStatsSummary}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Search + Contact Filter */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="search"
+                        value={activitySearch}
+                        onChange={(e) => setActivitySearch(e.target.value)}
+                        aria-label="Search activity log"
+                        placeholder="Search contact, incoming text, or reply..."
+                        className="w-full rounded-xl border border-white/[0.08] bg-[#0A0F16]/80 pl-8 pr-3 py-2 text-xs text-white outline-none placeholder:text-slate-400 focus:border-[#22D3EE]/50"
+                      />
+                    </div>
+                    <select
+                      value={activityContactFilter}
+                      onChange={(e) => setActivityContactFilter(e.target.value)}
+                      aria-label="Filter by contact"
+                      className="rounded-xl border border-white/[0.08] bg-[#0A0F16]/80 px-3 py-2 text-xs text-slate-200 outline-none focus:border-[#22D3EE]/50 cursor-pointer"
+                    >
+                      <option value="all">All contacts</option>
+                      {uniqueSenders.map((sender) => (
+                        <option key={sender} value={sender}>
+                          {sender}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Status Filter Chips */}
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter activity by status">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'sent', label: 'Replied' },
+                        { id: 'prepared', label: 'Draft' },
+                        { id: 'skipped', label: 'Skipped' },
+                        { id: 'failed', label: 'Failed' },
+                      ] as { id: ActivityFilterStatus; label: string }[]
+                    ).map((chip) => {
+                      const active = activityStatusFilter === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => setActivityStatusFilter(chip.id)}
+                          aria-pressed={active}
+                          className={`dm-press rounded-xl border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#22D3EE]/55 bg-[#22D3EE]/16 text-white'
+                              : 'border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-white/20'
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Log List or Skeleton */}
+                  <div data-testid="hud-event-log-list" className="max-h-72 overflow-y-auto space-y-3 pr-0.5">
+                    {isHydratingLogs ? (
+                      <div data-testid="activity-log-skeleton" className="space-y-2 animate-pulse">
+                        {[0, 1].map((idx) => (
+                          <div key={idx} className="rounded-2xl border border-white/[0.06] bg-white/[0.03] p-3 space-y-2">
+                            <div className="flex justify-between">
+                              <div className="h-3 w-28 rounded bg-white/10" />
+                              <div className="h-3 w-14 rounded bg-white/10" />
+                            </div>
+                            <div className="h-2.5 w-3/4 rounded bg-white/10" />
+                            <div className="h-2.5 w-2/3 rounded bg-white/10" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : groupedLogs.length === 0 ? (
+                      <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4 text-center text-xs text-slate-400">
+                        {customLogs.length > 0
+                          ? customLogs[0].text
+                          : enrichedLogs.length === 0
+                            ? 'No WhatsApp replies logged yet. Incoming messages will appear here live.'
+                            : 'No entries match your search or filter.'}
+                      </div>
+                    ) : (
+                      groupedLogs.map((group) => (
+                        <div key={group.label} className="space-y-1.5">
+                          <div className="px-1 text-[11px] font-semibold text-slate-400">
+                            {group.label}
+                          </div>
+                          <div className="space-y-2">
+                            {group.items.map((item) => {
+                              const pill = statusPillMeta(item.status, item.note);
+                              const expanded = expandedLogId === item.id;
+                              const isMutedContact = Boolean(
+                                autoReplyState.contactRules?.overrides?.[item.sender]?.paused,
+                              );
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="rounded-2xl border border-white/[0.08] bg-[#0A0F16]/75 overflow-hidden transition-colors hover:border-white/15"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedLogId(expanded ? null : item.id)}
+                                    aria-expanded={expanded}
+                                    className="w-full p-3 text-left space-y-1.5 cursor-pointer"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-xs font-semibold text-white truncate">
+                                          {item.sender}
+                                        </span>
+                                        <span className="rounded-md border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#22D3EE] shrink-0">
+                                          {item.langCode}
+                                        </span>
+                                        {item.wordCount > 0 && (
+                                          <span className="font-mono text-[10px] tabular-nums text-slate-400 shrink-0">
+                                            {item.wordCount}w
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <span className={`rounded-lg px-2 py-0.5 text-[10px] font-medium ${pill.badgeClass}`}>
+                                          {pill.label}
+                                        </span>
+                                        <span className="font-mono text-[10px] tabular-nums text-slate-400">
+                                          {formatShortTime(item.at)}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {item.incoming && (
+                                      <p className="text-xs text-slate-400 line-clamp-1">
+                                        In: {item.incoming}
+                                      </p>
+                                    )}
+                                    {item.reply && (
+                                      <p className="text-xs text-slate-100 line-clamp-1">
+                                        Reply: {item.reply}
+                                      </p>
+                                    )}
+                                  </button>
+
+                                  {expanded && (
+                                    <div className="px-3 pb-3 pt-2 border-t border-white/[0.07] space-y-2.5 bg-white/[0.02]">
+                                      <div className="space-y-1.5 text-xs">
+                                        {item.incoming && (
+                                          <div>
+                                            <span className="text-[11px] font-medium text-slate-400">Incoming message</span>
+                                            <p className="mt-0.5 text-slate-200 break-words">{item.incoming}</p>
+                                          </div>
+                                        )}
+                                        {item.reply && (
+                                          <div>
+                                            <span className="text-[11px] font-medium text-slate-400">Reply</span>
+                                            <p className="mt-0.5 text-white break-words">{item.reply}</p>
+                                          </div>
+                                        )}
+                                        {(item.note || (item.responseTimeMs && item.responseTimeMs > 0)) && (
+                                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                            {item.note && <span>{item.note}</span>}
+                                            {item.responseTimeMs && item.responseTimeMs > 0 && (
+                                              <span className="font-mono tabular-nums text-[#22D3EE]">
+                                                {formatAvgLatency(item.responseTimeMs)}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {/* Row Actions: Copy reply, Resend, Delete, Mute this contact */}
+                                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                        {item.reply && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCopyReply(item.id, item.reply)}
+                                            className="dm-press inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-[#22D3EE]/45 cursor-pointer"
+                                          >
+                                            {copiedLogId === item.id ? (
+                                              <>
+                                                <Check size={12} className="text-emerald-400" />
+                                                <span>Copied</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Copy size={12} />
+                                                <span>Copy reply</span>
+                                              </>
+                                            )}
+                                          </button>
+                                        )}
+
+                                        {onResendLogEntry && item.incoming && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              triggerHaptic();
+                                              onResendLogEntry(item);
+                                            }}
+                                            className="dm-press inline-flex items-center gap-1 rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/12 px-2.5 py-1.5 text-xs font-medium text-cyan-100 hover:bg-[#22D3EE]/22 cursor-pointer"
+                                          >
+                                            <RotateCw size={12} />
+                                            <span>Resend</span>
+                                          </button>
+                                        )}
+
+                                        {onMuteContact && item.sender && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              triggerHaptic();
+                                              onMuteContact(item.sender, !isMutedContact);
+                                            }}
+                                            className={`dm-press inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                                              isMutedContact
+                                                ? 'border-amber-400/40 bg-amber-400/15 text-amber-200'
+                                                : 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:border-amber-400/40'
+                                            }`}
+                                          >
+                                            <BellOff size={12} />
+                                            <span>{isMutedContact ? 'Unmute contact' : 'Mute this contact'}</span>
+                                          </button>
+                                        )}
+
+                                        {onDeleteLogEntry && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              triggerHaptic();
+                                              onDeleteLogEntry(item.id);
+                                            }}
+                                            className="dm-press inline-flex items-center gap-1 rounded-xl border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:border-rose-400/50 cursor-pointer"
+                                          >
+                                            <Trash2 size={12} />
+                                            <span>Delete</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </section>
+
+        {/* DEVICE STATUS CARD (Collapsible) */}
+        <section className="rounded-[20px] border border-white/[0.08] bg-[#111A24]/92 backdrop-blur-xl overflow-hidden shadow-[0_12px_32px_rgba(0,0,0,0.38)]">
+          <button
+            type="button"
+            onClick={() => setOpenDeviceStatus((v) => !v)}
+            aria-expanded={openDeviceStatus}
+            className="w-full flex items-center justify-between p-4 text-left hover:bg-white/[0.02] cursor-pointer"
+          >
+            <span className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Cpu size={16} className="text-[#22D3EE]" />
+              <span>Device status</span>
+            </span>
+            <span className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+              <span className="font-mono">
+                {cpuSimPct}% CPU · {memMetric.pct}% RAM
+              </span>
+              {openDeviceStatus ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </span>
+          </button>
+
+          <AnimatePresence initial={false}>
+            {openDeviceStatus && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: reducedMotion ? 0.01 : 0.2 }}
+                className="overflow-hidden"
+              >
+                <div className="px-4 pb-4 pt-3 border-t border-white/[0.07] grid grid-cols-2 gap-3 text-xs">
+                  {[
+                    {
+                      label: 'Processor',
+                      pct: cpuSimPct,
+                      readout: `${cpuSimPct}%`,
+                      barClass: 'bg-[#22D3EE]',
+                      icon: <Cpu size={12} className="text-[#22D3EE]" />,
+                    },
+                    {
+                      label: 'Memory',
+                      pct: memMetric.pct,
+                      readout: memMetric.readout,
+                      barClass: 'bg-sky-400',
+                      icon: <HardDrive size={12} className="text-sky-400" />,
+                    },
+                    {
+                      label: 'Battery',
+                      pct: batteryPercent,
+                      readout: `${batteryPercent}%${batteryCharging ? '⚡' : ''}`,
+                      barClass: batteryPercent < 20 ? 'bg-rose-400' : 'bg-emerald-400',
+                      icon: <BatteryCharging size={12} className="text-emerald-400" />,
+                    },
+                    {
+                      label: 'Network',
+                      pct: netPct,
+                      readout: networkLabel,
+                      barClass: isConnected ? 'bg-[#22D3EE]' : 'bg-rose-400',
+                      icon: <Wifi size={12} className="text-[#22D3EE]" />,
+                    },
+                  ].map((metric) => (
+                    <div key={metric.label} className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-slate-300 font-medium">
+                          {metric.icon}
+                          {metric.label}
+                        </span>
+                        <span className="font-mono tabular-nums text-white font-semibold">{metric.readout}</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${metric.barClass}`}
+                          style={{ width: `${Math.max(4, Math.min(100, metric.pct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </section>
       </div>
     </div>
   );

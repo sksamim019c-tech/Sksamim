@@ -80,6 +80,8 @@ import {
   type NativeState,
   type PermissionStatus,
   type WhatsAppAutoReplyState,
+  type WhatsAppHumorLevel,
+  type WhatsAppReplyLength,
   type WhatsAppToneStyle,
 } from './mobileTypes';
 
@@ -1821,6 +1823,88 @@ export function MobileSettingsPanel({
                                   }`}
                                 >
                                   {mode.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Reply length (short | match | detailed) */}
+                        <div className="px-4 py-3.5 space-y-2.5">
+                          <div>
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Reply length</div>
+                            <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                              Match sender (default) gives 1–5 words for tiny pings and 1–2 sentences for real questions.
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Length">
+                            {(
+                              [
+                                { id: 'short', label: 'Short' },
+                                { id: 'match', label: 'Match sender' },
+                                { id: 'detailed', label: 'Detailed' },
+                              ] as { id: WhatsAppReplyLength; label: string }[]
+                            ).map((opt) => {
+                              const currentLen = autoReplyState.replyLength || 'match';
+                              const active = currentLen === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    onConfigureAutoReply({ replyLength: opt.id });
+                                    setActionHint(`Reply length set to ${opt.label}.`);
+                                  }}
+                                  className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
+                                    active
+                                      ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
+                                      : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Humor level (off | light | fun) */}
+                        <div className="px-4 py-3.5 space-y-2.5">
+                          <div>
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Humor level</div>
+                            <div className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                              Auto-turns off for serious, sad, angry, emergency, money, or sensitive chats.
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Auto-Reply Humor Level">
+                            {(
+                              [
+                                { id: 'off', label: 'Off' },
+                                { id: 'light', label: 'Light' },
+                                { id: 'fun', label: 'Fun' },
+                              ] as { id: WhatsAppHumorLevel; label: string }[]
+                            ).map((opt) => {
+                              const currentHumor = autoReplyState.humorLevel || 'light';
+                              const active = currentHumor === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    onConfigureAutoReply({ humorLevel: opt.id });
+                                    setActionHint(`Humor level set to ${opt.label}.`);
+                                  }}
+                                  className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
+                                    active
+                                      ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-900 dark:text-cyan-100'
+                                      : 'border-slate-300 dark:border-white/10 bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:border-cyan-400/40'
+                                  }`}
+                                >
+                                  {opt.label}
                                 </button>
                               );
                             })}

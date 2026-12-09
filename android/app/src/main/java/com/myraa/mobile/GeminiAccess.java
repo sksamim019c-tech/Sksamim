@@ -370,7 +370,7 @@ public final class GeminiAccess {
       throw new Failure("MODEL_FORMAT_INVALID", 0, "No valid Gemini model configured.");
     }
 
-    int effectiveMaxTokens = instantAutoReply ? Math.max(80, maxOutputTokens) : Math.max(160, maxOutputTokens);
+    int effectiveMaxTokens = instantAutoReply ? Math.max(48, maxOutputTokens) : Math.max(160, maxOutputTokens);
     int connectTimeoutMs = instantAutoReply ? 3500 : 6000;
     int readTimeoutMs = instantAutoReply ? 9000 : 20000;
 
@@ -842,10 +842,10 @@ public final class GeminiAccess {
     "\\b(kemon|kmn|kmno|kemne|kemni|kemno|korcho|korchho|korchi|korchhi|korbo|krbo|koro|korben|korchis|korbi|korecho|koreche|korechi|korlam|kortsi|kortesi|bhalo|valo|vlo|bhlo|bhalobashi|valobashi|valobasi|achen|acho|accho|achho|aso|achi|achhi|achis|acchi|asi|ami|tumi|tmi|tui|tor|apni|amake|amk|tomake|tmk|apnake|amar|amr|tomar|tmr|apnar|kothay|kothai|kothae|keno|kn|kno|ekhon|ekhn|ajke|aajke|kalke|hoyeche|hoyechhe|hoise|hocche|hoche|hobe|hbe|holo|gelo|hoyni|hoini|jabo|jabe|jabi|asbo|ashbo|aschi|asbi|asho|esho|bolcho|bolchi|blcho|blchi|bolbo|bolecho|bolbi|khabi|thakbi|parbi|bujhli|lagche|lagchhe|chilo|chhilo|ekhane|okhane|sathe|shathe|dao|nao|khub|dhonnobad|nomoshkar|dada|didi|bondhu|bujhte|bujhlam|parchi|parbo|parbona|parina|parben|lagbe|lgbe|chai|chao|kotha|bangla|banglate|banglay|banglish|shono|shuncho|shun|ekta|akta|duita|onek|kichu|kichhu|kisu|beshi|baje|shundor|sundor|likhe|pathao|pathiye|chobi|gaan|sotti|darun|fatafati|khushi|khabar|khobor|khbr|khabo|kheyecho|khaisos|khechis|ghum|ghumabo|ghumache|bari|barite|pagol|kire|ekdom|ektu|hyan|hean|thikache|thikase|byapar|bepar|tai\\s+na|taina|ki\\s+(?:kor|khabar|khobor|holo|hobe|re|bepar|byapar|chai|lagbe)|ar\\s+ki)\\b";
 
   private static final String HINGLISH_REGEX =
-    "\\b(kya|ky|kyaa|kaise|kaese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja|mein|ghar|parivar)\\b";
+    "\\b(kya|ky|kyaa|kaise|kaese|kayese|kese|kse|kaisa|kaisi|hai|he|hain|hoon|hu|haan|han|hanji|nahi|nhi|nah|naa|ni|mujhe|mujhko|mjhe|mera|meri|mere|tera|teri|tere|tum|tumhe|tumko|aap|aapko|apko|karo|kro|kardo|krdo|karna|krna|karti|karta|theek|thik|thk|bhai|yaar|yar|dost|accha|achha|acha|namaste|shukriya|batao|btao|bata|bta|samjhao|likho|likh|bhej|bhejo|khol|kholo|kyun|kyu|kyn|kab|kahan|kaha|kahaan|kidhar|kidhr|kaun|kitna|kitni|bahut|bohot|bht|abhi|abi|kal|aaj|chahiye|chahie|mat|samajh|bolo|bol|suno|sun|oye|arey|arre|pagal|kuch|kch|chal|bas|sahi|mast|bakwas|chup|kaam|khana|khaana|soja|mein|ghar|parivar|pata|gf|bf|naraj|naraaz|manao|usko|isko|hmm|hm|tu|na)\\b";
 
   private static final String ENGLISH_REGEX =
-    ".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings|family|feeling|tired|friends)\\b.*";
+    ".*\\b(the|what|who|where|when|why|how|please|thanks|thank|hello|hey|good\\s+(?:morning|afternoon|evening|night)|sorry|welcome|write|send|email|message|caption|description|reply|draft|about|your|you|can|could|would|should|this|that|with|from|for|help|tell|make|give|explain|today|morning|evening|night|are|is|am|doing|good|fine|busy|call|later|developed|creator|owner|battery|network|wifi|alarm|settings|family|feeling|tired|friends|joke|link|channel)\\b.*";
 
   public static String normalizePersonalityMode(String raw) {
     if (raw == null) return DEFAULT_PERSONALITY_MODE;
@@ -924,22 +924,51 @@ public final class GeminiAccess {
     return words >= 22 || (words >= 14 && sentenceCount >= 3);
   }
 
-  public static String detectIncomingLanguage(String text, String preferredLanguage) {
-    if (text != null && !text.trim().isEmpty()) {
-      for (int i = 0; i < text.length(); i++) {
-        char c = text.charAt(i);
-        if (c >= '\u0980' && c <= '\u09FF') return "bn_script";
-        if (c >= '\u0900' && c <= '\u097F') return "hi_script";
-      }
-      String lower = text.toLowerCase(Locale.ROOT);
-      int bnCount = countRegexMatches(lower, BANGLISH_REGEX);
-      int hiCount = countRegexMatches(lower, HINGLISH_REGEX);
-      if (bnCount > 0 && bnCount >= hiCount) return "bn";
-      if (hiCount > 0 && hiCount > bnCount) return "hi";
-      if (lower.matches(ENGLISH_REGEX)) {
-        return "en";
-      }
+  public static String extractLastIncomingSegment(String text) {
+    if (text == null) return "";
+    String[] lines = text.trim().split("\\r?\\n+");
+    for (int i = lines.length - 1; i >= 0; i--) {
+      String line = lines[i].trim();
+      if (!line.isEmpty()) return line;
     }
+    return text.trim();
+  }
+
+  private static boolean isArabicChar(char c) {
+    return (c >= '\u0600' && c <= '\u06FF')
+      || (c >= '\u0750' && c <= '\u077F')
+      || (c >= '\u08A0' && c <= '\u08FF');
+  }
+
+  private static String detectLanguageSingleSegment(String segment, String preferredLanguage) {
+    if (segment == null) return null;
+    String clean = segment.trim();
+    if (clean.isEmpty()) return null;
+    for (int i = 0; i < clean.length(); i++) {
+      char c = clean.charAt(i);
+      if (isArabicChar(c)) return "ar";
+      if (c >= '\u0980' && c <= '\u09FF') return "bn_script";
+      if (c >= '\u0900' && c <= '\u097F') return "hi_script";
+    }
+    String lower = clean.toLowerCase(Locale.ROOT);
+    int bnCount = countRegexMatches(lower, BANGLISH_REGEX);
+    int hiCount = countRegexMatches(lower, HINGLISH_REGEX);
+    if (bnCount > 0 && bnCount >= hiCount) return "bn";
+    if (hiCount > 0 && hiCount > bnCount) return "hi";
+    if (lower.matches(ENGLISH_REGEX)) return "en";
+    if (clean.matches("^[A-Za-z0-9\\s.,!?'\"):;/@#+\\-]+$") && bnCount == 0 && hiCount == 0) {
+      if ("bn-IN".equals(preferredLanguage)) return "bn";
+      if (!"hi-IN".equals(preferredLanguage) || countWords(clean) > 2) return "en";
+    }
+    return null;
+  }
+
+  public static String detectIncomingLanguage(String text, String preferredLanguage) {
+    String last = extractLastIncomingSegment(text);
+    String lastLang = detectLanguageSingleSegment(last, preferredLanguage);
+    if (lastLang != null) return lastLang;
+    String fullLang = detectLanguageSingleSegment(text, preferredLanguage);
+    if (fullLang != null) return fullLang;
     if ("bn-IN".equals(preferredLanguage)) return "bn";
     if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage) || "auto".equals(preferredLanguage)) return "en";
     return "hi";
@@ -949,7 +978,7 @@ public final class GeminiAccess {
     if (text == null || text.trim().isEmpty()) return false;
     for (int i = 0; i < text.length(); i++) {
       char c = text.charAt(i);
-      if ((c >= '\u0980' && c <= '\u09FF') || (c >= '\u0900' && c <= '\u097F')) return true;
+      if (isArabicChar(c) || (c >= '\u0980' && c <= '\u09FF') || (c >= '\u0900' && c <= '\u097F')) return true;
     }
     String lower = text.toLowerCase(Locale.ROOT);
     if (countRegexMatches(lower, BANGLISH_REGEX) > 0) return true;
@@ -1010,6 +1039,8 @@ public final class GeminiAccess {
     String langLine;
     if (langOverride != null) {
       langLine = "ACTIVE TURN LANGUAGE (USER REQUESTED): Reply/translate strictly in " + langOverride + ".";
+    } else if ("ar".equals(lang)) {
+      langLine = "ACTIVE TURN LANGUAGE (ARABIC SCRIPT): Reply ONLY in natural Arabic (Arabic script). NEVER reply in Hindi or Hinglish!";
     } else if ("bn_script".equals(lang)) {
       langLine = "ACTIVE TURN LANGUAGE (BENGALI SCRIPT): Reply strictly in natural Bengali script (বাংলা লিপি, e.g. 'আমি ভালো আছি, তোমার দিন কেমন কাটছে?'). NEVER reply in Hindi or Roman letters!";
     } else if ("bn".equals(lang)) {

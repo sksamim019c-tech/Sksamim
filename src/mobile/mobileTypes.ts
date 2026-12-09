@@ -19,10 +19,15 @@ export interface WhatsAppAutoReplyLogItem {
   reply: string;
   status: 'sent' | 'prepared' | 'failed' | 'skipped';
   note: string;
+  detectedLang?: string;
+  wordCount?: number;
+  responseTimeMs?: number;
 }
 
 export type WhatsAppReplySpeed = 'instant' | 'balanced' | 'thoughtful';
 export type WhatsAppToneStyle = PersonalityMode | 'mirror' | 'casual';
+export type WhatsAppReplyLength = 'short' | 'match' | 'detailed';
+export type WhatsAppHumorLevel = 'off' | 'light' | 'fun';
 
 export interface WhatsAppIncomingMessageItem {
   id: string;
@@ -124,6 +129,8 @@ export interface WhatsAppAutoReplyState {
   adaptiveToneEnabled?: boolean;
   memoryContactsCount?: number;
   personalityMode?: WhatsAppToneStyle;
+  replyLength?: WhatsAppReplyLength;
+  humorLevel?: WhatsAppHumorLevel;
   analytics?: WhatsAppAnalytics;
   schedule?: WhatsAppScheduleConfig;
   quickTemplates?: WhatsAppQuickTemplate[];
@@ -208,6 +215,8 @@ export interface AutoReplyPatch {
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
   personalityMode?: WhatsAppToneStyle;
+  replyLength?: WhatsAppReplyLength;
+  humorLevel?: WhatsAppHumorLevel;
   schedule?: WhatsAppScheduleConfig;
   quickTemplates?: WhatsAppQuickTemplate[];
   contactRules?: WhatsAppContactRules;
@@ -256,6 +265,8 @@ export interface NativeState {
   whatsappLanguageAutoDetect?: boolean;
   whatsappCatchUpMissed?: boolean;
   whatsappIncomingCaptureEnabled?: boolean;
+  whatsappReplyLength?: WhatsAppReplyLength;
+  whatsappHumorLevel?: WhatsAppHumorLevel;
   notificationAccessGranted?: boolean;
   directReplyAccessGranted?: boolean;
   batteryOptimizationIgnored?: boolean;
@@ -293,6 +304,8 @@ export interface MobileBridge {
   configureWhatsAppAutoReply?(json: string): void;
   getWhatsAppAutoReplyState?(): string;
   clearWhatsAppAutoReplyLog?(): void;
+  deleteWhatsAppAutoReplyLog?(id: string): void;
+  resendWhatsAppAutoReplyLog?(id: string, sender: string, incomingText: string, pkg: string): void;
   clearWhatsAppContactMemory?(): void;
   clearWhatsAppIncomingMessages?(): void;
   catchUpWhatsAppBacklog?(): void;

@@ -444,6 +444,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       skipReason = "Skipped by conversation filter rules.";
     } else if (AutoReplyBrain.isUnknownContactBlocked(this, prefs, senderDisplay)) {
       skipReason = "Skipped unknown number by contact rule.";
+    } else if (AutoReplyBrain.isOtpOrBankMessage(effectiveIncoming)) {
+      skipReason = "Skipped OTP / bank transaction alert.";
     } else {
       String scheduleSkip = AutoReplyBrain.getActiveScheduleSkipReason(prefs);
       if (!scheduleSkip.isEmpty()) {
@@ -537,6 +539,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         String replyText = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
         AutoReplyBrain.removeFromRetryQueue(prefs, sender, incomingText);
         if (shouldAutoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
+          long typingDelay = AutoReplyBrain.computeTypingDelayMs(replyText);
+          try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
           if (sendInlineReply(replyAction, sbnKey, replyText)) {
             AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "sent", "Auto-sent via WhatsApp notification reply.");
             AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", replyText, "Auto-sent text via WhatsApp notification.");
