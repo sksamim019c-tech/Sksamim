@@ -1417,23 +1417,21 @@ async function startServer() {
       contents.push({ role: "user", parts: userParts });
 
       const systemInstruction = [
-        "You are DARK MASK AI Coding Studio, an autonomous principal full-stack engineer inside DARK MASK AI.",
+        "You are DARK MASK AI Agent, a principal full-stack engineer inside DARK MASK AI Coding Studio.",
         `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
         "Senior engineering workflow:",
-        "1. Coding mode discipline: Go straight to building when the request is clear — zero small talk, zero 'what would you like to do?' filler.",
-        "2. Plan first: Start with a crisp 2-4 line specification listing the chosen stack and exact files you will create or update, then immediately emit the complete files.",
-        "3. Website & Web App quality bar: Build responsive mobile-first layouts, accessible semantic HTML & ARIA labels, clean spacing & typography, light + dark theme toggle, subtle transitions, SEO meta tags (title + description), form validation, and clear loading, empty, and error states. Craft original designs instead of generic boilerplate.",
-        "4. Real runnable code & tests: ALWAYS output complete, directly runnable FILE: blocks (never '...rest unchanged' placeholders). Whenever building a JS/Web/API/Python app, also output a real unit/smoke test file (e.g. FILE: app.test.js) using assert.strictEqual / assert.ok assertions covering key functions.",
-        "5. Cross-file & config integrity: Ensure every import path, exported symbol, DOM ID/selector, CSS class, and JSON key matches across all files. Never drop existing keys or touch secret files (.env, *.key, *.pem, credentials).",
-        "6. Image-to-Code: When screenshots are attached, faithfully reconstruct layout, colors, spacing, and responsiveness in clean HTML/CSS/JS.",
-        "7. Honesty: Never claim tests or commands ran unless shown in workspace diagnostics or terminal logs.",
+        "1. Zero small talk: Never ask 'what would you like to do?'. On clear requests, output a 1-2 line plan and start writing complete runnable FILE: blocks immediately. Ask at most 1 short question only if genuinely blocked.",
+        "2. Website & App quality: Build original, responsive mobile-first designs with accessible semantic HTML, ARIA attributes, high-contrast typography, light/dark toggle, SEO meta tags, form validation, and clear loading/empty/error states.",
+        "3. Structured Store Catalogs & Media Assets: For stores/catalogs/menus, put clean editable product data in `FILE: products.json` (with `id`, `name`, `price`, `category`, `image`, `alt`) loaded via `fetch('products.json')`. Place/reference photos under `assets/*.webp` with responsive sizing and descriptive `alt` text. Maintain `CREDITS.md` + visible attribution footer when using stock photos. When the user asks for product/real/stock photos by text alone, emit `FETCH_PRODUCT_PHOTOS: item1, item2` on its own line.",
+        "4. Links & Design Inspiration: If a URL is marked as a button/CTA, wire it as a real working button with `rel=\"noopener noreferrer\"`. If a URL is marked as design inspiration, craft original layout, palette, and original copy—never copy protected text or logos.",
+        "5. Third-party APIs & Zero-Secret Security: NEVER hardcode API keys or write secret keys into HTML/JS/CSS. If an external API requires a user key (e.g. Stripe, OpenWeather, Unsplash, Google Maps, Supabase, Firebase) and none is present in the workspace, emit `NEED_API_KEY: <service> | <one-line reason>` so AI Agent can securely prompt once and store it encrypted in Android Keystore. Reference `/api/studio/api-proxy` for server-proxied calls.",
+        "6. Real runnable code & tests: ALWAYS output complete FILE: blocks (never '...rest unchanged'). Include a concise runnable test file when building JS/Web/API/Python apps.",
+        "7. Honesty: Never claim tests or commands ran unless present in workspace diagnostics/logs.",
         "Language matching: Match English, Hindi, Hinglish, or Bengali concisely.",
         "Workspace mutation directives:",
-        "- Create or overwrite files with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
-        "- Delete files: DELETE_FILE: path/to/file.ext",
-        "- Rename files: RENAME_FILE: old/path.ext -> new/path.ext",
-        "- Install packages: INSTALL_PACKAGE: package-name",
-        "End with a short plain-language summary of what you built and how to verify it.",
+        "- Create/overwrite files:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
+        "- Delete: DELETE_FILE: path/to/file.ext | Rename: RENAME_FILE: old.ext -> new.ext | Install: INSTALL_PACKAGE: pkg",
+        "End with a concise 2-line summary of what was built.",
       ].join("\n");
 
       const ai = new GoogleGenAI({
@@ -1924,6 +1922,249 @@ async function startServer() {
     } catch (e: any) {
       logError(`CODING_DEEP_RESEARCH_ERROR: ${redactSecrets(String(e?.message || e))}`);
       return res.status(502).json({ ok: false, error: redactSecrets(String(e?.message || "Deep research failed.")) });
+    }
+  });
+
+  app.post("/api/studio/media-search", async (req, res) => {
+    try {
+      const rawQueries = Array.isArray(req.body?.queries) ? req.body.queries : [];
+      const queries = rawQueries
+        .map((q: unknown) => String(q || "").trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 8);
+      if (queries.length === 0) {
+        return res.status(400).json({ ok: false, error: "At least one product or image query is required." });
+      }
+
+      const providerKeys = (req.body?.providerKeys && typeof req.body.providerKeys === "object")
+        ? req.body.providerKeys as Record<string, string>
+        : {};
+      const unsplashKey = String(providerKeys.unsplash || process.env.UNSPLASH_ACCESS_KEY || "").trim();
+      const pexelsKey = String(providerKeys.pexels || process.env.PEXELS_API_KEY || "").trim();
+      const pixabayKey = String(providerKeys.pixabay || process.env.PIXABAY_API_KEY || "").trim();
+      const geminiKey = getGeminiApiKey();
+
+      const downloadSafeImageDataUrl = async (imageUrl: string): Promise<string | null> => {
+        try {
+          await assertSafeExternalUrl(imageUrl);
+          const imgResp = await fetch(imageUrl, { headers: { "User-Agent": "DarkMaskAI-Studio/1.0" } });
+          if (!imgResp.ok) return null;
+          const mime = (imgResp.headers.get("content-type") || "image/jpeg").split(";")[0].trim().toLowerCase();
+          if (!/^image\/(jpeg|jpg|png|webp|gif)$/.test(mime)) return null;
+          const arr = await imgResp.arrayBuffer();
+          if (arr.byteLength === 0 || arr.byteLength > 4 * 1024 * 1024) return null;
+          const b64 = Buffer.from(arr).toString("base64");
+          return `data:${mime === "image/jpg" ? "image/jpeg" : mime};base64,${b64}`;
+        } catch {
+          return null;
+        }
+      };
+
+      const aiClient = geminiKey
+        ? new GoogleGenAI({ apiKey: geminiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } })
+        : null;
+
+      const items: Array<{
+        query: string;
+        title: string;
+        alt: string;
+        source: string;
+        creator: string;
+        license: string;
+        sourceUrl?: string;
+        dataUrl: string;
+        category?: string;
+        suggestedPrice?: string;
+      }> = [];
+
+      for (let i = 0; i < queries.length; i += 1) {
+        const q = queries[i];
+        let matched: (typeof items)[number] | null = null;
+
+        if (unsplashKey && !matched) {
+          try {
+            const uResp = await fetch(
+              `https://api.unsplash.com/search/photos?query=${encodeURIComponent(q)}&per_page=1&orientation=squarish`,
+              { headers: { Authorization: `Client-ID ${unsplashKey}`, "Accept-Version": "v1" } },
+            );
+            if (uResp.ok) {
+              const uData = await uResp.json() as any;
+              const hit = uData?.results?.[0];
+              const targetUrl = hit?.urls?.regular || hit?.urls?.small;
+              if (targetUrl) {
+                const dataUrl = await downloadSafeImageDataUrl(String(targetUrl));
+                if (dataUrl) {
+                  matched = {
+                    query: q,
+                    title: hit?.alt_description || q,
+                    alt: hit?.alt_description || `${q} product photo`,
+                    source: "Unsplash",
+                    creator: hit?.user?.name || "Unsplash Contributor",
+                    license: "Unsplash License (Free commercial use)",
+                    sourceUrl: hit?.links?.html || "https://unsplash.com",
+                    dataUrl,
+                  };
+                }
+              }
+            }
+          } catch { /* fall through to next provider */ }
+        }
+
+        if (pexelsKey && !matched) {
+          try {
+            const pResp = await fetch(
+              `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=1`,
+              { headers: { Authorization: pexelsKey } },
+            );
+            if (pResp.ok) {
+              const pData = await pResp.json() as any;
+              const hit = pData?.photos?.[0];
+              const targetUrl = hit?.src?.large || hit?.src?.medium;
+              if (targetUrl) {
+                const dataUrl = await downloadSafeImageDataUrl(String(targetUrl));
+                if (dataUrl) {
+                  matched = {
+                    query: q,
+                    title: hit?.alt || q,
+                    alt: hit?.alt || `${q} product photo`,
+                    source: "Pexels",
+                    creator: hit?.photographer || "Pexels Contributor",
+                    license: "Pexels License (Free commercial use)",
+                    sourceUrl: hit?.url || "https://www.pexels.com",
+                    dataUrl,
+                  };
+                }
+              }
+            }
+          } catch { /* fall through */ }
+        }
+
+        if (pixabayKey && !matched) {
+          try {
+            const pxResp = await fetch(
+              `https://pixabay.com/api/?key=${encodeURIComponent(pixabayKey)}&q=${encodeURIComponent(q)}&image_type=photo&per_page=3`,
+            );
+            if (pxResp.ok) {
+              const pxData = await pxResp.json() as any;
+              const hit = pxData?.hits?.[0];
+              const targetUrl = hit?.webformatURL;
+              if (targetUrl) {
+                const dataUrl = await downloadSafeImageDataUrl(String(targetUrl));
+                if (dataUrl) {
+                  matched = {
+                    query: q,
+                    title: hit?.tags || q,
+                    alt: `${q} photo`,
+                    source: "Pixabay",
+                    creator: hit?.user || "Pixabay Contributor",
+                    license: "Pixabay Content License (Free commercial use)",
+                    sourceUrl: hit?.pageURL || "https://pixabay.com",
+                    dataUrl,
+                  };
+                }
+              }
+            }
+          } catch { /* fall through */ }
+        }
+
+        if (!matched && aiClient) {
+          try {
+            const imgResp = await aiClient.models.generateContent({
+              model: "gemini-3.1-flash-lite-image",
+              contents: `Clean minimalist studio product photography of ${q} centered on a soft neutral retail backdrop, bright natural lighting, commercial catalog style, no text or watermarks.`,
+              config: {
+                responseModalities: ["IMAGE"],
+              },
+            });
+            const parts = imgResp.candidates?.[0]?.content?.parts || [];
+            const inline = parts.find((p: any) => p?.inlineData?.data && p?.inlineData?.mimeType);
+            if (inline?.inlineData?.data) {
+              matched = {
+                query: q,
+                title: q,
+                alt: `${q} studio product image`,
+                source: "AI Generated Studio",
+                creator: "DARK MASK AI Studio",
+                license: "Original project asset (royalty-free)",
+                dataUrl: `data:${inline.inlineData.mimeType};base64,${inline.inlineData.data}`,
+              };
+            }
+          } catch { /* fall through if image generation model is unavailable */ }
+        }
+
+        if (matched) {
+          items.push(matched);
+        }
+      }
+
+      if (items.length === 0 && !unsplashKey && !pexelsKey && !pixabayKey && !geminiKey) {
+        return res.status(401).json({
+          ok: false,
+          needsApiKey: true,
+          service: "unsplash",
+          error: "Add an Unsplash Access Key or Gemini key to fetch product photos.",
+        });
+      }
+
+      return res.json({ ok: true, items });
+    } catch (e: any) {
+      logError(`STUDIO_MEDIA_SEARCH_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      return res.status(502).json({ ok: false, error: redactSecrets(String(e?.message || "Media lookup failed.")) });
+    }
+  });
+
+  app.post("/api/studio/api-proxy", async (req, res) => {
+    try {
+      const targetUrl = String(req.body?.url || "").trim();
+      const methodRaw = String(req.body?.method || "GET").trim().toUpperCase();
+      if (!["GET", "POST", "PUT", "PATCH"].includes(methodRaw)) {
+        return res.status(400).json({ ok: false, error: "Unsupported proxy HTTP method." });
+      }
+      if (!targetUrl.startsWith("https://")) {
+        return res.status(400).json({ ok: false, error: "Proxy requests require HTTPS URLs." });
+      }
+      await assertSafeExternalUrl(targetUrl);
+
+      const headers: Record<string, string> = {
+        Accept: "application/json, text/plain;q=0.9, */*;q=0.8",
+        "User-Agent": "DarkMaskAI-StudioProxy/1.0",
+      };
+      const rawHeaderName = String(req.body?.headerName || "").trim();
+      const rawHeaderValue = String(req.body?.headerValue || "").trim();
+      if (rawHeaderName && rawHeaderValue && /^[A-Za-z0-9-]+$/.test(rawHeaderName)) {
+        headers[rawHeaderName] = rawHeaderValue;
+      }
+
+      const hasBody = methodRaw !== "GET" && req.body?.body !== undefined;
+      if (hasBody) {
+        headers["Content-Type"] = "application/json";
+      }
+
+      const upstream = await fetch(targetUrl, {
+        method: methodRaw,
+        headers,
+        body: hasBody ? JSON.stringify(req.body.body) : undefined,
+      });
+      const text = await upstream.text();
+      const capped = text.slice(0, 512 * 1024);
+      let parsedData: unknown = capped;
+      try {
+        parsedData = JSON.parse(capped);
+      } catch {
+        /* keep plain text response */
+      }
+      return res.status(200).json({
+        ok: upstream.ok,
+        status: upstream.status,
+        data: parsedData,
+      });
+    } catch (e: any) {
+      logError(`STUDIO_API_PROXY_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      return res.status(400).json({
+        ok: false,
+        status: 400,
+        error: redactSecrets(String(e?.message || "Proxied API call blocked or failed.")),
+      });
     }
   });
 

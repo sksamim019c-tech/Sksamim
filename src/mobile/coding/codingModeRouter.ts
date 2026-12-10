@@ -121,7 +121,7 @@ export function classifyCodingIntent(rawText: string): CodingIntentClassificatio
   }
 
   const strongArtifacts =
-    /\b(?:website|site|web\s*app|webapp|app|landing\s*page|portfolio|dashboard|pwa|game|api(?:\s*app)?|rest\s*api|frontend|backend|component|function|class|module|database|schema|sql|html|css|javascript|typescript|react|python|kotlin|java|c\+\+|termux|npm|script|program|algo(?:rithm)?|regex|unit\s*test|form\s*validation|navbar|sidebar|modal|login\s*page|signup|todo\s*app|calculator|code)\b/i;
+    /\b(?:website|site|web\s*app|webapp|app|landing\s*page|portfolio|dashboard|pwa|game|api(?:\s*app)?|rest\s*api|frontend|backend|component|function|class|module|database|schema|sql|html|css|javascript|typescript|react|python|kotlin|java|c\+\+|termux|npm|script|program|algo(?:rithm)?|regex|unit\s*test|form\s*validation|navbar|sidebar|modal|login\s*page|signup|todo\s*app|calculator|code|store|shop|ecommerce|e-commerce|catalog|menu|cart|checkout|gallery|invoice|booking|tracker)\b/i;
   const strongVerbs =
     /\b(?:build|create|make|generate|code|write|develop|fix|debug|refactor|add|implement|design|scaffold|optimize|compile|deploy|clone|upgrade|style|animate|test|banao|bana\s*do|bana|likho|likh\s*do|theek\s*karo|thik\s*karo|sudharo|baniye)\b/i;
 
@@ -137,7 +137,7 @@ export function classifyCodingIntent(rawText: string): CodingIntentClassificatio
   }
 
   if (
-    /\b(?:fix\s+(?:this|the|my)?\s*(?:bug|error|crash|syntax|issue|code)|write\s+code|make\s+(?:me\s+)?a\s+(?:site|website|page|app|tool|game)|build\s+(?:a|an|my)\s+[a-z0-9\s-]{2,28}|(?:ek\s+)?(?:website|app|game|calculator)\s+(?:banao|bana\s*do))\b/i.test(
+    /\b(?:fix\s+(?:this|the|my)?\s*(?:bug|error|crash|syntax|issue|code)|write\s+code|make\s+(?:me\s+)?a\s+(?:site|website|page|app|tool|game|store|shop)|build\s+(?:a|an|my)\s+[a-z0-9\s-]{2,36}|(?:ek\s+)?(?:website|app|game|calculator|store|shop)\s+(?:banao|bana\s*do))\b/i.test(
       lower,
     )
   ) {
@@ -149,6 +149,32 @@ export function classifyCodingIntent(rawText: string): CodingIntentClassificatio
   }
 
   return { isCodingTask: false, confidence: 'low', reason: 'general-chat' };
+}
+
+/**
+ * Detects underspecified requests sitting on the fence between casual chat and coding,
+ * returning one crisp clarifying question in plain English.
+ */
+export function detectAmbiguousCodingIntent(rawText: string): string | null {
+  const clean = String(rawText || '').trim().toLowerCase();
+  if (!clean || clean.split(/\s+/).length > 8) return null;
+  if (classifyCodingIntent(clean).isCodingTask) return null;
+
+  if (/^(?:help\s+(?:me\s+)?with\s+(?:a\s+|my\s+)?(?:store|shop|site|app|project|page)|make\s+something\s+cool|build\s+something|i\s+need\s+a\s+website\s+maybe)$/i.test(clean)) {
+    return 'Should I open Coding Studio and build this as a web project for you?';
+  }
+  return null;
+}
+
+/** Concise one-line spoken confirmation when voice/Live Call hands off to AI Agent. */
+export function buildConciseVoiceStartReply(rawPrompt: string): string {
+  const clean = String(rawPrompt || '').trim();
+  const lower = clean.toLowerCase();
+  if (/\bgrocery\b/i.test(lower)) return 'Starting your grocery store site in AI Agent.';
+  if (/\bfix|debug|bug|error\b/i.test(lower)) return 'Opening AI Agent to fix that code.';
+  if (/\bphoto|image|picture\b/i.test(lower)) return 'Opening AI Agent to add the photos.';
+  if (/\bcart|checkout\b/i.test(lower)) return 'Adding that feature in AI Agent.';
+  return 'Opening AI Agent and building that now.';
 }
 
 /** Detect voice cancellation phrases such as "stop", "cancel", "ruk jao", "bas". */

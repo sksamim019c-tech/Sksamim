@@ -18,6 +18,20 @@ import {
 export { installPackageIntoNodes, uninstallPackageFromNodes };
 import { runTerminalCommand } from './terminalEngine';
 import {
+  convertImageToResponsiveWebp,
+  extractRequestedProductSubjects,
+  mergeCreditEntries,
+  upsertProductsJson,
+  type CreditEntry,
+  type ProductCatalogItem,
+} from './imageTools';
+import {
+  getKnownServiceSpec,
+  hasStudioApiKey,
+  readTransientSessionKeyForProxy,
+  type StudioApiKeyRequirement,
+} from './studioSecrets';
+import {
   inferLanguageFromPath,
   type CodingMessage,
   type LanguageId,
@@ -632,15 +646,16 @@ export async function executeOfficeWorkspaceAction(
 /** Build natural spoken text summarizing AI coding responses without reading raw symbols aloud. */
 export function buildSpokenCodingSummary(replyText: string): string {
   const withoutBlocks = replyText
-    .replace(/```[\s\S]*?```/g, ' Code has been generated and is ready in the editor. ')
-    .replace(/(?:FILE|File|Path|DELETE_FILE|RENAME_FILE|INSTALL_PACKAGE)\s*:\s*`?[^\n`]+`?/g, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/(?:FILE|File|Path|DELETE_FILE|RENAME_FILE|INSTALL_PACKAGE|NEED_API_KEY|FETCH_PRODUCT_PHOTOS)\s*:\s*[^\n]+/g, '')
     .replace(/[*_`#>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!withoutBlocks) {
-    return 'Updates are ready inside DARK MASK AI Coding Studio.';
+    return 'Done building your update in AI Agent.';
   }
-  return withoutBlocks.slice(0, 1400);
+  const sentences = withoutBlocks.split(/(?<=[.!?])\s+/).filter(Boolean);
+  return sentences.slice(0, 2).join(' ').slice(0, 380);
 }
 
 export interface CodingImageInput {
@@ -1038,4 +1053,179 @@ export async function requestDeepResearchOrReview(params: {
     sources: Array.isArray(payload.sources) ? payload.sources : [],
   };
 }
+
+export function extractFetchPhotoQueries(replyText: string): string[] {
+  const queries: string[] = [];
+  const re = /(?:^|\n)\s*FETCH_PRODUCT_PHOTOS\s*:\s*([^\n]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(replyText || '')) !== null) {
+    for (const part of m[1].split(',')) {
+      const cleaned = part.replace(/[`*]/g, '').trim();
+      if (cleaned && !queries.includes(cleaned)) {
+        queries.push(cleaned);
+      }
+    }
+  }
+  return queries.slice(0, 8);
+}
+
+export function promptRequestsMediaAssets(promptText: string): boolean {
+  return (
+    /\b(?:add|put|include|fetch|find|generate|use|real|stock|product)\b[\s\S]{0,30}\b(?:photos?|images?|pictures?|thumbnails?)\b/i.test(
+      promptText || '',
+    ) ||
+    /\b(?:grocery|sneaker|fashion|coffee|bakery|restaurant|online)\s+(?:store|shop|market|menu|catalog)\b|\becommerce\s+(?:site|website|store|app)\b/i.test(
+      promptText || '',
+    )
+  );
+}
+
+export async function runAutonomousMediaEnrichment(params: {
+  project: StudioProject;
+  prompt: string;
+  replyText: string;
+  alreadyHasAttachedPhotos?: boolean;
+}): Promise<{
+  project: StudioProject;
+  addedCount: number;
+  creditsMarkdown?: string;
+  needsApiKey?: StudioApiKeyRequirement | null;
+}> {
+  if (params.alreadyHasAttachedPhotos) {
+    return { project: params.project, addedCount: 0 };
+  }
+
+  const explicitQueries = extractFetchPhotoQueries(params.replyText);
+  const queries =
+    explicitQueries.length > 0
+      ? explicitQueries
+      : promptRequestsMediaAssets(params.prompt)
+        ? extractRequestedProductSubjects(params.prompt)
+        : [];
+
+  if (queries.length === 0) {
+    return { project: params.project, addedCount: 0 };
+  }
+
+  try {
+    const providerKeys: Record<string, string> = {};
+    for (const svc of ['unsplash', 'pexels', 'pixabay'] as const) {
+      const localKey = readTransientSessionKeyForProxy(svc);
+      if (localKey) providerKeys[svc] = localKey;
+    }
+
+    const resp = await fetch('/api/studio/media-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        queries,
+        providerKeys,
+      }),
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok || !Array.isArray(payload?.items) || payload.items.length === 0) {
+      if (payload?.needsApiKey && !hasStudioApiKey('unsplash') && !hasStudioApiKey('pexels')) {
+        const spec = getKnownServiceSpec('unsplash');
+        return {
+          project: params.project,
+          addedCount: 0,
+          needsApiKey: {
+            ...spec,
+            reason:
+              payload.error ||
+              'Enter an Unsplash Access Key once to fetch live stock photos (saved encrypted in Keystore).',
+          },
+        };
+      }
+      return { project: params.project, addedCount: 0 };
+    }
+
+    let nextNodes = [...params.project.nodes];
+    const existingPaths = nextNodes.map((n) => n.path);
+    const creditEntries: CreditEntry[] = [];
+    const catalogAdditions: ProductCatalogItem[] = [];
+    let count = 0;
+
+    for (const item of payload.items) {
+      if (!item?.dataUrl) continue;
+      const queryLabel = String(item.query || item.title || `product-${count + 1}`);
+      const variant = await convertImageToResponsiveWebp(
+        String(item.dataUrl),
+        queryLabel,
+        String(item.alt || `${queryLabel} product photo`),
+        existingPaths,
+      );
+      existingPaths.push(variant.path, variant.smallPath);
+      nextNodes = upsertVirtualNode(nextNodes, variant.path, 'file', variant.dataUrl);
+      nextNodes = upsertVirtualNode(nextNodes, variant.smallPath, 'file', variant.smallDataUrl);
+
+      creditEntries.push({
+        assetPath: variant.path,
+        title: String(item.title || queryLabel),
+        source: String(item.source || 'Licensed Stock'),
+        creator: String(item.creator || 'Contributor'),
+        license: String(item.license || 'Free commercial license'),
+        sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
+      });
+
+      const titleCase = queryLabel
+        .split(/\s+/)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      catalogAdditions.push({
+        id: variant.path.replace(/^assets\/|\.webp$/gi, ''),
+        name: titleCase,
+        price: typeof item.suggestedPrice === 'string' ? item.suggestedPrice : '$4.99',
+        category: typeof item.category === 'string' ? item.category : 'Featured',
+        image: variant.path,
+        imageSmall: variant.smallPath,
+        alt: variant.alt,
+      });
+      count += 1;
+    }
+
+    if (count === 0) {
+      return { project: params.project, addedCount: 0 };
+    }
+
+    const existingCredits = nextNodes.find(
+      (n) => n.kind === 'file' && (n.path === 'CREDITS.md' || n.path === 'CREDITS'),
+    )?.content;
+    const creditsMarkdown = mergeCreditEntries(existingCredits, creditEntries);
+    nextNodes = upsertVirtualNode(nextNodes, 'CREDITS.md', 'file', creditsMarkdown);
+
+    const existingCatalog = nextNodes.find(
+      (n) => n.kind === 'file' && n.path.toLowerCase() === 'products.json',
+    )?.content;
+    const nextCatalog = upsertProductsJson(existingCatalog, catalogAdditions);
+    nextNodes = upsertVirtualNode(nextNodes, 'products.json', 'file', nextCatalog);
+
+    // Ensure HTML attribution footer is present whenever attributed stock media was added
+    const htmlNode = nextNodes.find((n) => n.kind === 'file' && n.path.toLowerCase() === 'index.html');
+    if (htmlNode?.content && !/CREDITS\.md|data-dm-credits/i.test(htmlNode.content)) {
+      const creditLinks = creditEntries
+        .slice(0, 4)
+        .map((c) => `${c.title} (${c.source} · ${c.creator})`)
+        .join(' · ');
+      const footerBlock = `<footer data-dm-credits style="padding:12px 16px;font-size:12px;opacity:0.8;text-align:center;">Media credits (${creditEntries[0]?.license || 'Licensed'}): ${creditLinks}</footer>`;
+      const patchedHtml = /<\/body>/i.test(htmlNode.content)
+        ? htmlNode.content.replace(/<\/body>/i, `${footerBlock}\n</body>`)
+        : `${htmlNode.content}\n${footerBlock}`;
+      nextNodes = upsertVirtualNode(nextNodes, htmlNode.path, 'file', patchedHtml);
+    }
+
+    return {
+      project: {
+        ...params.project,
+        nodes: nextNodes,
+        updatedAt: Date.now(),
+      },
+      addedCount: count,
+      creditsMarkdown,
+    };
+  } catch {
+    return { project: params.project, addedCount: 0 };
+  }
+}
+
 

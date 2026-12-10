@@ -353,6 +353,11 @@ export interface MobileBridge {
   isBiometricAvailable?(): boolean;
   authenticateBiometric?(): void;
   vibrateLight?(): void;
+  saveStudioSecret?(service: string, secretValue: string): boolean;
+  hasStudioSecret?(service: string): boolean;
+  listStudioSecrets?(): string;
+  deleteStudioSecret?(service: string): boolean;
+  studioProxyFetch?(payloadJson: string): string;
 }
 
 export interface MobileExtendedSettings {

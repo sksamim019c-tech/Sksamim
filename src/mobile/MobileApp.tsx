@@ -95,7 +95,13 @@ import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSetting
 import { WhatsAppHubModal } from './WhatsAppHubModal';
 import { NeuralHudHome } from './NeuralHudHome';
 import { CodingStudio } from './coding/CodingStudio';
-import { classifyCodingIntent, detectCodingModeToggle, extractCodingStudioIntent } from './coding/codingModeRouter';
+import {
+  buildConciseVoiceStartReply,
+  classifyCodingIntent,
+  detectAmbiguousCodingIntent,
+  detectCodingModeToggle,
+  extractCodingStudioIntent,
+} from './coding/codingModeRouter';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -2020,7 +2026,7 @@ export default function MobileApp() {
         } else {
           setShowCodingStudio(false);
         }
-        if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
+        if (fromVoice && !nativeStateRef.current.dndManual) {
           speakWithAssistantVoice(modeToggle.confirmationText);
         }
         return;
@@ -2096,6 +2102,9 @@ export default function MobileApp() {
       // 0b. When Coding mode is active, route every message/voice command directly to the coding agent
       if (codingModeRef.current && !liveActive) {
         appendMessageLog('user', text);
+        if (fromVoice && !nativeStateRef.current.dndManual) {
+          speakWithAssistantVoice(buildConciseVoiceStartReply(text));
+        }
         setPendingCodingPrompt({
           id: crypto.randomUUID(),
           text,
@@ -2146,7 +2155,7 @@ export default function MobileApp() {
         return;
       }
 
-      // 2b. Backup intent classifier when Coding mode is OFF — immediately open Coding Studio & enable Coding mode
+      // 2b. Backup intent classifier when Coding mode is OFF — immediately open Coding Studio AI Agent
       if (!codingModeRef.current && !liveActive) {
         const codingIntent = classifyCodingIntent(text);
         if (codingIntent.isCodingTask) {
@@ -2154,16 +2163,34 @@ export default function MobileApp() {
           setCodingSwitchHint(false);
           codingSwitchPromptedRef.current = true;
           appendMessageLog('user', text);
-          const openedNote = 'Coding mode on — opened Coding Studio.';
+          const openedNote = fromVoice
+            ? buildConciseVoiceStartReply(text)
+            : 'Opening AI Agent in Coding Studio.';
           appendMessageLog('model', openedNote);
           setModelCaption(openedNote);
           setNoticeText(openedNote);
+          if (fromVoice && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(openedNote);
+          }
           setPendingCodingPrompt({
             id: crypto.randomUUID(),
             text,
             source: fromVoice ? 'voice' : 'text',
           });
           setShowCodingStudio(true);
+          return;
+        }
+
+        const clarifyCoding = detectAmbiguousCodingIntent(text);
+        if (clarifyCoding) {
+          appendMessageLog('user', text);
+          appendMessageLog('model', clarifyCoding);
+          setUserCaption('');
+          setModelCaption(clarifyCoding);
+          setNoticeText(clarifyCoding);
+          if (fromVoice && !nativeStateRef.current.dndManual) {
+            speakWithAssistantVoice(clarifyCoding);
+          }
           return;
         }
       }

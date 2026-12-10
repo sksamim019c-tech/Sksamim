@@ -73,7 +73,13 @@ export async function buildProjectZipBlob(project: StudioProject): Promise<Blob>
     if (node.kind === 'folder') {
       root.folder(cleanPath);
     } else {
-      root.file(cleanPath, node.content || '');
+      const content = node.content || '';
+      const dataMatch = /^data:image\/[a-z0-9+.-]+;base64,([A-Za-z0-9+/=]+)$/i.exec(content.trim());
+      if (dataMatch) {
+        root.file(cleanPath, dataMatch[1], { base64: true });
+      } else {
+        root.file(cleanPath, content);
+      }
     }
   }
 
@@ -306,6 +312,56 @@ export function buildPreviewHtmlFromProject(project: StudioProject): {
     },
   );
 
+  // Resolve virtual local image assets (assets/*.webp, etc.) into data URIs for sandboxed srcDoc preview
+  html = html.replace(
+    /(\b(?:src|poster)\s*=\s*["'])([^"']+)(["'])/gi,
+    (full, prefix: string, ref: string, suffix: string) => {
+      if (/^(?:https?:|data:|blob:|mailto:|tel:|#)/i.test(ref)) return full;
+      const target = resolveSibling(ref);
+      if (target?.content && /^data:image\//i.test(target.content.trim())) {
+        return `${prefix}${target.content.trim()}${suffix}`;
+      }
+      return full;
+    },
+  );
+
+  html = html.replace(
+    /(\bsrcset\s*=\s*["'])([^"']+)(["'])/gi,
+    (full, prefix: string, srcsetVal: string, suffix: string) => {
+      const mapped = srcsetVal
+        .split(',')
+        .map((entry) => {
+          const parts = entry.trim().split(/\s+/);
+          const urlPart = parts[0] || '';
+          if (!urlPart || /^(?:https?:|data:|blob:)/i.test(urlPart)) return entry.trim();
+          const target = resolveSibling(urlPart);
+          if (target?.content && /^data:image\//i.test(target.content.trim())) {
+            parts[0] = target.content.trim();
+            return parts.join(' ');
+          }
+          return entry.trim();
+        })
+        .join(', ');
+      return `${prefix}${mapped}${suffix}`;
+    },
+  );
+
+  // Build compact virtual file registry for relative fetch('products.json') / dynamic asset lookup
+  const virtualAssetRegistry: Record<string, string> = {};
+  for (const f of files) {
+    if (f.path.startsWith('dist/')) continue;
+    const lower = f.path.toLowerCase();
+    if (
+      lower.endsWith('.json') ||
+      lower.endsWith('.md') ||
+      lower.endsWith('.txt') ||
+      (typeof f.content === 'string' && f.content.startsWith('data:image/'))
+    ) {
+      virtualAssetRegistry[f.path] = f.content || '';
+    }
+  }
+  const safeVirtualJson = JSON.stringify(virtualAssetRegistry).replace(/<\/script/gi, '<\\/script');
+
   // Resolve installed package.json dependencies via ESM importmap when project has no custom importmap
   const deps = parsePackageDependencies(project);
   const depKeys = Object.keys(deps);
@@ -321,8 +377,27 @@ export function buildPreviewHtmlFromProject(project: StudioProject): {
     importMapScript = `<script type="importmap">${JSON.stringify({ imports })}</script>\n`;
   }
 
-  // Bridge console.log/warn/error & uncaught errors out to parent PreviewPane without touching parent DOM
+  // Bridge console & virtual relative asset fetch (products.json, assets/*.webp) out to PreviewPane safely
   const consoleBridgeScript = `<script>(function(){
+    var __dmVirtualFiles = ${safeVirtualJson};
+    var __origFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+    if (__origFetch) {
+      window.fetch = function(input, init) {
+        try {
+          var rawUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          if (rawUrl && !/^(?:https?:|data:|blob:)/i.test(rawUrl)) {
+            var clean = rawUrl.split('?')[0].split('#')[0].replace(/^\\.\\//, '').replace(/^\\/+/, '');
+            if (Object.prototype.hasOwnProperty.call(__dmVirtualFiles, clean)) {
+              var body = __dmVirtualFiles[clean];
+              var mime = clean.endsWith('.json') ? 'application/json' : 'text/plain;charset=utf-8';
+              return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': mime } }));
+            }
+          }
+        } catch(e) {}
+        return __origFetch(input, init);
+      };
+    }
+    window.__DARKMASK_VIRTUAL_FILES__ = __dmVirtualFiles;
     var send = function(level, args){
       try {
         var text = Array.prototype.slice.call(args).map(function(a){

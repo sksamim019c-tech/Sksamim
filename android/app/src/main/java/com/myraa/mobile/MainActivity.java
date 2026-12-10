@@ -73,6 +73,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -1554,6 +1557,118 @@ public class MainActivity extends Activity {
       });
     }
 
+    @JavascriptInterface public boolean saveStudioSecret(final String service, final String secretValue) {
+      try {
+        if (service == null || secretValue == null || secretValue.trim().isEmpty()) return false;
+        KeyVault.writeNamedSecret(prefs, service, secretValue);
+        return true;
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public boolean hasStudioSecret(final String service) {
+      try {
+        return KeyVault.hasNamedSecret(prefs, service);
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public String listStudioSecrets() {
+      try {
+        JSONArray arr = new JSONArray();
+        List<String> names = KeyVault.listNamedSecretNames(prefs);
+        for (int i = 0; i < names.size(); i++) {
+          arr.put(names.get(i));
+        }
+        return arr.toString();
+      } catch (Exception ignored) {
+        return "[]";
+      }
+    }
+
+    @JavascriptInterface public boolean deleteStudioSecret(final String service) {
+      try {
+        return KeyVault.deleteNamedSecret(prefs, service);
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public String studioProxyFetch(final String payloadJson) {
+      HttpsURLConnection conn = null;
+      try {
+        JSONObject payload = (payloadJson == null || payloadJson.trim().isEmpty()) ? new JSONObject() : new JSONObject(payloadJson);
+        String targetUrlRaw = payload.optString("url", "").trim();
+        String method = payload.optString("method", "GET").trim().toUpperCase(Locale.ROOT);
+        if (!"GET".equals(method) && !"POST".equals(method)) method = "GET";
+        if (targetUrlRaw.isEmpty() || !targetUrlRaw.startsWith("https://")) {
+          return json("ok", false, "status", 400, "data", JSONObject.NULL, "error", "Only HTTPS URLs are permitted.").toString();
+        }
+        URL parsedUrl = new URL(targetUrlRaw);
+        if (parsedUrl.getUserInfo() != null && !parsedUrl.getUserInfo().isEmpty()) {
+          return json("ok", false, "status", 400, "data", JSONObject.NULL, "error", "URL credentials are not allowed.").toString();
+        }
+        String host = parsedUrl.getHost() == null ? "" : parsedUrl.getHost().trim().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || "localhost".equals(host) || host.endsWith(".local") || host.endsWith(".internal")) {
+          return json("ok", false, "status", 403, "data", JSONObject.NULL, "error", "Private or local hosts are blocked.").toString();
+        }
+        InetAddress[] resolved = InetAddress.getAllByName(host);
+        if (resolved == null || resolved.length == 0) {
+          return json("ok", false, "status", 400, "data", JSONObject.NULL, "error", "Host resolution failed.").toString();
+        }
+        for (int i = 0; i < resolved.length; i++) {
+          InetAddress addr = resolved[i];
+          if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress()
+              || addr.isAnyLocalAddress() || addr.isMulticastAddress()) {
+            return json("ok", false, "status", 403, "data", JSONObject.NULL, "error", "Private IP destinations are blocked.").toString();
+          }
+        }
+
+        String service = payload.optString("service", "").trim();
+        String headerName = payload.optString("headerName", "Authorization").trim();
+        String headerPrefix = payload.optString("headerPrefix", "");
+        String secretValue = service.isEmpty() ? "" : KeyVault.readNamedSecret(prefs, service);
+
+        conn = (HttpsURLConnection) parsedUrl.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(12000);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("Accept", "application/json");
+        if (!secretValue.isEmpty() && headerName.matches("[A-Za-z0-9_-]{1,64}")) {
+          conn.setRequestProperty(headerName, headerPrefix + secretValue);
+        }
+        Object bodyObj = payload.opt("body");
+        if ("POST".equals(method) && bodyObj != null && bodyObj != JSONObject.NULL) {
+          byte[] bodyBytes = (bodyObj instanceof String ? (String) bodyObj : bodyObj.toString()).getBytes(StandardCharsets.UTF_8);
+          conn.setDoOutput(true);
+          conn.setRequestProperty("Content-Type", "application/json");
+          OutputStream os = conn.getOutputStream();
+          os.write(bodyBytes);
+          os.flush();
+          os.close();
+        }
+
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        String rawText = stream == null ? "" : new String(readLimited(stream, 512 * 1024), StandardCharsets.UTF_8);
+        Object dataVal = rawText;
+        String trimmedRaw = rawText.trim();
+        try {
+          if (trimmedRaw.startsWith("{")) dataVal = new JSONObject(trimmedRaw);
+          else if (trimmedRaw.startsWith("[")) dataVal = new JSONArray(trimmedRaw);
+        } catch (Exception ignored) {}
+        return json("ok", status >= 200 && status < 300, "status", status, "data", dataVal).toString();
+      } catch (Exception ex) {
+        String errMsg = ex.getMessage() == null ? "Proxy request failed." : ex.getMessage();
+        return json("ok", false, "status", 500, "data", JSONObject.NULL, "error", errMsg).toString();
+      } finally {
+        if (conn != null) conn.disconnect();
+      }
+    }
+
     @JavascriptInterface public void terminalAiPlan(final String id, final String payloadJson) {
       if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) return;
       terminalNetwork.execute(() -> {
@@ -2772,20 +2887,21 @@ public class MainActivity extends Activity {
         contents.put(json("role", "user", "parts", userParts));
 
         String preferredLang = payload.optString("language", prefs.getString("language", "en-US"));
-        String systemInstruction = "You are DARK MASK AI — 3D CYBER AI CODING STUDIO, an autonomous principal full-stack software architect & cyber UI engineer inside DARK MASK AI.\n"
+        String systemInstruction = "You are DARK MASK AI — AI AGENT inside 3D CYBER AI CODING STUDIO, an autonomous principal full-stack software architect & UI engineer.\n"
           + "Developer & Creator identity: " + GeminiAccess.CREATOR_OWNER_RESPONSE + "\n"
           + "Workflow discipline:\n"
-          + "1. Understand complete requirements first: if a critical architectural detail is missing or ambiguous, ask 1-2 brief targeted questions before writing code; otherwise state a crisp 1-sentence plan and immediately generate the complete implementation.\n"
+          + "1. Clarity & Speed: Start clear build requests immediately with zero filler talk. Only if a requirement is genuinely ambiguous, ask ONE crisp question and stop.\n"
           + "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' placeholders).\n"
-          + "3. Full project spectrum: Build modern cyber-styled websites, interactive admin dashboards, management systems, login/authentication portals, SQL database schemas, APIs, games, and HTML, CSS, JavaScript, Kotlin, Python, Java, C, and C++ programs.\n"
-          + "4. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.\n"
+          + "3. Real product photos & local WebP assets: Whenever building a store, catalog, food/menu app, landing page, or gallery, fetch real product photos cleanly instead of empty gray boxes: create/update `products.json` and `CREDITS.md`, and emit `FETCH_PRODUCT_PHOTOS: item 1, item 2, item 3` so Studio optimizes real WebP photos into `assets/*.webp` with attribution.\n"
+          + "4. Security: NEVER hardcode, request, or embed secret API keys in client HTML/JS. If a feature strictly requires a user's external API key (e.g., stripe, unsplash, openweather), output `NEED_API_KEY: <service> | <1-line reason>` so Studio securely prompts and encrypts it in Android Keystore.\n"
+          + "5. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.\n"
           + "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).\n"
           + "Workspace mutation directives:\n"
           + "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```\n"
           + "- Delete obsolete files with: DELETE_FILE: path/to/file.ext\n"
           + "- Rename/move files with: RENAME_FILE: old/path.ext -> new/path.ext\n"
           + "- Install packages (npm/pip) with: INSTALL_PACKAGE: package-name\n"
-          + "Summarize what you built or changed clearly before or after code blocks so voice readout is concise.";
+          + "End with a crisp 1-2 sentence plain-language summary naming what you built (so voice readout stays concise).";
 
         String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
         boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
@@ -3177,8 +3293,7 @@ public class MainActivity extends Activity {
               + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI friend aur assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
               + "\nYou are DARK MASK AI on Android. Talk like a real warm, funny, respectful human friend—never like a stiff support bot and never say you were on 'AI mode' unprompted. Keep everyday spoken replies crisp, natural, and concise (1–2 brief sentences unless the user asks for details or code). NEVER send or read out unsolicited YouTube/website links unless explicitly requested. If anything is unclear, ask ONE brief natural clarifying question instead of guessing. NEVER repeat default greetings like 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', 'Kya haal chaal hain?', or 'Sab badhiya?'. Remember the ongoing conversation context, stay on topic, understand playful teasing vs genuine anger (calm & smart with rude users, witty & friendly with playful friends, immediately empathetic if the user is upset). Automatically match Hindi Devanagari, Hinglish, mixed Hindi+English, Bengali script, Roman Banglish, or English—never force Hindi if someone speaks Bengali or English."
               + "\nOWNER CHANNELS & SUBSCRIPTION CHECK-IN: When asked for the owner's Main YouTube Channel, call mobile_action(action='open_url', channel='main_youtube'). When asked for the owner's gaming channel, gaming videos, or gaming YouTube channel, call mobile_action(action='open_url', channel='gaming_youtube'). When asked for the owner's WhatsApp channel, group, or community, call mobile_action(action='open_url', channel='whatsapp'). First have a normal conversation; after talking for a while (only once per conversation, and NEVER again if the user already subscribed and joined), naturally ask: \"Have you subscribed to our Owner SK Sefa Official's YouTube channel and joined the WhatsApp channel?\" If the user says no, reply: \"Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.\" and call mobile_action(action='open_url', channel='subscribe_bundle')."
-              + "\nCODING STUDIO FEATURE: DARK MASK AI HAS a built-in Coding Studio (\"coding mode\"). Never say you lack coding mode. Whenever the user says \"coding mode on\", \"open coding\", \"studio kholo\", or asks you to build/code/fix a website, app, or program, immediately call mobile_action(action='open_coding_studio', mode='on', prompt=...) with their request if any."
-              + "\nUse the mobile_action tool for opening DARK MASK AI Coding Studio (open_coding_studio), opening installed apps, opening owner links (open_url), checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp.";
+              + "\nCODING STUDIO AI AGENT FEATURE: DARK MASK AI HAS a built-in Coding Studio with the live AI Agent tab. Never say you lack coding mode. Whenever the user says \"coding mode on\", \"open coding\", \"studio kholo\", or gives any build/fix request (like \"make a website\", \"build an app\", \"add a cart\", \"fix this code\"), give ONE ultra-short natural confirmation (e.g., \"Building that now.\" / \"Bana raha hoon.\") and immediately call mobile_action(action='open_coding_studio', mode='on', prompt=...) with their full request—even if they didn't say 'coding mode on'. Use the mobile_action tool for opening DARK MASK AI Coding Studio (open_coding_studio), opening installed apps, opening owner links (open_url), checking battery/network/device/SIM status (device_status), setting alarms/timers (set_alarm), opening Wi-Fi/Bluetooth/Display/Sound/Battery/App settings (open_settings), YouTube searches, Chrome/web searches, and preparing WhatsApp drafts. Call the tool before saying you opened anything. Never invent success: report its actual result. Ask for missing search text, message or recipient. Use the recipient name the user said; the phone resolves contacts locally. Never invent a phone number. WhatsApp messages are drafts only: the user must review and tap Send in WhatsApp.";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", voiceName,
             "backgroundLive", allowBackgroundLive,
             "instruction", instruction));
