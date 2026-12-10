@@ -1,3 +1,5 @@
+import { extractCodingStudioIntent } from './coding/codingModeRouter';
+
 export type DeviceStatusTarget = 'battery' | 'network' | 'device' | 'sim' | 'all';
 export type SettingsPanel =
   | 'wifi'
@@ -17,19 +19,22 @@ export type MobileAction =
   | { action: 'device_status'; target: DeviceStatusTarget }
   | { action: 'set_alarm'; type: 'alarm' | 'timer'; hour?: number; minute?: number; seconds?: number; label?: string }
   | { action: 'open_settings'; panel: SettingsPanel }
-  | { action: 'open_url'; url?: string; channel?: 'main_youtube' | 'gaming_youtube' | 'whatsapp' | 'subscribe_bundle' };
+  | { action: 'open_url'; url?: string; channel?: 'main_youtube' | 'gaming_youtube' | 'whatsapp' | 'subscribe_bundle' }
+  | { action: 'open_coding_studio'; mode?: 'on' | 'off'; prompt?: string };
 
 export const MOBILE_TOOL = {
   name: 'mobile_action',
   description:
-    'Perform a safe Android action requested by the user: open an installed app, open an official owner YouTube/gaming/WhatsApp channel URL (open_url), check battery/network/storage/device/SIM status, set an alarm or countdown timer, open an Android settings screen (Wi-Fi, Bluetooth, Display, Sound, Battery, Apps, Notifications, Accessibility), search YouTube or the web, or open a WhatsApp message draft. WhatsApp drafts are NOT sent automatically; the user taps Send in WhatsApp.',
+    'Perform a safe Android action requested by the user: open DARK MASK AI Coding Studio / toggle coding mode (open_coding_studio), open an installed app, open an official owner YouTube/gaming/WhatsApp channel URL (open_url), check battery/network/storage/device/SIM status, set an alarm or countdown timer, open an Android settings screen (Wi-Fi, Bluetooth, Display, Sound, Battery, Apps, Notifications, Accessibility), search YouTube or the web, or open a WhatsApp message draft. WhatsApp drafts are NOT sent automatically; the user taps Send in WhatsApp.',
   parameters: {
     type: 'OBJECT',
     properties: {
       action: {
         type: 'STRING',
-        enum: ['open_app', 'search_youtube', 'search_web', 'whatsapp_message', 'device_status', 'set_alarm', 'open_settings', 'open_url'],
+        enum: ['open_coding_studio', 'open_app', 'search_youtube', 'search_web', 'whatsapp_message', 'device_status', 'set_alarm', 'open_settings', 'open_url'],
       },
+      mode: { type: 'STRING', enum: ['on', 'off'], description: 'For open_coding_studio: turn coding mode on or off.' },
+      prompt: { type: 'STRING', description: 'Optional coding/website/app request to start building right away in Coding Studio.' },
       app: { type: 'STRING', description: 'App name, such as WhatsApp (WP), YouTube or Chrome. Only for open_app.' },
       url: { type: 'STRING', description: 'Official HTTPS URL to open directly when using open_url.' },
       channel: {
@@ -92,6 +97,15 @@ export function parseMobileAction(input: string): MobileAction | null {
     .trim();
 
   if (/^(?:do\s+not|don't|don’t|never|mat|mt|मत|ना)\b/iu.test(text)) return null;
+
+  const codingIntent = extractCodingStudioIntent(raw);
+  if (codingIntent) {
+    return {
+      action: 'open_coding_studio',
+      mode: codingIntent.enabled ? 'on' : 'off',
+      ...(codingIntent.followUpPrompt ? { prompt: codingIntent.followUpPrompt } : {}),
+    };
+  }
 
   // Device settings shortcuts (Wi-Fi, Bluetooth, Display, Sound, Battery, Notifications, Accessibility)
   const settingsMatch =
@@ -180,7 +194,7 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (
     match &&
     !/\band\b/i.test(match[1]) &&
-    !/\b(?:channel|group|community|gaming|owner|creator|developer|link)\b/i.test(match[1])
+    !/\b(?:channel|group|community|gaming|owner|creator|developer|link|coding|studio)\b/i.test(match[1])
   ) {
     return { action: 'open_app', app: normalizeAppAlias(match[1]) };
   }

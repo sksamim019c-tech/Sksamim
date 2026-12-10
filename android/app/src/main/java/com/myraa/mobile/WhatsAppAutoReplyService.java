@@ -14,6 +14,9 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -817,6 +820,17 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           if (isMessageFromSelf(msgBundle, selfName)) continue;
 
           String dataUriType = readCharSeq(msgBundle.getCharSequence("type")).toLowerCase(Locale.ROOT);
+          Object uriObj = msgBundle.get("uri");
+          Uri mediaUri = null;
+          if (uriObj instanceof Uri) mediaUri = (Uri) uriObj;
+          else if (uriObj instanceof String && !((String) uriObj).isEmpty()) mediaUri = Uri.parse((String) uriObj);
+          if (dataUriType.isEmpty() && mediaUri != null && context != null) {
+            try {
+              String resolved = context.getContentResolver().getType(mediaUri);
+              if (resolved != null) dataUriType = resolved.trim().toLowerCase(Locale.ROOT);
+            } catch (Exception ignored) {}
+          }
+
           if (dataUriType.contains("webp") && detectedMediaFallback.isEmpty()) {
             detectedMediaFallback = "💟 Sticker";
           } else if (dataUriType.contains("gif") && detectedMediaFallback.isEmpty()) {
@@ -829,16 +843,36 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
             detectedMediaFallback = "[Photo attached in chat]";
           }
 
-          if (imageBase64 == null) {
-            Object uriObj = msgBundle.get("uri");
-            Uri mediaUri = null;
-            if (uriObj instanceof Uri) mediaUri = (Uri) uriObj;
-            else if (uriObj instanceof String && !((String) uriObj).isEmpty()) mediaUri = Uri.parse((String) uriObj);
-            if (mediaUri != null && (dataUriType.isEmpty() || dataUriType.startsWith("image/"))) {
+          if (imageBase64 == null && mediaUri != null) {
+            if (dataUriType.startsWith("audio/")) {
+              String b64 = encodeStreamUriToBase64(context, mediaUri, 4 * 1024 * 1024);
+              if (b64 != null) {
+                imageBase64 = b64;
+                imageMimeType = normalizeAudioMimeType(dataUriType);
+              }
+            } else if (dataUriType.startsWith("video/")) {
+              String b64 = encodeStreamUriToBase64(context, mediaUri, 2 * 1024 * 1024);
+              if (b64 != null) {
+                imageBase64 = b64;
+                imageMimeType = normalizeVideoMimeType(dataUriType);
+              } else {
+                String frameB64 = extractVideoFrameBase64(context, mediaUri);
+                if (frameB64 != null) {
+                  imageBase64 = frameB64;
+                  imageMimeType = "image/jpeg";
+                }
+              }
+            } else if (dataUriType.isEmpty() || dataUriType.startsWith("image/")) {
               String b64 = decodeBitmapUriToBase64(context, mediaUri);
               if (b64 != null) {
                 imageBase64 = b64;
-                if (dataUriType.startsWith("image/")) imageMimeType = "image/jpeg";
+                imageMimeType = "image/jpeg";
+              } else if (dataUriType.equals("image/webp") || dataUriType.equals("image/png") || dataUriType.equals("image/jpeg")) {
+                String rawImgB64 = encodeStreamUriToBase64(context, mediaUri, 420 * 1024);
+                if (rawImgB64 != null) {
+                  imageBase64 = rawImgB64;
+                  imageMimeType = dataUriType;
+                }
               }
             }
           }
@@ -855,10 +889,17 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         if (imageBase64 == null) {
           imageBase64 = extractBitmapExtraBase64(extras);
         }
+        if (imageBase64 == null && extras != null && context != null) {
+          String[] audioFallback = extractAudioExtraBase64(context, extras);
+          if (audioFallback != null) {
+            imageBase64 = audioFallback[0];
+            imageMimeType = audioFallback[1];
+          }
+        }
         if (merged.length() > 0 || imageBase64 != null || !detectedMediaFallback.isEmpty()) {
           String finalText = merged.length() > 0
             ? merged.toString()
-            : (!detectedMediaFallback.isEmpty() ? detectedMediaFallback : "[Photo attached in chat]");
+            : (!detectedMediaFallback.isEmpty() ? detectedMediaFallback : (imageMimeType.startsWith("audio/") ? "🎤 Voice message" : "[Photo attached in chat]"));
           return new IncomingPayload(finalText, latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts, imageBase64, imageMimeType);
         }
       } else {
@@ -872,14 +913,89 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       }
     }
     imageBase64 = extractBitmapExtraBase64(extras);
+    if (imageBase64 == null && extras != null && context != null) {
+      String[] audioFallback = extractAudioExtraBase64(context, extras);
+      if (audioFallback != null) {
+        imageBase64 = audioFallback[0];
+        imageMimeType = audioFallback[1];
+      }
+    }
     String bigText = readCharSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
     if (!bigText.isEmpty() || imageBase64 != null) {
-      String textVal = !bigText.isEmpty() ? bigText : "[Photo attached in chat]";
+      String defaultMediaText = imageMimeType.startsWith("audio/") ? "🎤 Voice message" : "[Photo attached in chat]";
+      String textVal = !bigText.isEmpty() ? bigText : defaultMediaText;
       return new IncomingPayload(textVal, fallbackWhen, false, null, null, imageBase64, imageMimeType);
     }
     String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
     if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null, null, null);
     return null;
+  }
+
+  private static String[] extractAudioExtraBase64(Context context, Bundle extras) {
+    if (context == null || extras == null) return null;
+    try {
+      Parcelable audioUriObj = extras.getParcelable(Notification.EXTRA_AUDIO_CONTENTS_URI);
+      if (audioUriObj instanceof Uri) {
+        String b64 = encodeStreamUriToBase64(context, (Uri) audioUriObj, 4 * 1024 * 1024);
+        if (b64 != null) {
+          String audioType = context.getContentResolver().getType((Uri) audioUriObj);
+          return new String[] { b64, normalizeAudioMimeType(audioType) };
+        }
+      }
+    } catch (Exception ignored) {}
+    return null;
+  }
+
+  private static String normalizeAudioMimeType(String raw) {
+    if (raw == null || raw.trim().isEmpty()) return "audio/ogg";
+    String clean = raw.trim().toLowerCase(Locale.ROOT);
+    int semi = clean.indexOf(';');
+    if (semi > 0) clean = clean.substring(0, semi).trim();
+    if ("audio/opus".equals(clean)) return "audio/ogg";
+    return clean.startsWith("audio/") ? clean : "audio/ogg";
+  }
+
+  private static String normalizeVideoMimeType(String raw) {
+    if (raw == null || raw.trim().isEmpty()) return "video/mp4";
+    String clean = raw.trim().toLowerCase(Locale.ROOT);
+    int semi = clean.indexOf(';');
+    if (semi > 0) clean = clean.substring(0, semi).trim();
+    return clean.startsWith("video/") ? clean : "video/mp4";
+  }
+
+  private static String encodeStreamUriToBase64(Context context, Uri uri, int maxBytes) {
+    if (context == null || uri == null || maxBytes <= 0) return null;
+    try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+      if (is == null) return null;
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      byte[] buf = new byte[8192];
+      int total = 0;
+      int n;
+      while ((n = is.read(buf)) != -1) {
+        total += n;
+        if (total > maxBytes) return null;
+        baos.write(buf, 0, n);
+      }
+      byte[] bytes = baos.toByteArray();
+      if (bytes.length == 0) return null;
+      return Base64.encodeToString(bytes, Base64.NO_WRAP);
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  private static String extractVideoFrameBase64(Context context, Uri uri) {
+    if (context == null || uri == null) return null;
+    MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+    try {
+      retriever.setDataSource(context, uri);
+      Bitmap frame = retriever.getFrameAtTime(0L);
+      return encodeScaledBitmapToBase64(frame);
+    } catch (Exception ignored) {
+      return null;
+    } finally {
+      try { retriever.release(); } catch (Exception ignored) {}
+    }
   }
 
   private static String extractBitmapExtraBase64(Bundle extras) {
@@ -912,6 +1028,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final int maxDim = 768;
     Bitmap target = bmp;
     boolean createdScaled = false;
+    Bitmap flattened = null;
     try {
       if (w > maxDim || h > maxDim) {
         float scale = Math.min((float) maxDim / (float) w, (float) maxDim / (float) h);
@@ -920,14 +1037,25 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         target = Bitmap.createScaledBitmap(bmp, nw, nh, true);
         createdScaled = target != bmp;
       }
+      Bitmap toCompress = target;
+      if (target.hasAlpha()) {
+        flattened = Bitmap.createBitmap(target.getWidth(), target.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(flattened);
+        canvas.drawColor(Color.WHITE);
+        canvas.drawBitmap(target, 0f, 0f, null);
+        toCompress = flattened;
+      }
       ByteArrayOutputStream baos = new ByteArrayOutputStream();
-      target.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+      toCompress.compress(Bitmap.CompressFormat.JPEG, 82, baos);
       byte[] bytes = baos.toByteArray();
       if (bytes.length == 0 || bytes.length > 420 * 1024) return null;
       return Base64.encodeToString(bytes, Base64.NO_WRAP);
     } catch (Exception ignored) {
       return null;
     } finally {
+      if (flattened != null && !flattened.isRecycled()) {
+        flattened.recycle();
+      }
       if (createdScaled && target != null && !target.isRecycled()) {
         target.recycle();
       }

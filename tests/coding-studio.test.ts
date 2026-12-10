@@ -318,9 +318,15 @@ test('3D Cyber AI Coding Studio shell, WhatsApp-style bottom dock, 3D metallic c
   assert.ok(studioSource.includes("callState === 'listening' || callState === 'speaking'"));
   assert.ok(studioSource.includes('Call (${formatCallDuration(callSeconds)})'));
   assert.ok(studioSource.includes("'Live call'"));
+  const assistantSource = fs.readFileSync(
+    path.resolve('src/mobile/coding/CodingAssistantPane.tsx'),
+    'utf8',
+  );
   assert.ok(editorSource.includes('kotlinLanguage'));
   assert.ok(editorSource.includes('onSaveProject'));
-  assert.ok(editorSource.includes('onQuickAiPrompt'));
+  assert.ok(editorSource.includes('streamingFile'));
+  assert.ok(!editorSource.includes('onQuickAiPrompt'));
+  assert.ok(assistantSource.includes('onToggleVoiceCall'));
   assert.ok(voicePaneSource.includes('aria-label="Live AI Developer Call Bottom Controls"'));
   assert.ok(voicePaneSource.includes('cyber-3d-btn'));
 

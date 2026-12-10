@@ -95,7 +95,7 @@ import { MobileSettingsPanel, type MobileSettingsSection } from './MobileSetting
 import { WhatsAppHubModal } from './WhatsAppHubModal';
 import { NeuralHudHome } from './NeuralHudHome';
 import { CodingStudio } from './coding/CodingStudio';
-import { classifyCodingIntent, detectCodingModeToggle } from './coding/codingModeRouter';
+import { classifyCodingIntent, detectCodingModeToggle, extractCodingStudioIntent } from './coding/codingModeRouter';
 import {
   MOBILE_MODELS,
   getMobileBridge,
@@ -408,6 +408,12 @@ function capabilityForAction(action: MobileAction): { capability: string; label:
         capability: 'BROWSE_WEB',
         label: 'Open official link',
         description: `${BRAND_NAME} wants to open the requested official YouTube or WhatsApp link.`,
+      };
+    case 'open_coding_studio':
+      return {
+        capability: 'SYSTEM_CONTROL',
+        label: 'Open Coding Studio',
+        description: `${BRAND_NAME} wants to open DARK MASK AI Coding Studio.`,
       };
   }
 }
@@ -902,10 +908,42 @@ export default function MobileApp() {
     setCharacterState('idle');
   }, [appendMessageLog, bridge, cancelMobileActions]);
 
+  const stopVoiceRef = useRef<() => void>(() => {});
+  stopVoiceRef.current = stopVoice;
+
   // Execute Android native action with PC control & safety permission checks
   const runMobileActionWithPolicy = useCallback(
     async (name: string, rawArgs: unknown): Promise<any> => {
       const actionObj = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as MobileAction;
+      if (actionObj.action === 'open_coding_studio') {
+        const enable = actionObj.mode !== 'off';
+        setCodingMode(enable);
+        setCodingSwitchHint(false);
+        if (enable) {
+          if (actionObj.prompt && actionObj.prompt.trim()) {
+            setPendingCodingPrompt({
+              id: crypto.randomUUID(),
+              text: actionObj.prompt.trim(),
+              source: 'voice',
+            });
+          }
+          setTimeout(() => {
+            if (liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected') {
+              stopVoiceRef.current();
+            }
+          }, 120);
+          setShowCodingStudio(true);
+          return {
+            status: 'ok',
+            message: 'Coding mode on — opened Coding Studio.',
+          };
+        }
+        setShowCodingStudio(false);
+        return {
+          status: 'ok',
+          message: 'Coding mode off — back to chat.',
+        };
+      }
       const meta = capabilityForAction(actionObj);
       const policy: Decision = extRef.current.permissions[meta.capability] ?? 'ask';
 
@@ -1677,6 +1715,39 @@ export default function MobileApp() {
           const finished = current.text.trim();
           appendMessageLog(current.role, finished);
           if (current.role === 'user') {
+            const liveCodingToggle = extractCodingStudioIntent(finished);
+            if (liveCodingToggle) {
+              setCodingMode(liveCodingToggle.enabled);
+              setCodingSwitchHint(false);
+              setNoticeText(liveCodingToggle.confirmationText);
+              if (liveCodingToggle.enabled) {
+                if (liveCodingToggle.followUpPrompt) {
+                  setPendingCodingPrompt({
+                    id: crypto.randomUUID(),
+                    text: liveCodingToggle.followUpPrompt,
+                    source: 'voice',
+                  });
+                }
+                liveTranscriptRef.current = { role, text: '' };
+                stopVoiceRef.current();
+                setShowCodingStudio(true);
+                return;
+              }
+              setShowCodingStudio(false);
+            } else if (classifyCodingIntent(finished).isCodingTask) {
+              setCodingMode(true);
+              setCodingSwitchHint(false);
+              setPendingCodingPrompt({
+                id: crypto.randomUUID(),
+                text: finished,
+                source: 'voice',
+              });
+              setNoticeText('Coding mode on — opened Coding Studio.');
+              liveTranscriptRef.current = { role, text: '' };
+              stopVoiceRef.current();
+              setShowCodingStudio(true);
+              return;
+            }
             if (detectAlreadySubscribedProactive(finished)) {
               liveAwaitingSubRef.current = false;
               markSubscriptionStatus('subscribed');
@@ -1724,6 +1795,41 @@ export default function MobileApp() {
           const finished = current.text.trim();
           appendMessageLog(current.role, finished);
           if (current.role === 'user') {
+            const liveCodingToggle = extractCodingStudioIntent(finished);
+            if (liveCodingToggle) {
+              setCodingMode(liveCodingToggle.enabled);
+              setCodingSwitchHint(false);
+              setNoticeText(liveCodingToggle.confirmationText);
+              liveTranscriptRef.current = { role: current.role, text: '' };
+              if (liveCodingToggle.enabled) {
+                if (liveCodingToggle.followUpPrompt) {
+                  setPendingCodingPrompt({
+                    id: crypto.randomUUID(),
+                    text: liveCodingToggle.followUpPrompt,
+                    source: 'voice',
+                  });
+                }
+                stopVoiceRef.current();
+                setShowCodingStudio(true);
+                return;
+              }
+              setShowCodingStudio(false);
+              return;
+            }
+            if (classifyCodingIntent(finished).isCodingTask) {
+              setCodingMode(true);
+              setCodingSwitchHint(false);
+              setPendingCodingPrompt({
+                id: crypto.randomUUID(),
+                text: finished,
+                source: 'voice',
+              });
+              setNoticeText('Coding mode on — opened Coding Studio.');
+              liveTranscriptRef.current = { role: current.role, text: '' };
+              stopVoiceRef.current();
+              setShowCodingStudio(true);
+              return;
+            }
             if (detectAlreadySubscribedProactive(finished)) {
               liveAwaitingSubRef.current = false;
               markSubscriptionStatus('subscribed');
@@ -1887,7 +1993,7 @@ export default function MobileApp() {
 
       const liveActive = Boolean(liveSessionRef.current && liveSessionRef.current.getState() !== 'disconnected');
 
-      const modeToggle = detectCodingModeToggle(text);
+      const modeToggle = extractCodingStudioIntent(text) || detectCodingModeToggle(text);
       if (modeToggle) {
         setCodingMode(modeToggle.enabled);
         setCodingSwitchHint(false);
@@ -1903,7 +2009,16 @@ export default function MobileApp() {
             bridge?.stopVoiceInput?.();
             setVoiceInputActive(false);
           }
+          if (modeToggle.followUpPrompt) {
+            setPendingCodingPrompt({
+              id: crypto.randomUUID(),
+              text: modeToggle.followUpPrompt,
+              source: fromVoice ? 'voice' : 'text',
+            });
+          }
           setShowCodingStudio(true);
+        } else {
+          setShowCodingStudio(false);
         }
         if (nativeStateRef.current.spokenReplies && !nativeStateRef.current.dndManual) {
           speakWithAssistantVoice(modeToggle.confirmationText);
@@ -2031,25 +2146,24 @@ export default function MobileApp() {
         return;
       }
 
-      // 2b. Backup intent classifier when Coding mode is OFF
+      // 2b. Backup intent classifier when Coding mode is OFF — immediately open Coding Studio & enable Coding mode
       if (!codingModeRef.current && !liveActive) {
         const codingIntent = classifyCodingIntent(text);
         if (codingIntent.isCodingTask) {
+          setCodingMode(true);
+          setCodingSwitchHint(false);
+          codingSwitchPromptedRef.current = true;
           appendMessageLog('user', text);
+          const openedNote = 'Coding mode on — opened Coding Studio.';
+          appendMessageLog('model', openedNote);
+          setModelCaption(openedNote);
+          setNoticeText(openedNote);
           setPendingCodingPrompt({
             id: crypto.randomUUID(),
             text,
             source: fromVoice ? 'voice' : 'text',
           });
           setShowCodingStudio(true);
-          if (!codingSwitchPromptedRef.current) {
-            codingSwitchPromptedRef.current = true;
-            setCodingSwitchHint(true);
-            const switchQuestion = 'Opened Coding Studio to build this — switch to Coding mode?';
-            setModelCaption(switchQuestion);
-            setNoticeText(switchQuestion);
-            appendMessageLog('model', switchQuestion);
-          }
           return;
         }
       }

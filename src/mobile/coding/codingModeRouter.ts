@@ -10,34 +10,72 @@ export interface CodingModeToggleMatch {
   matched: boolean;
   enabled: boolean;
   confirmationText: string;
+  followUpPrompt?: string;
 }
 
 /**
  * Recognizes instant voice or typed mode switches:
- * - "coding mode on" / "enable coding mode" / "start coding mode" / "coding mode chalu karo"
- * - "coding mode off" / "exit coding mode" / "back to chat mode" / "chat mode on"
+ * - "coding mode on" / "enable coding mode" / "open coding" / "studio kholo" / "coding kholo"
+ * - "coding mode off" / "exit coding mode" / "close studio" / "back to chat mode"
  */
 export function detectCodingModeToggle(rawText: string): CodingModeToggleMatch | null {
-  const clean = String(rawText || '').trim().toLowerCase().replace(/[.,!?]+$/g, '');
+  const clean = String(rawText || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:hey\s+|hi\s+)?(?:dark\s*mask(?:\s*ai)?|myraa)[,\s]+/i, '')
+    .replace(/\b(?:please|plz|pls|bhai|yaar|zara)\b/gi, ' ')
+    .replace(/[.,!?।]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean || clean.length > 90) return null;
 
   const enableRe =
-    /^(?:turn\s+on\s+coding\s+mode|coding\s+mode\s+(?:on|enable|enabled|start|active|chalu(?:\s+karo)?)|(?:enable|activate|start|switch\s+to|enter|open)\s+coding\s+mode)$/i;
+    /^(?:turn\s+on\s+coding\s+mode|coding\s+mode\s+(?:on|enable|enabled|start|active|chalu(?:\s+karo|\s+kar\s+do|\s+kardo)?)|(?:enable|activate|start|switch\s+to|enter|open|launch)\s+(?:the\s+)?coding(?:\s+mode|\s+studio|\s+screen)?|(?:open|launch|go\s+to)\s+(?:the\s+)?(?:coding\s+)?studio|(?:coding|coding\s+mode|studio|coding\s+studio|coding\s+screen)\s+(?:kholo|khol\s+do|khole|chalu\s+karo|chalu\s+kardo|shuru\s+karo|on\s+karo|on\s+kar\s+do|open\s+karo)|coding\s+mode)$/i;
   if (enableRe.test(clean)) {
     return {
       matched: true,
       enabled: true,
-      confirmationText: 'Coding mode on — ready to build.',
+      confirmationText: 'Coding mode on — Coding Studio opened.',
     };
   }
 
   const disableRe =
-    /^(?:turn\s+off\s+coding\s+mode|coding\s+mode\s+(?:off|disable|disabled|stop|band(?:\s+karo)?)|(?:disable|deactivate|exit|leave|close|stop)\s+coding\s+mode|(?:switch\s+to|back\s+to|enable)\s+chat\s+mode|chat\s+mode\s+on)$/i;
+    /^(?:turn\s+off\s+coding\s+mode|coding\s+mode\s+(?:off|disable|disabled|stop|band(?:\s+karo|\s+kar\s+do|\s+kardo)?)|(?:disable|deactivate|exit|leave|close|stop)\s+(?:the\s+)?(?:coding\s+mode|coding\s+studio|studio)|(?:switch\s+to|back\s+to|enable)\s+chat\s+mode|chat\s+mode\s+on|(?:coding|coding\s+mode|studio|coding\s+studio)\s+(?:band\s+karo|band\s+kardo|close\s+karo|off\s+karo))$/i;
   if (disableRe.test(clean)) {
     return {
       matched: true,
       enabled: false,
       confirmationText: 'Coding mode off — back to chat.',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Extracts either a pure mode toggle or a compound handoff like:
+ * "coding mode on and build a portfolio website" or "studio kholo aur calculator banao".
+ */
+export function extractCodingStudioIntent(rawText: string): CodingModeToggleMatch | null {
+  const direct = detectCodingModeToggle(rawText);
+  if (direct) return direct;
+
+  const normalized = String(rawText || '')
+    .trim()
+    .replace(/^(?:hey\s+|hi\s+)?(?:dark\s*mask(?:\s*ai)?|myraa)[,\s]+/i, '')
+    .trim();
+  if (!normalized) return null;
+
+  const compoundEnable =
+    /^(?:turn\s+on\s+coding\s+mode|coding\s+mode\s+(?:on|enable|start|chalu(?:\s+karo)?)|(?:open|launch|start|switch\s+to|enter)\s+(?:the\s+)?coding(?:\s+mode|\s+studio|\s+screen)?|(?:open|launch)\s+(?:the\s+)?studio|(?:coding|studio|coding\s+studio)\s+(?:kholo|khol\s+do|on\s+karo|chalu\s+karo))\s*(?:[,:;-]|\band\b|\baur\b|\bto\b|\bthen\b)\s*(.+)$/i.exec(
+      normalized,
+    );
+  if (compoundEnable && compoundEnable[1].trim().length >= 3) {
+    return {
+      matched: true,
+      enabled: true,
+      confirmationText: 'Coding mode on — building in Coding Studio.',
+      followUpPrompt: compoundEnable[1].trim(),
     };
   }
 
@@ -77,15 +115,15 @@ export function classifyCodingIntent(rawText: string): CodingIntentClassificatio
     /\b(?:youtube|whatsapp|namaz|prayer|azan|alarm|battery|volume|weather|news|time|date|joke|story|shayari)\b/i.test(
       lower,
     ) &&
-    !/\b(?:code|website|app|dashboard|api|clone|html|css|script|function|bug)\b/i.test(lower)
+    !/\b(?:code|website|site|app|dashboard|api|clone|html|css|script|function|bug|game|program|software)\b/i.test(lower)
   ) {
     return { isCodingTask: false, confidence: 'low', reason: 'assistant-non-coding' };
   }
 
   const strongArtifacts =
-    /\b(?:website|web\s*app|landing\s*page|portfolio|dashboard|pwa|game|api(?:\s*app)?|rest\s*api|frontend|backend|component|function|class|module|database|schema|sql|html|css|javascript|typescript|react|python|kotlin|java|c\+\+|termux|npm|script|algo(?:rithm)?|regex|unit\s*test|form\s*validation|navbar|sidebar|modal|login\s*page|signup|todo\s*app|calculator)\b/i;
+    /\b(?:website|site|web\s*app|webapp|app|landing\s*page|portfolio|dashboard|pwa|game|api(?:\s*app)?|rest\s*api|frontend|backend|component|function|class|module|database|schema|sql|html|css|javascript|typescript|react|python|kotlin|java|c\+\+|termux|npm|script|program|algo(?:rithm)?|regex|unit\s*test|form\s*validation|navbar|sidebar|modal|login\s*page|signup|todo\s*app|calculator|code)\b/i;
   const strongVerbs =
-    /\b(?:build|create|make|generate|code|write|develop|fix|debug|refactor|add|implement|design|scaffold|optimize|compile|deploy|clone|upgrade|style|animate|test)\b/i;
+    /\b(?:build|create|make|generate|code|write|develop|fix|debug|refactor|add|implement|design|scaffold|optimize|compile|deploy|clone|upgrade|style|animate|test|banao|bana\s*do|bana|likho|likh\s*do|theek\s*karo|thik\s*karo|sudharo|baniye)\b/i;
 
   const hasArtifact = strongArtifacts.test(lower);
   const hasVerb = strongVerbs.test(lower);
@@ -99,7 +137,7 @@ export function classifyCodingIntent(rawText: string): CodingIntentClassificatio
   }
 
   if (
-    /\b(?:fix\s+(?:this|the|my)?\s*(?:bug|error|crash|syntax|issue|code)|write\s+code|make\s+me\s+a\s+(?:site|page|app|tool)|build\s+(?:a|an|my)\s+[a-z0-9\s-]{2,24})\b/i.test(
+    /\b(?:fix\s+(?:this|the|my)?\s*(?:bug|error|crash|syntax|issue|code)|write\s+code|make\s+(?:me\s+)?a\s+(?:site|website|page|app|tool|game)|build\s+(?:a|an|my)\s+[a-z0-9\s-]{2,28}|(?:ek\s+)?(?:website|app|game|calculator)\s+(?:banao|bana\s*do))\b/i.test(
       lower,
     )
   ) {

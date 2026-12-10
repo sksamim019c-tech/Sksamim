@@ -7,15 +7,24 @@ import {
   classifyCodingIntent,
   computeLineDiff,
   detectCodingModeToggle,
+  extractCodingStudioIntent,
   sanitizeVoiceControlCommand,
 } from '../src/mobile/coding/codingModeRouter';
-import { executeOfficeWorkspaceAction } from '../src/mobile/coding/aiProtocol';
+import {
+  executeOfficeWorkspaceAction,
+  parseStreamingFilesProgress,
+} from '../src/mobile/coding/aiProtocol';
+import { parseMobileAction } from '../src/mobile/actions';
 import { createStarterProject } from '../src/mobile/coding/storage';
 import {
   readTermuxBridgeDiagnostics,
   runTerminalCommand,
 } from '../src/mobile/coding/terminalEngine';
-import type { ProjectTemplateId } from '../src/mobile/coding/types';
+import {
+  groupTerminalEntries,
+  parseTestRunSummary,
+} from '../src/mobile/coding/TerminalPane';
+import type { ProjectTemplateId, TerminalEntry } from '../src/mobile/coding/types';
 
 test('Coding mode router switches mode cleanly and classifies coding tasks vs casual chat', () => {
   const on = detectCodingModeToggle('coding mode on');
@@ -179,4 +188,95 @@ test('Studio UI chrome, MobileApp router, and Java 8 Termux native bridge confor
   );
   assert.ok(!/import\s+androidx\./.test(mainActivitySource), 'MainActivity.java must not depend on androidx.*');
   assert.match(mainActivitySource, /allowExternalAppsStatus/);
+  assert.match(mainActivitySource, /open_coding_studio/);
+
+  // Verify Live Call & text handoff + debounced save + lint deferral during streaming
+  assert.match(mobileAppSource, /extractCodingStudioIntent/);
+  assert.match(studioSource, /scheduleStreamFlush/);
+  assert.match(studioSource, /saveDebounceRef/);
+  assert.match(studioSource, /Toggle studio menu/);
+  assert.ok(!studioSource.includes('mobileNavOpen'));
+
+  const editorSource = fs.readFileSync(path.resolve('src/mobile/coding/CodeEditorPane.tsx'), 'utf8');
+  assert.match(editorSource, /lintCompartment/);
+  assert.match(editorSource, /programmaticAnnotation/);
 });
+
+test('Main AI handoff phrases route directly to Coding Studio across text, voice, and Live Call', () => {
+  for (const phrase of ['coding mode on', 'open coding', 'studio kholo', 'coding kholo']) {
+    const toggle = detectCodingModeToggle(phrase);
+    assert.ok(toggle, `Expected mode toggle match for "${phrase}"`);
+    assert.equal(toggle.enabled, true);
+
+    const parsedAction = parseMobileAction(phrase);
+    assert.equal(parsedAction?.action, 'open_coding_studio');
+    assert.equal(parsedAction?.mode, 'on');
+  }
+
+  const compound = extractCodingStudioIntent('studio kholo aur ek scientific calculator banao');
+  assert.ok(compound);
+  assert.equal(compound.matched, true);
+  assert.equal(compound.enabled, true);
+  assert.match(compound.followUpPrompt || '', /calculator/i);
+
+  const off = extractCodingStudioIntent('coding mode off');
+  assert.ok(off);
+  assert.equal(off.matched, true);
+  assert.equal(off.enabled, false);
+});
+
+test('Live streaming parser extracts completed files and active multi-hundred-line file mid-stream', () => {
+  const longLines = Array.from({ length: 320 }, (_, i) => `const line_${i + 1} = ${i + 1};`).join('\n');
+  const partialStream = [
+    'Creating your interactive web application.',
+    'FILE: index.html',
+    '```html',
+    '<!DOCTYPE html><html><body><div id="app"></div></body></html>',
+    '```',
+    'FILE: app.js',
+    '```javascript',
+    longLines,
+  ].join('\n');
+
+  const progress = parseStreamingFilesProgress(partialStream, 'index.html');
+  assert.deepEqual(progress.completedPatches.map((p) => p.path), ['index.html']);
+  assert.ok(progress.activeFile);
+  assert.equal(progress.activeFile.path, 'app.js');
+  assert.equal(progress.activeFile.language, 'javascript');
+  assert.equal(progress.activeFile.content.split('\n').length, 320);
+});
+
+test('TerminalPane groups command runs and summarizes latest test run cleanly', () => {
+  const entries: TerminalEntry[] = [
+    { id: '1', kind: 'input', text: 'ls', at: 1 },
+    { id: '2', kind: 'stdout', text: 'index.html\napp.js\napp.test.js', at: 2, exitCode: 0 },
+    { id: '3', kind: 'input', text: 'test', at: 3 },
+    { id: '4', kind: 'stdout', text: 'Running 3 assertions...\nTest summary: 3 passed, 0 failed', at: 4, exitCode: 0 },
+  ];
+
+  const groups = groupTerminalEntries(entries);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].isTestRun, false);
+  assert.equal(groups[1].isTestRun, true);
+
+  const summary = parseTestRunSummary(groups[1], false);
+  assert.equal(summary.status, 'passed');
+  assert.equal(summary.passed, 3);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.headline, '3 passed, 0 failed');
+
+  const failedEntries: TerminalEntry[] = [
+    { id: '5', kind: 'input', text: 'test', at: 5 },
+    { id: '6', kind: 'stderr', text: 'AssertionError\nTest summary: 2 passed, 1 failed', at: 6, exitCode: 1 },
+  ];
+  const failSummary = parseTestRunSummary(groupTerminalEntries(failedEntries)[0], false);
+  assert.equal(failSummary.status, 'failed');
+  assert.equal(failSummary.passed, 2);
+  assert.equal(failSummary.failed, 1);
+
+  const terminalSource = fs.readFileSync(path.resolve('src/mobile/coding/TerminalPane.tsx'), 'utf8');
+  assert.match(terminalSource, /aria-label="Saved commands"/);
+  assert.match(terminalSource, /sessions\.length > 1/);
+  assert.ok(!terminalSource.includes('Setup needed'));
+});
+

@@ -12,6 +12,8 @@ import {
   MicOff,
   Minimize2,
   Paperclip,
+  PhoneCall,
+  PhoneOff,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -22,6 +24,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import type { LiveState } from '../../lib/audio';
 import {
   extractWorkspaceOperations,
   type DeepResearchResult,
@@ -39,12 +42,16 @@ interface CodingAssistantPaneProps {
   messages: CodingMessage[];
   streamingText: string;
   busy: boolean;
+  agentStatusText?: string | null;
   voiceListening: boolean;
   voicePartial: string;
   voiceLevel: number;
   voiceSpeaking: boolean;
   voicePhase?: VoiceConversationPhase;
   voiceError: string | null;
+  callState?: LiveState;
+  callSeconds?: number;
+  onToggleVoiceCall?: () => void;
   clarificationPrompt: string | null;
   voiceSettings: StudioVoiceSettings;
   selectedModel: string;
@@ -117,12 +124,16 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   messages,
   streamingText,
   busy,
+  agentStatusText = null,
   voiceListening,
   voicePartial,
   voiceLevel,
   voiceSpeaking,
   voicePhase = 'idle',
   voiceError,
+  callState = 'disconnected',
+  callSeconds = 0,
+  onToggleVoiceCall,
   clarificationPrompt,
   voiceSettings,
   selectedModel,
@@ -161,6 +172,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   const [appliedMsgIds, setAppliedMsgIds] = useState<Set<string>>(() => new Set());
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdTriggeredRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
 
   useEffect(() => {
     if (draftVoiceText && draftVoiceText.trim()) {
@@ -195,13 +209,23 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
   };
 
   const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.text || '';
-  const micStatusLabel = voiceListening
-    ? 'Listening'
-    : busy || voicePhase === 'processing' || voicePhase === 'understanding' || voicePhase === 'generating'
-      ? 'Thinking'
-      : voiceSpeaking || voicePhase === 'speaking'
-        ? 'Speaking'
-        : 'Idle';
+  const callActive = callState === 'listening' || callState === 'speaking';
+  const callConnecting = callState === 'connecting';
+  const callMins = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+  const callSecs = String(callSeconds % 60).padStart(2, '0');
+  const statusLine =
+    agentStatusText ||
+    (voiceListening
+      ? 'Listening'
+      : callActive
+        ? `Live call ${callMins}:${callSecs}`
+        : callConnecting
+          ? 'Connecting call'
+          : busy || voicePhase === 'processing' || voicePhase === 'understanding' || voicePhase === 'generating'
+            ? 'Thinking'
+            : voiceSpeaking || voicePhase === 'speaking'
+              ? 'Speaking'
+              : 'Ready');
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 font-sans">
@@ -211,26 +235,13 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           <Sparkles size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold truncate">AI Coding Assistant</span>
+              <span className="text-xs font-semibold truncate">Coding Agent</span>
               <span
-                aria-label={`Voice status: ${micStatusLabel}`}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shrink-0 ${
-                  micStatusLabel === 'Listening'
-                    ? 'border-rose-500/45 bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                    : micStatusLabel === 'Thinking'
-                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                      : micStatusLabel === 'Speaking'
-                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
-                }`}
+                aria-label={`Agent status: ${statusLine}`}
+                className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300 truncate"
               >
-                {micStatusLabel}
+                · {statusLine}
               </span>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {voiceSettings.voiceInputMode === 'continuous' || voiceSettings.continuousLoop
-                ? 'Continuous voice loop · Senior builder'
-                : 'Push-to-talk · Senior builder'}
             </div>
           </div>
         </div>
@@ -240,7 +251,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             aria-label="Coding Assistant AI Model"
             value={selectedModel}
             onChange={(e) => onUpdateModel(e.target.value)}
-            className="h-7 max-w-[115px] rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-1.5 text-[10px] font-mono outline-none"
+            className="h-7 max-w-[115px] rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-1.5 text-[11px] font-sans outline-none"
           >
             <option value="auto">Auto (Best)</option>
             <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
@@ -254,9 +265,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             <button
               type="button"
               onClick={onUndoWorkspace}
-              title={undoLabel ? `Undo: ${undoLabel}` : 'Undo last AI edit'}
-              aria-label="Undo last AI edit"
-              className="cyber-3d-btn inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-1.5 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+              title={undoLabel ? `Undo: ${undoLabel}` : 'Undo last edit'}
+              aria-label="Undo last edit"
+              className="inline-flex h-7 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 cursor-pointer"
             >
               <RotateCcw size={11} />
               <span className="hidden sm:inline">Undo</span>
@@ -724,7 +735,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
         </div>
       )}
 
-      {/* Composer + Attachment Upload + Independent Microphone Control */}
+      {/* Unified Input: Type, Tap/Hold Mic, or Start Live Call */}
       <form
         onSubmit={handleSubmit}
         className="flex items-center gap-1.5 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#080c16] p-2 shrink-0"
@@ -746,9 +757,9 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
           <button
             type="button"
             onClick={() => uploadInputRef.current?.click()}
-            title="Upload Images, Screenshots, Code, XML, TXT, or ZIP"
+            title="Attach screenshot or file"
             aria-label="Upload Image or File"
-            className="cyber-3d-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:border-cyan-500/50 hover:text-cyan-400 cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:border-cyan-500/50 hover:text-cyan-400 cursor-pointer"
           >
             <Paperclip size={15} />
           </button>
@@ -756,25 +767,83 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
 
         <button
           type="button"
-          onClick={onToggleMic}
+          onPointerDown={() => {
+            holdTriggeredRef.current = false;
+            if (!voiceListening) {
+              holdTimerRef.current = window.setTimeout(() => {
+                holdTriggeredRef.current = true;
+                suppressNextClickRef.current = true;
+                onToggleMic();
+              }, 350);
+            }
+          }}
+          onPointerUp={() => {
+            if (holdTimerRef.current !== null) {
+              window.clearTimeout(holdTimerRef.current);
+              holdTimerRef.current = null;
+            }
+            if (holdTriggeredRef.current && voiceListening) {
+              suppressNextClickRef.current = true;
+              onToggleMic();
+            }
+            holdTriggeredRef.current = false;
+          }}
+          onPointerCancel={() => {
+            if (holdTimerRef.current !== null) {
+              window.clearTimeout(holdTimerRef.current);
+              holdTimerRef.current = null;
+            }
+            holdTriggeredRef.current = false;
+          }}
+          onClick={() => {
+            if (suppressNextClickRef.current) {
+              suppressNextClickRef.current = false;
+              return;
+            }
+            onToggleMic();
+          }}
           aria-label="Coding Studio Microphone"
           aria-pressed={voiceListening}
-          title={voiceListening ? 'Stop voice coding mic' : 'Start voice coding instruction'}
-          className={`cyber-3d-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${
+          title={voiceListening ? 'Tap to stop listening' : 'Tap or hold to speak'}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${
             voiceListening
-              ? 'cyber-3d-rose-active border-rose-500 bg-rose-500/20 text-rose-600 dark:text-rose-300'
+              ? 'border-rose-500 bg-rose-500/20 text-rose-600 dark:text-rose-300'
               : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-cyan-600 dark:text-cyan-400 hover:border-cyan-500/50'
           }`}
         >
           {voiceListening ? <MicOff size={16} /> : <Mic size={16} />}
         </button>
 
+        {onToggleVoiceCall && (
+          <button
+            type="button"
+            onClick={onToggleVoiceCall}
+            aria-label={callActive ? 'End Live Call' : 'Start Live Call'}
+            aria-pressed={callActive || callConnecting}
+            title={callActive ? `Live call (${callMins}:${callSecs}) — tap to end` : 'Start Live Call with coding agent'}
+            className={`flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition cursor-pointer ${
+              callActive
+                ? 'border-rose-500/60 bg-rose-500/20 text-rose-600 dark:text-rose-200'
+                : callConnecting
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-200'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-cyan-600 dark:text-cyan-300 hover:border-cyan-500/50'
+            }`}
+          >
+            {callActive ? <PhoneOff size={14} /> : <PhoneCall size={14} />}
+            <span className="hidden sm:inline">{callActive ? 'End' : callConnecting ? '...' : 'Call'}</span>
+          </button>
+        )}
+
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
           aria-label="Ask Coding AI"
-          placeholder="Ask, clone screenshot, upload XML/TXT/ZIP, or instruct workspace..."
-          className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-3 py-2 text-xs text-slate-900 dark:text-white outline-none placeholder:text-slate-500"
+          placeholder={
+            voiceListening
+              ? voicePartial || 'Listening...'
+              : 'Describe what to build, fix, or update...'
+          }
+          className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0d1424] px-3 py-2 text-xs font-sans text-slate-900 dark:text-white outline-none placeholder:text-slate-500"
         />
 
         {busy ? (
@@ -782,7 +851,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             type="button"
             onClick={onStopGeneration}
             aria-label="Stop AI response"
-            className="cyber-3d-btn cyber-3d-rose-active flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 cursor-pointer"
           >
             <Square size={14} />
           </button>
@@ -791,7 +860,7 @@ export const CodingAssistantPane: React.FC<CodingAssistantPaneProps> = ({
             type="submit"
             disabled={!input.trim() && referenceImages.length === 0}
             aria-label="Send coding instruction"
-            className="cyber-3d-btn cyber-3d-cyan-active flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/50 bg-cyan-500/20 text-cyan-700 dark:text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
           >
             <Send size={15} />
           </button>

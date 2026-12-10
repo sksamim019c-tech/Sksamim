@@ -1346,12 +1346,20 @@ async function startServer() {
   });
 
   app.post("/api/coding-studio/chat", async (req, res) => {
+    const wantsStream = req.body?.stream === true;
     try {
       const prompt = String(req.body?.prompt || "").trim().slice(0, 12_000);
       if (!prompt) {
         return res.status(400).json({ error: "Coding prompt is required." });
       }
       if (/who\s+(?:created|made|developed|built|owns)\s+you|tumhe\s+kisne\s+banaya|tomake\s+ke\s+baniyeche|creator\s+name|developer\s+name|owner\s+name/i.test(prompt)) {
+        if (wantsStream) {
+          res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          res.write(`${JSON.stringify({ type: "chunk", text: CREATOR_OWNER_RESPONSE })}\n`);
+          res.write(`${JSON.stringify({ type: "done", text: CREATOR_OWNER_RESPONSE, model: "identity" })}\n`);
+          return res.end();
+        }
         return res.json({ text: CREATOR_OWNER_RESPONSE, model: "identity" });
       }
       const apiKey = getGeminiApiKey();
@@ -1403,7 +1411,7 @@ async function startServer() {
       }
 
       const combinedPrompt = contextBlock
-        ? `[ACTIVE 3D CYBER CODING STUDIO WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
+        ? `[ACTIVE DARK MASK AI CODING STUDIO WORKSPACE]\n${contextBlock}\n\n[USER DEVELOPER REQUEST]\n${prompt}`
         : prompt;
       const userParts: any[] = [...imageParts, { text: combinedPrompt }];
       contents.push({ role: "user", parts: userParts });
@@ -1413,10 +1421,10 @@ async function startServer() {
         `Developer & Creator identity: ${CREATOR_OWNER_RESPONSE}`,
         "Senior engineering workflow:",
         "1. Coding mode discipline: Go straight to building when the request is clear — zero small talk, zero 'what would you like to do?' filler.",
-        "2. Plan first: Start with a concise 2-4 line specification listing the chosen stack and exact files you will create or update, then immediately emit the complete files.",
-        "3. Website & Web App defaults: Build responsive mobile-first layouts, accessible semantic HTML & ARIA labels, clean typography & spacing, dark + light theme support, subtle smooth CSS transitions, SEO meta tags (title + description), form validation, and explicit empty, loading, and error states. Craft original designs instead of generic boilerplate.",
-        "4. Real runnable code & tests: ALWAYS output complete, directly runnable FILE: blocks (never '...rest unchanged' placeholders). Whenever building a JS/Web/API app, also output a real unit/smoke test file (e.g. FILE: app.test.js) using assert.strictEqual / assert.ok assertions covering key functions.",
-        "5. Cross-file & config integrity: Ensure every import path, function name, DOM ID/selector, CSS class, and JSON key matches across all files. Never drop existing keys or touch secret files (.env, *.key, *.pem, credentials).",
+        "2. Plan first: Start with a crisp 2-4 line specification listing the chosen stack and exact files you will create or update, then immediately emit the complete files.",
+        "3. Website & Web App quality bar: Build responsive mobile-first layouts, accessible semantic HTML & ARIA labels, clean spacing & typography, light + dark theme toggle, subtle transitions, SEO meta tags (title + description), form validation, and clear loading, empty, and error states. Craft original designs instead of generic boilerplate.",
+        "4. Real runnable code & tests: ALWAYS output complete, directly runnable FILE: blocks (never '...rest unchanged' placeholders). Whenever building a JS/Web/API/Python app, also output a real unit/smoke test file (e.g. FILE: app.test.js) using assert.strictEqual / assert.ok assertions covering key functions.",
+        "5. Cross-file & config integrity: Ensure every import path, exported symbol, DOM ID/selector, CSS class, and JSON key matches across all files. Never drop existing keys or touch secret files (.env, *.key, *.pem, credentials).",
         "6. Image-to-Code: When screenshots are attached, faithfully reconstruct layout, colors, spacing, and responsiveness in clean HTML/CSS/JS.",
         "7. Honesty: Never claim tests or commands ran unless shown in workspace diagnostics or terminal logs.",
         "Language matching: Match English, Hindi, Hinglish, or Bengali concisely.",
@@ -1425,7 +1433,7 @@ async function startServer() {
         "- Delete files: DELETE_FILE: path/to/file.ext",
         "- Rename files: RENAME_FILE: old/path.ext -> new/path.ext",
         "- Install packages: INSTALL_PACKAGE: package-name",
-        "End with a brief plain-language summary of what you built and how to test it.",
+        "End with a short plain-language summary of what you built and how to verify it.",
       ].join("\n");
 
       const ai = new GoogleGenAI({
@@ -1434,6 +1442,67 @@ async function startServer() {
       });
 
       let lastErr: unknown = null;
+      if (wantsStream) {
+        res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("X-Accel-Buffering", "no");
+
+        let streamedAny = false;
+        for (const model of candidateModels) {
+          try {
+            const stream = await ai.models.generateContentStream({
+              model,
+              contents,
+              config: {
+                systemInstruction,
+                maxOutputTokens: 8192,
+              },
+            });
+            let fullText = "";
+            for await (const chunk of stream) {
+              const part = typeof chunk?.text === "string" ? chunk.text : "";
+              if (!part) continue;
+              streamedAny = true;
+              fullText += part;
+              if (!res.writableEnded) {
+                res.write(`${JSON.stringify({ type: "chunk", text: part })}\n`);
+              }
+            }
+            const cleanText = fullText.trim();
+            if (cleanText) {
+              if (!res.writableEnded) {
+                res.write(`${JSON.stringify({ type: "done", text: cleanText, model })}\n`);
+                res.end();
+              }
+              return;
+            }
+          } catch (err: any) {
+            lastErr = err;
+            const authErr = describeGoogleAuthError(err);
+            if (authErr) {
+              if (!res.writableEnded) {
+                res.write(`${JSON.stringify({ type: "error", error: authErr.message, code: authErr.code })}\n`);
+                res.end();
+              }
+              return;
+            }
+            if (streamedAny) {
+              if (!res.writableEnded) {
+                res.write(`${JSON.stringify({ type: "error", error: redactSecrets(String(err?.message || "Coding stream interrupted.")) })}\n`);
+                res.end();
+              }
+              return;
+            }
+          }
+        }
+        const errMsg = redactSecrets(String((lastErr as any)?.message || "Coding Studio model returned an empty response."));
+        if (!res.writableEnded) {
+          res.write(`${JSON.stringify({ type: "error", error: errMsg })}\n`);
+          res.end();
+        }
+        return;
+      }
+
       for (const model of candidateModels) {
         try {
           const response = await ai.models.generateContent({
@@ -1459,6 +1528,10 @@ async function startServer() {
       throw lastErr || new Error("Coding Studio model returned an empty response.");
     } catch (e: any) {
       logError(`CODING_STUDIO_CHAT_ERROR: ${redactSecrets(String(e?.message || e))}`);
+      if (wantsStream && res.headersSent && !res.writableEnded) {
+        res.write(`${JSON.stringify({ type: "error", error: redactSecrets(String(e?.message || "Coding Studio AI request failed.")) })}\n`);
+        return res.end();
+      }
       res.status(502).json({ error: redactSecrets(String(e?.message || "Coding Studio AI request failed.")) });
     }
   });

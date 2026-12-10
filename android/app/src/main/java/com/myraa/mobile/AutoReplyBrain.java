@@ -138,10 +138,97 @@ public final class AutoReplyBrain {
   private static final Map<String, Long> RECENT_SKIP_LOGS = new ConcurrentHashMap<>();
   private static final Map<String, List<Long>> UNKNOWN_FLOOD_TIMES = new ConcurrentHashMap<>();
   private static final Map<String, Boolean> SAVED_CONTACT_CACHE = new ConcurrentHashMap<>();
+  private static final class RecentMediaPayload {
+    final String base64;
+    final String mimeType;
+    final long savedAtMs;
+    RecentMediaPayload(String base64, String mimeType, long savedAtMs) {
+      this.base64 = base64;
+      this.mimeType = mimeType;
+      this.savedAtMs = savedAtMs;
+    }
+  }
+
+  private static final long RECENT_MEDIA_TTL_MS = 5L * 60L * 1000L;
+  private static final Map<String, RecentMediaPayload> RECENT_SENDER_MEDIA = new ConcurrentHashMap<>();
   private static final Pattern YT_VIDEO_ID_PATTERN = Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"");
   private static final Pattern DDG_UDDG_PATTERN = Pattern.compile("uddg=([^&\"'<>\\s]+)");
 
   private AutoReplyBrain() {}
+
+  private static void cacheRecentVisualMedia(String contactKey, String base64, String mimeType) {
+    if (contactKey == null || contactKey.isEmpty() || base64 == null || base64.trim().isEmpty()) return;
+    if (mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("audio/")) return;
+    long now = System.currentTimeMillis();
+    RECENT_SENDER_MEDIA.put(contactKey, new RecentMediaPayload(base64.trim(), mimeType == null ? "image/jpeg" : mimeType, now));
+    if (RECENT_SENDER_MEDIA.size() > 24) {
+      Iterator<Map.Entry<String, RecentMediaPayload>> it = RECENT_SENDER_MEDIA.entrySet().iterator();
+      while (it.hasNext()) {
+        Map.Entry<String, RecentMediaPayload> entry = it.next();
+        if ((now - entry.getValue().savedAtMs) > RECENT_MEDIA_TTL_MS) {
+          it.remove();
+        }
+      }
+    }
+  }
+
+  private static RecentMediaPayload resolveRecentVisualMedia(String contactKey) {
+    if (contactKey == null || contactKey.isEmpty()) return null;
+    RecentMediaPayload payload = RECENT_SENDER_MEDIA.get(contactKey);
+    if (payload == null) return null;
+    if ((System.currentTimeMillis() - payload.savedAtMs) > RECENT_MEDIA_TTL_MS) {
+      RECENT_SENDER_MEDIA.remove(contactKey);
+      return null;
+    }
+    return payload;
+  }
+
+  public static boolean asksForMediaDetails(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.toLowerCase(Locale.ROOT).trim();
+    return lower.contains("what is this")
+      || lower.contains("what is that")
+      || lower.contains("what's this")
+      || lower.contains("whats this")
+      || lower.contains("who is this")
+      || lower.contains("who's this")
+      || lower.contains("what does it say")
+      || lower.contains("what does this say")
+      || lower.contains("read this")
+      || lower.contains("explain")
+      || lower.contains("describe")
+      || lower.contains("detail")
+      || lower.contains("details")
+      || lower.contains("tell me about")
+      || lower.contains("what is in")
+      || lower.contains("what's in")
+      || lower.contains("kya hai")
+      || lower.contains("ye kya")
+      || lower.contains("yeh kya")
+      || lower.contains("iska matlab")
+      || lower.contains("kya likha")
+      || lower.contains("batao")
+      || lower.contains("samjhao")
+      || lower.contains("kaun hai")
+      || lower.contains("kon hai")
+      || lower.contains("eta ki")
+      || lower.contains("ki likha")
+      || lower.contains("ki ache")
+      || lower.contains("bishod")
+      || lower.contains("\u0915\u094d\u092f\u093e \u0939\u0948")
+      || lower.contains("\u0915\u094d\u092f\u093e \u0932\u093f\u0916\u093e")
+      || lower.contains("\u092c\u0924\u093e\u0913")
+      || lower.contains("\u0938\u092e\u091d\u093e\u0913")
+      || lower.contains("\u098f\u099f\u09be \u0995\u09bf")
+      || lower.contains("\u098f\u099f\u09be \u0995\u09c0")
+      || lower.contains("\u0995\u09bf \u09b2\u09c7\u0996\u09be")
+      || lower.contains("\u0648\u0634 \u0647\u0630\u0627")
+      || lower.contains("\u0645\u0627 \u0647\u0630\u0627")
+      || lower.contains("\u0627\u064a\u0634 \u0647\u0630\u0627")
+      || lower.contains("\u0627\u0634\u0631\u062d")
+      || lower.contains("\u062a\u0641\u0627\u0635\u064a\u0644")
+      || lower.contains("\u0645\u0627\u0630\u0627 \u064a\u0642\u0648\u0644");
+  }
 
   public static boolean isNotificationReplyEnabled(SharedPreferences prefs) {
     return prefs == null || prefs.getBoolean(KEY_NOTIFICATION_REPLY_ENABLED, true);
@@ -1495,12 +1582,43 @@ public final class AutoReplyBrain {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in DARK MASK AI Settings for WhatsApp auto-reply.");
     }
 
-    boolean hasAttachedImage = imageBase64 != null && !imageBase64.trim().isEmpty();
-    String effectiveIncomingText = (incomingText == null || incomingText.trim().isEmpty())
-      ? (hasAttachedImage ? "[Photo attached in chat]" : "")
-      : incomingText.trim();
-
+    String resolvedMediaBase64 = imageBase64 == null ? null : imageBase64.trim();
+    String resolvedMediaMime = imageMimeType == null ? "" : imageMimeType.trim().toLowerCase(Locale.ROOT);
+    int semiIdx = resolvedMediaMime.indexOf(';');
+    if (semiIdx > 0) resolvedMediaMime = resolvedMediaMime.substring(0, semiIdx).trim();
+    boolean hasAttachedImage = resolvedMediaBase64 != null && !resolvedMediaBase64.isEmpty();
     String contactKey = buildContactMemoryKey(sender, isGroup);
+
+    String rawIncomingTrimmed = incomingText == null ? "" : incomingText.trim();
+    if (!hasAttachedImage && !rawIncomingTrimmed.isEmpty() && asksForMediaDetails(rawIncomingTrimmed)) {
+      RecentMediaPayload cachedMedia = resolveRecentVisualMedia(contactKey);
+      if (cachedMedia != null) {
+        resolvedMediaBase64 = cachedMedia.base64;
+        resolvedMediaMime = cachedMedia.mimeType;
+        hasAttachedImage = true;
+      }
+    }
+
+    boolean isAudioMedia = hasAttachedImage && resolvedMediaMime.startsWith("audio/");
+    boolean isVideoMedia = hasAttachedImage && resolvedMediaMime.startsWith("video/");
+    String lowerIncomingMedia = rawIncomingTrimmed.toLowerCase(Locale.ROOT);
+    boolean isStickerOrGifMedia = hasAttachedImage && !isAudioMedia && (
+      resolvedMediaMime.contains("webp")
+      || resolvedMediaMime.contains("gif")
+      || isVideoMedia
+      || lowerIncomingMedia.contains("sticker")
+      || lowerIncomingMedia.contains("gif")
+    );
+    if (hasAttachedImage && !isAudioMedia) {
+      cacheRecentVisualMedia(contactKey, resolvedMediaBase64, resolvedMediaMime.isEmpty() ? "image/jpeg" : resolvedMediaMime);
+    }
+
+    String defaultMediaLabel = isAudioMedia
+      ? "[Voice note attached in chat]"
+      : (isStickerOrGifMedia ? "[Sticker/GIF attached in chat]" : "[Photo attached in chat]");
+    String effectiveIncomingText = rawIncomingTrimmed.isEmpty()
+      ? (hasAttachedImage ? defaultMediaLabel : "")
+      : rawIncomingTrimmed;
     String senderTone = isAdaptiveToneEnabled(prefs) ? detectSenderTone(effectiveIncomingText) : "neutral";
 
     List<JSONObject> history = SENDER_CONTEXT.get(contactKey);
@@ -1568,18 +1686,46 @@ public final class AutoReplyBrain {
     int minWords = wordBounds[0];
     int maxWords = wordBounds[1];
     int targetTokens = wordBounds[2];
+    boolean asksDetailsForMedia = hasAttachedImage && !isAudioMedia && asksForMediaDetails(effectiveIncomingText);
+    if (isAudioMedia) {
+      if ("short".equals(replyLengthSetting)) {
+        minWords = 2;
+        maxWords = 45;
+      } else if ("detailed".equals(replyLengthSetting)) {
+        minWords = 6;
+        maxWords = 165;
+      } else {
+        minWords = 2;
+        maxWords = 110;
+      }
+      targetTokens = Math.max(targetTokens, 384);
+    } else if (asksDetailsForMedia) {
+      if ("short".equals(replyLengthSetting)) {
+        minWords = 10;
+        maxWords = 75;
+      } else {
+        minWords = 18;
+        maxWords = 180;
+      }
+      targetTokens = Math.max(targetTokens, 440);
+    } else if (hasAttachedImage) {
+      maxWords = Math.max(maxWords, 20);
+      targetTokens = Math.max(targetTokens, 160);
+    }
 
     String langDisplay = getLanguageDirectiveLabel(detectedLang);
     String strictTurnLanguageRule;
     if (langOverride != null) {
       strictTurnLanguageRule = "Reply ONLY in " + langOverride + ".";
+    } else if (isAudioMedia && languageAutoDetect) {
+      strictTurnLanguageRule = "Listen closely to the spoken language in the attached voice note and reply ONLY in that exact same language and script (Bengali, Hindi, Hinglish, English, Arabic, etc.) matching the speaker naturally. NEVER translate or switch languages unless asked.";
     } else {
       strictTurnLanguageRule = "Reply ONLY in " + langDisplay + ". NEVER mix another language or switch to Hindi/Bengali unless the sender used it in their last message.";
     }
 
     String toneDirective;
     boolean moodMirrorActive = "mirror".equals(personalityMode) || isAdaptiveToneEnabled(prefs);
-    boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && (wordBounds[3] == 1 || GeminiAccess.isVerboseConversationMessage(effectiveIncomingText));
+    boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && (wordBounds[3] == 1 || isAudioMedia || asksDetailsForMedia || GeminiAccess.isVerboseConversationMessage(effectiveIncomingText));
     if ("rude".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
         ? "TONE ADAPTATION (RUDE SENDER): Reply firmly like a real sharp friend who doesn't get walked over—concise, confident, not robotic or preachy."
@@ -1630,7 +1776,16 @@ public final class AutoReplyBrain {
     String mediaContextNote = "";
     boolean useGoogleSearch = false;
     if (hasAttachedImage) {
-      mediaContextNote = "\n[PHOTO ATTACHED IN CHAT]: Look closely at the visible photo and reply naturally reacting to what is shown (plus any caption). NEVER invent unseen facts or send any URL.";
+      if (isAudioMedia) {
+        mediaContextNote = "\n[VOICE NOTE AUDIO ATTACHED]: Listen carefully to what is spoken in the attached WhatsApp voice note and reply naturally to it in the exact same spoken language and tone, just like a real friend texting back.";
+      } else if (isStickerOrGifMedia) {
+        mediaContextNote = "\n[STICKER OR GIF ATTACHED IN CHAT]: Look closely at the visual sticker or GIF (its character, expression, gesture, emotion, humor, or any visible text) and reply naturally to what it shows"
+          + (asksDetailsForMedia ? ". The sender asked what it is or for details—explain clearly and in detail what is shown without cutting short." : " (plus any caption). NEVER invent unseen facts.");
+      } else {
+        mediaContextNote = "\n[PHOTO ATTACHED IN CHAT]: Look closely at the visible photo"
+          + (asksDetailsForMedia ? " and explain clearly and in detail what it shows (subjects, scene, any visible text, and context) to answer the sender's question thoroughly." : " and reply naturally reacting to what is shown (plus any caption).")
+          + " NEVER invent unseen facts or send any URL.";
+      }
     } else if (bareMediaPlaceholder) {
       String lowerMedia = effectiveIncomingText.toLowerCase(Locale.ROOT);
       if (lowerMedia.contains("sticker") || lowerMedia.contains("gif")) {
@@ -1674,6 +1829,10 @@ public final class AutoReplyBrain {
     String lengthRule;
     if (bareMediaPlaceholder || stopAiAsked) {
       lengthRule = "STRICT WORD COUNT: Output strictly 2 to 8 words. Zero filler questions.";
+    } else if (isAudioMedia) {
+      lengthRule = "VOICE NOTE REPLY LENGTH: Match what the speaker said naturally like a real friend—brief (1 crisp line) if they sent a quick remark, or a clear helpful reply up to " + maxWords + " words if they asked a question or shared details.";
+    } else if (asksDetailsForMedia) {
+      lengthRule = "DETAILED VISUAL EXPLANATION: Explain clearly and in detail (" + minWords + " to " + maxWords + " words) everything shown in the photo/sticker/GIF without skipping key details.";
     } else if (hasMediaUrlResult) {
       lengthRule = "REPLY COMPLETENESS: Give 1 brief natural line plus the exact verified URL in ONE message.";
     } else if (minWords >= 30) {
@@ -1749,12 +1908,16 @@ public final class AutoReplyBrain {
 
     int maxTokens = hasMediaUrlResult
       ? Math.max(targetTokens, 220)
-      : (("technical".equals(smartIntent) || "business".equals(smartIntent) || verboseMessage)
-        ? Math.max(targetTokens, 360)
-        : targetTokens);
+      : (isAudioMedia
+        ? Math.max(targetTokens, 384)
+        : (asksDetailsForMedia
+          ? Math.max(targetTokens, 440)
+          : (("technical".equals(smartIntent) || "business".equals(smartIntent) || verboseMessage)
+            ? Math.max(targetTokens, 360)
+            : targetTokens)));
 
     String rawReply = hasAttachedImage
-      ? GEMINI.generateReplyWithImage(key, candidates, systemInstruction, contents, imageBase64, imageMimeType, maxTokens, useGoogleSearch, null)
+      ? GEMINI.generateReplyWithMedia(key, candidates, systemInstruction, contents, resolvedMediaBase64, resolvedMediaMime, maxTokens, useGoogleSearch, null)
       : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply && !verboseMessage, null);
     String reply = cleanOutgoingReply(rawReply);
     if (reply.isEmpty()) {
@@ -1780,9 +1943,14 @@ public final class AutoReplyBrain {
       reply = trimCleanlyAtSentenceBoundary(reply, minWords, maxWords);
     }
 
-    String memoryTurnLabel = hasAttachedImage && !effectiveIncomingText.startsWith("[Photo")
-      ? "[Photo] " + effectiveIncomingText
-      : effectiveIncomingText;
+    String memoryTurnLabel = effectiveIncomingText;
+    if (isAudioMedia && !effectiveIncomingText.startsWith("[Voice")) {
+      memoryTurnLabel = "[Voice note] " + effectiveIncomingText;
+    } else if (isStickerOrGifMedia && !effectiveIncomingText.startsWith("[Sticker")) {
+      memoryTurnLabel = "[Sticker/GIF] " + effectiveIncomingText;
+    } else if (hasAttachedImage && !isAudioMedia && !isStickerOrGifMedia && !effectiveIncomingText.startsWith("[Photo")) {
+      memoryTurnLabel = "[Photo] " + effectiveIncomingText;
+    }
     synchronized (history) {
       history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", memoryTurnLabel))));
       history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));

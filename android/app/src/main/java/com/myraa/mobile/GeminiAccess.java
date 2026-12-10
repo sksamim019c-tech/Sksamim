@@ -462,10 +462,30 @@ public final class GeminiAccess {
       int maxOutputTokens,
       boolean enableGoogleSearch,
       ConnectionObserver observer) throws Exception {
-    if (imageBase64 == null || imageBase64.trim().isEmpty()) {
+    return generateReplyWithMedia(
+      key, candidateModels, systemInstruction, contents,
+      imageBase64, imageMimeType, maxOutputTokens, enableGoogleSearch, observer);
+  }
+
+  /** Generate a multimodal reply attaching inline image, audio (voice note), sticker/GIF, or video media to the latest user turn. */
+  public String generateReplyWithMedia(
+      String key,
+      List<String> candidateModels,
+      String systemInstruction,
+      JSONArray contents,
+      String mediaBase64,
+      String mediaMimeType,
+      int maxOutputTokens,
+      boolean enableGoogleSearch,
+      ConnectionObserver observer) throws Exception {
+    if (mediaBase64 == null || mediaBase64.trim().isEmpty()) {
       return generateReply(key, candidateModels, systemInstruction, contents, maxOutputTokens, enableGoogleSearch, observer);
     }
-    String cleanMime = (imageMimeType != null && imageMimeType.startsWith("image/")) ? imageMimeType : "image/jpeg";
+    String rawMime = mediaMimeType == null ? "" : mediaMimeType.trim().toLowerCase(Locale.ROOT);
+    int semi = rawMime.indexOf(';');
+    if (semi > 0) rawMime = rawMime.substring(0, semi).trim();
+    boolean supportedMime = rawMime.startsWith("image/") || rawMime.startsWith("audio/") || rawMime.startsWith("video/");
+    String cleanMime = supportedMime ? rawMime : "image/jpeg";
     JSONArray patched = new JSONArray();
     int len = contents != null ? contents.length() : 0;
     for (int i = 0; i < len; i++) {
@@ -477,17 +497,20 @@ public final class GeminiAccess {
         if (parts == null) parts = new JSONArray();
         parts.put(new JSONObject().put("inlineData", new JSONObject()
           .put("mimeType", cleanMime)
-          .put("data", imageBase64.trim())));
+          .put("data", mediaBase64.trim())));
         copy.put("parts", parts);
       }
       patched.put(copy);
     }
     if (patched.length() == 0) {
+      String promptText = cleanMime.startsWith("audio/")
+        ? "Listen carefully to this voice note and reply naturally in the same language."
+        : "Describe and reply naturally to this media.";
       JSONArray parts = new JSONArray()
-        .put(new JSONObject().put("text", "Describe and reply naturally to this image."))
+        .put(new JSONObject().put("text", promptText))
         .put(new JSONObject().put("inlineData", new JSONObject()
           .put("mimeType", cleanMime)
-          .put("data", imageBase64.trim())));
+          .put("data", mediaBase64.trim())));
       patched.put(new JSONObject().put("role", "user").put("parts", parts));
     }
     return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, true, observer);

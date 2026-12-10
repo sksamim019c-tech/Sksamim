@@ -177,6 +177,88 @@ export function extractProposedFilePatches(
   return patches;
 }
 
+export interface StreamingActiveFile {
+  path: string;
+  language: LanguageId;
+  content: string;
+  lineCount: number;
+}
+
+export interface StreamingFilesProgress {
+  completedPatches: ProposedFilePatch[];
+  activeFile: StreamingActiveFile | null;
+}
+
+/**
+ * Parses partially streamed assistant markdown to extract:
+ * - all completed FILE: blocks so far
+ * - the currently open/writing FILE: block (unclosed ``` fence) for live CodeMirror streaming.
+ */
+export function parseStreamingFilesProgress(
+  partialText: string,
+  fallbackActivePath: string | null = null,
+): StreamingFilesProgress {
+  const completedPatches = extractProposedFilePatches(partialText, null);
+  let activeFile: StreamingActiveFile | null = null;
+
+  const openFilePattern =
+    /(?:^|\n)(?:\*\*|###?\s*)?(?:FILE|File|Path)\s*:\s*`?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)`?\*{0,2}\s*\n+```([A-Za-z0-9+-]*)\n/g;
+  let lastOpen: RegExpExecArray | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = openFilePattern.exec(partialText)) !== null) {
+    lastOpen = m;
+  }
+
+  if (lastOpen) {
+    const codeStart = lastOpen.index + lastOpen[0].length;
+    const remainder = partialText.slice(codeStart);
+    const hasClosed = /(?:^|\n)```(?:\s|$)/.test(remainder);
+    if (!hasClosed) {
+      try {
+        const safePath = normalizeVirtualPath(lastOpen[1]);
+        if (safePath) {
+          const content = remainder;
+          const lineCount = content ? content.split('\n').length : 1;
+          activeFile = {
+            path: safePath,
+            language: mapFenceToLanguage(lastOpen[2] || '', safePath),
+            content,
+            lineCount,
+          };
+        }
+      } catch {
+        /* ignore incomplete/invalid path */
+      }
+    }
+  } else if (fallbackActivePath) {
+    const bareFencePattern = /```([A-Za-z0-9+-]*)\n/g;
+    let openCount = 0;
+    let firstLang = '';
+    let firstEnd = -1;
+    while ((m = bareFencePattern.exec(partialText)) !== null) {
+      openCount += 1;
+      if (openCount === 1) {
+        firstLang = m[1] || '';
+        firstEnd = m.index + m[0].length;
+      }
+    }
+    if (openCount === 1 && firstEnd >= 0) {
+      const remainder = partialText.slice(firstEnd);
+      if (!/(?:^|\n)```(?:\s|$)/.test(remainder)) {
+        const lineCount = remainder ? remainder.split('\n').length : 1;
+        activeFile = {
+          path: fallbackActivePath,
+          language: mapFenceToLanguage(firstLang, fallbackActivePath),
+          content: remainder,
+          lineCount,
+        };
+      }
+    }
+  }
+
+  return { completedPatches, activeFile };
+}
+
 export interface WorkspaceOperations {
   patches: ProposedFilePatch[];
   deletes: string[];
@@ -597,15 +679,74 @@ export async function requestCodingAssistant(params: {
       model: params.model,
       language: params.language,
       images: (params.images || []).slice(0, 4),
+      stream: Boolean(params.onChunk),
     }),
   });
 
-  const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const payload = await res.json().catch(() => ({}));
     throw new Error(payload?.error || `Coding Assistant failed (HTTP ${res.status}).`);
   }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (params.onChunk && contentType.includes('ndjson') && res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let finalText = '';
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let ev: any;
+      try {
+        ev = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (ev?.type === 'chunk' && typeof ev.text === 'string') {
+        accumulated += ev.text;
+        params.onChunk?.(accumulated);
+      } else if (ev?.type === 'done' && typeof ev.text === 'string') {
+        finalText = ev.text;
+      } else if (ev?.type === 'error') {
+        throw new Error(ev.error || 'Coding Assistant stream failed.');
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        handleLine(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf('\n');
+      }
+    }
+    if (buffer.trim()) {
+      handleLine(buffer);
+    }
+
+    const resolved = (finalText || accumulated).trim();
+    if (!resolved) {
+      throw new Error('Coding Assistant stream ended with empty output.');
+    }
+    return {
+      text: resolved,
+      viaNative: false,
+    };
+  }
+
+  const payload = await res.json().catch(() => ({}));
+  const text = String(payload.text || '').trim();
+  if (text && params.onChunk) {
+    params.onChunk(text);
+  }
   return {
-    text: String(payload.text || '').trim(),
+    text,
     viaNative: false,
   };
 }

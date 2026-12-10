@@ -169,6 +169,7 @@ test('Total redesign & real Termux + WebView file upload integrations pass invar
     'utf8',
   );
   const terminalSource = fs.readFileSync(path.resolve('src/mobile/coding/TerminalPane.tsx'), 'utf8');
+  const assistantSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingAssistantPane.tsx'), 'utf8');
   const cssSource = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
   const studioSource = fs.readFileSync(path.resolve('src/mobile/coding/CodingStudio.tsx'), 'utf8');
 
@@ -180,13 +181,12 @@ test('Total redesign & real Termux + WebView file upload integrations pass invar
   assert.ok(mainJava.includes('runTermuxShellCommand'));
   assert.ok(mainJava.includes('com.termux.RUN_COMMAND'));
 
-  // Unified cyber TERMUX workstation controls & compositor-safe animations
-  assert.ok(terminalSource.includes('cyber-mic-core-btn'));
-  assert.ok(terminalSource.includes('CALL AI'));
-  assert.ok(terminalSource.includes('onTriggerFileUpload'));
+  // Unified CodingAssistantPane voice/call/upload controls & TerminalPane compositor progress bars
+  assert.ok(assistantSource.includes('Coding Studio Microphone'));
+  assert.ok(assistantSource.includes('onToggleVoiceCall'));
+  assert.ok(assistantSource.includes('onAttachUploadFiles'));
   assert.ok(terminalSource.includes('role="switch"'));
   assert.ok(terminalSource.includes('cyber-progress-bar-fill'));
-  assert.ok(terminalSource.includes('scaleY('));
   assert.ok(terminalSource.includes('scaleX('));
   assert.ok(cssSource.includes('cyber-glass-workstation'));
   assert.ok(cssSource.includes('cyber-wave-bar'));

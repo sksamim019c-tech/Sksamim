@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   BookmarkPlus,
   Check,
+  ChevronRight,
   Copy,
   Cpu,
   Download,
@@ -10,21 +12,15 @@ import {
   History,
   KeyRound,
   Maximize2,
-  Mic,
-  MicOff,
   Minimize2,
   Package,
-  PhoneCall,
-  PhoneOff,
   Play,
-  Plus,
   Search,
   ShieldCheck,
   Sparkles,
   Square,
   Terminal,
   Trash2,
-  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -50,6 +46,118 @@ import type {
   TerminalInstallRecord,
 } from './types';
 
+export type TerminalSubTab = 'shell' | 'history' | 'toolchains' | 'api';
+
+export interface TerminalCommandGroup {
+  id: string;
+  inputEntry?: TerminalEntry;
+  entries: TerminalEntry[];
+  command: string;
+  isTestRun: boolean;
+}
+
+export interface TestRunSummary {
+  passed: number;
+  failed: number;
+  total: number;
+  exitCode: number | null;
+  status: 'passed' | 'failed' | 'running';
+  headline: string;
+}
+
+export function groupTerminalEntries(entries: TerminalEntry[]): TerminalCommandGroup[] {
+  const groups: TerminalCommandGroup[] = [];
+  let current: TerminalCommandGroup | null = null;
+
+  for (const entry of entries) {
+    if (entry.kind === 'input') {
+      const cmd = entry.text.trim();
+      current = {
+        id: entry.id,
+        inputEntry: entry,
+        entries: [],
+        command: cmd,
+        isTestRun: /^(?:test|npm\s+test|pytest|vitest|node\s+--test)\b/i.test(cmd),
+      };
+      groups.push(current);
+      continue;
+    }
+    if (!current) {
+      current = {
+        id: entry.id,
+        entries: [],
+        command: entry.command || '',
+        isTestRun: /^(?:test|npm\s+test|pytest|vitest|node\s+--test)\b/i.test((entry.command || '').trim()),
+      };
+      groups.push(current);
+    }
+    current.entries.push(entry);
+  }
+
+  return groups;
+}
+
+export function parseTestRunSummary(group: TerminalCommandGroup, running = false): TestRunSummary {
+  const combined = group.entries.map((e) => e.text).join('\n');
+  const hasRunningEntry = running || group.entries.some((e) => e.status === 'running');
+  let passed = 0;
+  let failed = 0;
+  let matchedExplicit = false;
+
+  const summaryMatch = combined.match(/Test summary:\s*(\d+)\s*passed,\s*(\d+)\s*failed/i);
+  if (summaryMatch) {
+    passed = Number(summaryMatch[1]);
+    failed = Number(summaryMatch[2]);
+    matchedExplicit = true;
+  } else {
+    const passMatch = combined.match(/\b(\d+)\s+(?:passed|passing)\b/i);
+    const failMatch = combined.match(/\b(\d+)\s+(?:failed|failing)\b/i);
+    if (passMatch || failMatch) {
+      passed = passMatch ? Number(passMatch[1]) : 0;
+      failed = failMatch ? Number(failMatch[1]) : 0;
+      matchedExplicit = true;
+    }
+  }
+
+  const exitEntry = [...group.entries].reverse().find((e) => typeof e.exitCode === 'number');
+  const exitCode = exitEntry?.exitCode ?? null;
+  const hasStderr = group.entries.some((e) => e.kind === 'stderr');
+
+  if (hasRunningEntry) {
+    return {
+      passed,
+      failed,
+      total: passed + failed,
+      exitCode,
+      status: 'running',
+      headline: 'Running tests...',
+    };
+  }
+
+  const didFail = failed > 0 || (exitCode !== null && exitCode !== 0) || hasStderr;
+  if (didFail) {
+    return {
+      passed,
+      failed: Math.max(failed, matchedExplicit ? failed : 1),
+      total: passed + Math.max(failed, matchedExplicit ? failed : 1),
+      exitCode,
+      status: 'failed',
+      headline: matchedExplicit
+        ? `${passed} passed, ${failed} failed`
+        : 'Test run failed — expand details or click Fix',
+    };
+  }
+
+  return {
+    passed,
+    failed: 0,
+    total: passed,
+    exitCode,
+    status: 'passed',
+    headline: matchedExplicit ? `${passed} passed, 0 failed` : 'All checks passed',
+  };
+}
+
 interface TerminalPaneProps {
   project?: StudioProject;
   projectName: string;
@@ -58,6 +166,8 @@ interface TerminalPaneProps {
   commandHistory: string[];
   running: boolean;
   isMaximized?: boolean;
+  externalSubTab?: TerminalSubTab;
+  onChangeSubTab?: (tab: TerminalSubTab) => void;
   onToggleMaximize?: () => void;
   onMinimize?: () => void;
   onRunCommand: (cmd: string) => void;
@@ -98,16 +208,6 @@ interface TerminalPaneProps {
   onCloseSession?: (id: string) => void;
 }
 
-type TerminalSubTab = 'shell' | 'history' | 'toolchains' | 'api';
-
-const WAVE_OFFSETS = [0.35, 0.55, 0.85, 0.6, 0.95, 0.7, 1.0, 0.8, 0.9, 0.65, 0.82, 0.5, 0.72, 0.4];
-
-function formatDurationCompact(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
 export const TerminalPane: React.FC<TerminalPaneProps> = ({
   project,
   projectName,
@@ -116,6 +216,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   commandHistory,
   running,
   isMaximized,
+  externalSubTab,
+  onChangeSubTab,
   onToggleMaximize,
   onMinimize,
   onRunCommand,
@@ -130,15 +232,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   downloads = [],
   installHistory = [],
   declaredTermuxPackages = [],
-  terminalMicActive = false,
-  voiceLevel = 0,
-  voicePartial = '',
-  voiceSpeaking = false,
-  onToggleTerminalVoice,
-  callState = 'disconnected',
-  callSeconds = 0,
-  onToggleVoiceCall,
-  onTriggerFileUpload,
   hostEnv = null,
   termuxDiagnostics = null,
   onRequestTermuxPermission,
@@ -148,16 +241,26 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onLaunchTermux,
   savedCommands = [],
   onSaveCommand,
-  onDeleteSavedCommand,
   sessions = [],
   activeSessionId = '',
   onSelectSession,
-  onNewSession,
   onCloseSession,
 }) => {
   const [input, setInput] = useState('');
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
-  const [subTab, setSubTab] = useState<TerminalSubTab>('shell');
+  const [internalSubTab, setInternalSubTab] = useState<TerminalSubTab>('shell');
+  const subTab = externalSubTab ?? internalSubTab;
+  const setSubTab = (tab: TerminalSubTab) => {
+    setInternalSubTab(tab);
+    onChangeSubTab?.(tab);
+  };
+  const [dismissedSetupChecklist, setDismissedSetupChecklist] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('darkmask_termux_setup_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [explainingId, setExplainingId] = useState<string | null>(null);
   const [fixingId, setFixingId] = useState<string | null>(null);
   const [copiedSetupCmd, setCopiedSetupCmd] = useState(false);
@@ -185,7 +288,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (subTab === 'shell') {
@@ -321,14 +423,25 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     [digestInput],
   );
 
-  const callActive = callState === 'listening' || callState === 'speaking';
-  const callConnecting = callState === 'connecting';
+  const groupedEntries = useMemo(() => groupTerminalEntries(entries), [entries]);
+  const olderGroups = groupedEntries.length > 1 ? groupedEntries.slice(0, -1) : [];
+  const latestGroup = groupedEntries.length > 0 ? groupedEntries[groupedEntries.length - 1] : null;
+  const latestTestSummary = useMemo(
+    () => (latestGroup?.isTestRun ? parseTestRunSummary(latestGroup, running) : null),
+    [latestGroup, running],
+  );
 
   const effectiveSavedCommands = savedCommands.length > 0 ? savedCommands : localSavedCommands;
   const effectiveConnectionStatus =
     hostEnv?.hostMode === 'termux-host'
       ? 'connected'
       : termuxDiagnostics?.connectionStatus || 'unavailable';
+
+  const showAndroidSetupChecklist =
+    subTab === 'shell' &&
+    termuxDiagnostics?.environment === 'android-apk' &&
+    effectiveConnectionStatus !== 'connected' &&
+    !dismissedSetupChecklist;
 
   const handleSaveCurrentCommand = () => {
     const candidate = (input.trim() || commandHistory[commandHistory.length - 1] || '').trim();
@@ -344,60 +457,122 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     });
   };
 
+  const renderTerminalEntry = (entry: TerminalEntry) => (
+    <div key={entry.id} className="space-y-1">
+      {entry.kind === 'input' ? (
+        <div className="whitespace-pre-wrap break-words font-mono">
+          <span className="text-emerald-400 font-semibold">
+            {formatTermuxPromptPath(slug, entry.cwd ?? cwd)}
+          </span>{' '}
+          <span className="text-cyan-400 font-bold">$</span>{' '}
+          <span className="text-white">{entry.text}</span>
+        </div>
+      ) : (
+        <pre
+          className={`whitespace-pre-wrap break-words font-mono ${
+            entry.kind === 'stderr'
+              ? 'text-rose-400'
+              : entry.kind === 'success'
+                ? 'text-emerald-400'
+                : entry.kind === 'info'
+                  ? 'text-cyan-300/90'
+                  : 'text-slate-200'
+          }`}
+        >
+          {entry.text}
+        </pre>
+      )}
+
+      {(typeof entry.exitCode === 'number' || entry.status === 'running') && entry.kind !== 'input' && (
+        <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-500">
+          <span
+            className={
+              entry.status === 'running'
+                ? 'text-amber-300'
+                : entry.exitCode === 0
+                  ? 'text-emerald-400/80'
+                  : 'text-rose-400/90'
+            }
+          >
+            {entry.status === 'running'
+              ? '[running...]'
+              : `[exit ${entry.exitCode}${typeof entry.durationMs === 'number' ? ` · ${entry.durationMs}ms` : ''}]`}
+          </span>
+        </div>
+      )}
+
+      {entry.kind === 'stderr' && (onExplainError || onApplyErrorFix) && (
+        <div className="flex flex-wrap items-center gap-1.5 font-sans">
+          {onExplainError && (
+            <button
+              type="button"
+              disabled={explainingId === entry.id}
+              onClick={async (e) => {
+                e.stopPropagation();
+                setExplainingId(entry.id);
+                try {
+                  await onExplainError(entry);
+                } finally {
+                  setExplainingId(null);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles size={11} />
+              <span>{explainingId === entry.id ? 'Diagnosing...' : 'Diagnose error'}</span>
+            </button>
+          )}
+          {onApplyErrorFix && (
+            <button
+              type="button"
+              disabled={fixingId === entry.id}
+              onClick={async (e) => {
+                e.stopPropagation();
+                setFixingId(entry.id);
+                try {
+                  await onApplyErrorFix(entry);
+                } finally {
+                  setFixingId(null);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap"
+            >
+              <Wrench size={11} />
+              <span>{fixingId === entry.id ? 'Applying...' : 'Apply fix'}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#000000] text-slate-100 font-sans select-text">
-      {/* Termux Title & Connection Status Bar */}
-      <div className="flex items-center justify-between gap-3 border-b border-cyan-500/25 bg-[#05080e] px-3 py-2 shrink-0">
+      {/* Clean Terminal Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-cyan-500/25 bg-[#05080e] px-3 py-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 text-cyan-300 shrink-0">
-            <Terminal size={15} />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-400/45 bg-cyan-500/15 text-cyan-300 shrink-0">
+            <Terminal size={14} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="font-sans text-xs sm:text-sm font-semibold text-cyan-100 whitespace-nowrap">
-                Termux
+                Terminal
               </span>
-              <button
-                type="button"
-                onClick={() => setSubTab('api')}
-                title="Open Termux setup wizard"
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer shrink-0 ${
-                  effectiveConnectionStatus === 'connected'
-                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                    : effectiveConnectionStatus === 'needs-setup'
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                      : 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    effectiveConnectionStatus === 'connected'
-                      ? 'bg-emerald-400'
-                      : effectiveConnectionStatus === 'needs-setup'
-                        ? 'bg-amber-400'
-                        : 'bg-rose-400'
-                  }`}
-                />
-                <span>
-                  {effectiveConnectionStatus === 'connected'
-                    ? 'Connected'
-                    : effectiveConnectionStatus === 'needs-setup'
-                      ? 'Setup needed'
-                      : 'Not linked'}
-                </span>
-              </button>
               <span className="hidden sm:inline font-mono text-[11px] text-emerald-400 truncate max-w-[170px]">
                 {promptPath}
               </span>
             </div>
             <div className="text-[11px] text-slate-400 truncate">
               {hostEnv?.hostMode === 'termux-host'
-                ? 'Native Termux host shell'
+                ? 'Termux connected'
                 : termuxDiagnostics?.environment === 'android-apk'
-                  ? `Android APK bridge · Termux ${termuxDiagnostics.termuxInstalled ? 'installed' : 'missing'}`
+                  ? effectiveConnectionStatus === 'connected'
+                    ? 'Android Termux connected'
+                    : 'Local workspace shell'
                   : detectedRuntimes.length > 0
-                    ? detectedRuntimes.slice(0, 4).join(' · ')
-                    : 'Linux shell + native Termux bridge'}
+                    ? detectedRuntimes.slice(0, 3).join(' · ')
+                    : 'Local shell'}
             </div>
           </div>
         </div>
@@ -410,25 +585,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               aria-checked={aiMode}
               onClick={onToggleAiMode}
               title={aiMode ? 'AI Natural Command Mode Active' : 'Raw Linux Shell Mode'}
-              className="cyber-3d-btn inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-[#09101d] px-2 text-[10px] font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-[#09101d] px-2 text-[11px] font-medium text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
             >
               <span className={aiMode ? 'text-cyan-300' : 'text-slate-400'}>
                 {aiMode ? 'AI Auto' : 'Shell'}
-              </span>
-              <span
-                className={`cyber-switch-track border ${
-                  aiMode
-                    ? 'border-cyan-400/60 bg-cyan-500/30'
-                    : 'border-white/20 bg-slate-800'
-                }`}
-              >
-                <span
-                  className="cyber-switch-thumb"
-                  style={{
-                    transform: aiMode ? 'translateX(18px)' : 'translateX(0px)',
-                    backgroundColor: aiMode ? '#22d3ee' : '#94a3b8',
-                  }}
-                />
               </span>
             </button>
           )}
@@ -437,7 +597,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               type="button"
               onClick={onStopExecution}
-              className="cyber-3d-btn cyber-3d-rose-active inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 text-[10px] font-bold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 text-[11px] font-semibold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Square size={10} />
               <span>Stop</span>
@@ -447,20 +607,21 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <button
             type="button"
             onClick={onClearTerminal}
-            title="Clear TERMUX"
-            aria-label="Clear TERMUX"
-            className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0a0f18] text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer shrink-0"
+            title="Clear terminal output"
+            aria-label="Clear terminal"
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-white/15 bg-[#0a0f18] px-2.5 text-[11px] font-medium text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer shrink-0"
           >
-            <Trash2 size={13} />
+            <Trash2 size={12} />
+            <span>Clear</span>
           </button>
 
           {onToggleMaximize && (
             <button
               type="button"
               onClick={onToggleMaximize}
-              title={isMaximized ? 'Restore TERMUX' : 'Maximize TERMUX'}
-              aria-label={isMaximized ? 'Restore TERMUX' : 'Maximize TERMUX'}
-              className="cyber-3d-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0a0f18] text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer shrink-0"
+              title={isMaximized ? 'Restore terminal' : 'Maximize terminal'}
+              aria-label={isMaximized ? 'Restore terminal' : 'Maximize terminal'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0a0f18] text-slate-300 hover:border-cyan-400/50 hover:text-white cursor-pointer shrink-0"
             >
               {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
@@ -470,8 +631,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               type="button"
               onClick={onMinimize}
-              title="Hide TERMUX panel"
-              className="cyber-3d-btn inline-flex min-h-[34px] items-center rounded-lg border border-white/15 bg-[#0a0f18] px-2 text-[10px] font-semibold text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+              title="Hide terminal panel"
+              className="inline-flex min-h-[32px] items-center rounded-lg border border-white/15 bg-[#0a0f18] px-2 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
             >
               Hide
             </button>
@@ -479,15 +640,15 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       </div>
 
-      {/* Multi-Session Bash Tabs + Segmented Views */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 bg-[#04060a] px-2.5 py-1 text-[10px] shrink-0">
-        <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+      {/* Multi-Session Tabs (only rendered when user opened multiple sessions) */}
+      {sessions.length > 1 && subTab === 'shell' && (
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-white/10 bg-[#04060a] px-2.5 py-1 text-[11px] shrink-0">
           {sessions.map((s) => {
             const isActive = s.id === activeSessionId;
             return (
               <div
                 key={s.id}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 shrink-0 transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 shrink-0 transition-colors ${
                   isActive
                     ? 'border-cyan-400/65 bg-cyan-500/15 text-cyan-100'
                     : 'border-white/10 bg-[#0a0d14] text-slate-400 hover:text-slate-200'
@@ -499,7 +660,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                     onSelectSession?.(s.id);
                     setSubTab('shell');
                   }}
-                  className="inline-flex items-center gap-1.5 cursor-pointer font-semibold whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 cursor-pointer font-medium whitespace-nowrap"
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
@@ -512,7 +673,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                   />
                   <span>{s.title}</span>
                 </button>
-                {sessions.length > 1 && onCloseSession && (
+                {onCloseSession && (
                   <button
                     type="button"
                     onClick={() => onCloseSession(s.id)}
@@ -525,184 +686,86 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               </div>
             );
           })}
-          {onNewSession && (
-            <button
-              type="button"
-              onClick={onNewSession}
-              title="Open another TERMUX session"
-              className="cyber-3d-btn inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus size={10} />
-              <span>New</span>
-            </button>
-          )}
         </div>
+      )}
 
-        <div className="flex items-center gap-1 overflow-x-auto shrink-0">
+      {/* Clean Back Header when viewing Toolchains / Setup & API / History opened from More menu */}
+      {subTab !== 'shell' && (
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#05080f] px-3 py-1.5 text-xs shrink-0">
           <button
             type="button"
             onClick={() => setSubTab('shell')}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              subTab === 'shell'
-                ? 'border-cyan-400/65 bg-cyan-500/18 text-cyan-100 font-semibold'
-                : 'border-white/10 bg-[#0a0d14] text-slate-400 hover:text-slate-200'
-            }`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 cursor-pointer"
           >
-            <Terminal size={10} />
-            <span className="tabular-nums">Terminal ({entries.length})</span>
+            <ArrowLeft size={12} />
+            <span>Back to Terminal</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('toolchains')}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              subTab === 'toolchains'
-                ? 'border-cyan-400/65 bg-cyan-500/18 text-cyan-100 font-semibold'
-                : 'border-white/10 bg-[#0a0d14] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Package size={10} />
-            <span className="tabular-nums">Toolchains ({declaredTermuxPackages.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('api')}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              subTab === 'api'
-                ? 'border-cyan-400/65 bg-cyan-500/18 text-cyan-100 font-semibold'
-                : 'border-white/10 bg-[#0a0d14] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Cpu size={10} />
-            <span>Setup &amp; API</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('history')}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              subTab === 'history'
-                ? 'border-cyan-400/65 bg-cyan-500/18 text-cyan-100 font-semibold'
-                : 'border-white/10 bg-[#0a0d14] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <History size={10} />
-            <span className="tabular-nums">History ({commandHistory.length})</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Compact Single-Row Voice AI & Quick Tools Strip (Preserves terminal scrollback room) */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#05080d] px-2.5 py-1.5 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          {onToggleTerminalVoice && (
-            <div className="relative flex items-center justify-center shrink-0">
-              <button
-                type="button"
-                onClick={onToggleTerminalVoice}
-                aria-label={terminalMicActive ? 'Stop AI Termux Voice Mic' : 'Activate 3D AI Termux Voice Mic'}
-                aria-pressed={terminalMicActive}
-                className={`cyber-mic-core-btn flex h-9 w-9 items-center justify-center rounded-full border cursor-pointer ${
-                  terminalMicActive
-                    ? 'cyber-mic-core-btn--listening border-rose-400/80 text-rose-100'
-                    : 'border-cyan-400/70 text-cyan-200'
-                }`}
-              >
-                {terminalMicActive ? <MicOff size={16} /> : <Mic size={16} />}
-              </button>
-            </div>
-          )}
-
-          <div className="flex h-3.5 items-end gap-0.5 shrink-0" aria-hidden="true">
-            {WAVE_OFFSETS.map((mult, idx) => {
-              const activeLevel = terminalMicActive
-                ? Math.max(0.22, Math.min(1, voiceLevel * 1.15 * mult + 0.15))
-                : planning || running || voiceSpeaking
-                  ? 0.25 + ((idx % 4) + 1) * 0.15 * mult
-                  : 0.16;
-              return (
-                <span
-                  key={idx}
-                  className={`cyber-wave-bar h-3.5 w-[2px] rounded-full ${
-                    terminalMicActive
-                      ? 'bg-rose-400'
-                      : planning || voiceSpeaking
-                        ? 'bg-violet-400'
-                        : 'bg-cyan-400/60'
-                  }`}
-                  style={{ transform: `scaleY(${activeLevel.toFixed(2)})` }}
-                />
-              );
-            })}
-          </div>
-
-          <span className="text-[11px] text-slate-300 truncate">
-            {terminalMicActive
-              ? 'Listening — speak full instruction in Hindi, English or Hinglish...'
-              : planning
-                ? 'AI checking environment & resolving official package...'
-                : running
-                  ? 'Executing in shell...'
-                  : voiceSpeaking
-                    ? 'AI speaking result...'
-                    : voicePartial
-                      ? `"${voicePartial}"`
-                      : 'Voice AI Ready — e.g. "Python install karo" or type Linux commands'}
+          <span className="font-semibold text-slate-200">
+            {subTab === 'toolchains'
+              ? `Toolchains (${declaredTermuxPackages.length})`
+              : subTab === 'api'
+                ? 'Termux Setup Wizard'
+                : `History (${commandHistory.length})`}
           </span>
         </div>
+      )}
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {onTriggerFileUpload && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*,.zip,.html,.htm,.css,.js,.ts,.xml,.txt,.java,.kt,.py,.json,.sql"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    onTriggerFileUpload(e.target.files);
-                  }
-                  e.target.value = '';
-                }}
-              />
+      {/* One-Time Android Termux Setup Checklist (only shown if missing items on Android APK) */}
+      {showAndroidSetupChecklist && (
+        <div className="border-b border-amber-500/30 bg-[#090d16] px-3 py-2 text-[11px] space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-amber-200">
+              One-time Android Termux setup
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="Upload Screenshot, ZIP, Code or Android Layout"
-                aria-label="Upload File or Image in TERMUX"
-                className="cyber-3d-btn inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-400/40 bg-blue-500/12 px-2 text-[10px] font-semibold text-blue-100 cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => setSubTab('api')}
+                className="rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 cursor-pointer"
               >
-                <Upload size={12} />
-                <span className="hidden sm:inline">Upload</span>
+                Open Setup
               </button>
-            </>
-          )}
-
-          {onToggleVoiceCall && (
-            <button
-              type="button"
-              onClick={onToggleVoiceCall}
-              aria-pressed={callActive || callConnecting}
-              className={`cyber-3d-btn inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0 ${
-                callActive
-                  ? 'cyber-3d-emerald-active border-emerald-400/75 bg-emerald-500/20 text-emerald-100'
-                  : callConnecting
-                    ? 'cyber-3d-amber-active border-amber-400/70 bg-amber-500/18 text-amber-100'
-                    : 'border-violet-400/50 bg-violet-500/15 text-violet-100'
-              }`}
-            >
-              {callActive ? <PhoneOff size={12} /> : <PhoneCall size={12} />}
-              <span className="tabular-nums">
-                {callActive
-                  ? `LIVE ${formatDurationCompact(callSeconds)}`
-                  : callConnecting
-                    ? 'CONNECTING...'
-                    : 'CALL AI'}
-              </span>
-            </button>
-          )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedSetupChecklist(true);
+                  try {
+                    localStorage.setItem('darkmask_termux_setup_dismissed', '1');
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+                aria-label="Dismiss setup checklist"
+                className="rounded-md border border-white/15 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-white cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-300">
+            <span className={termuxDiagnostics?.termuxInstalled ? 'text-emerald-400' : 'text-amber-300'}>
+              {termuxDiagnostics?.termuxInstalled ? '✓' : '•'} Termux app
+            </span>
+            <span className={termuxDiagnostics?.allowExternalAppsStatus === 'configured' ? 'text-emerald-400' : 'text-amber-300'}>
+              {termuxDiagnostics?.allowExternalAppsStatus === 'configured' ? '✓' : '•'} allow-external-apps
+            </span>
+            <span className={termuxDiagnostics?.runCommandPermissionGranted ? 'text-emerald-400' : 'text-amber-300'}>
+              {termuxDiagnostics?.runCommandPermissionGranted ? '✓' : '•'} RUN_COMMAND
+            </span>
+            {onRequestTermuxPermission && !termuxDiagnostics?.runCommandPermissionGranted && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onRequestTermuxPermission();
+                }}
+                className="rounded border border-cyan-400/50 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-medium text-cyan-100 cursor-pointer"
+              >
+                Grant permission
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Real Download / Verification Progress Indicator (Compositor scaleX) */}
       {activeDownloads.length > 0 && (
@@ -867,157 +930,102 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       )}
 
-      {/* Saved Runnable Command Strip */}
-      {subTab === 'shell' && effectiveSavedCommands.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 bg-[#03060c] px-3 py-1.5 shrink-0">
-          <span className="text-[10px] font-medium text-slate-400 shrink-0">Saved:</span>
-          {effectiveSavedCommands.map((item) => (
-            <div
-              key={item.id}
-              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/25 bg-[#080f1c] px-2 py-1 text-[11px] shrink-0"
-            >
-              <button
-                type="button"
-                disabled={running || planning}
-                onClick={() => submitCommand(item.command)}
-                title={`Run ${item.command}`}
-                className="inline-flex items-center gap-1 font-medium text-cyan-200 hover:text-white disabled:opacity-40 cursor-pointer whitespace-nowrap"
-              >
-                <Play size={10} className="text-cyan-400 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-              {onDeleteSavedCommand && item.category === 'custom' && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteSavedCommand(item.id)}
-                  aria-label={`Delete saved command ${item.label}`}
-                  className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                >
-                  <X size={10} />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
       {/* Main Content Area */}
       {subTab === 'shell' ? (
         <div
           onClick={() => inputRef.current?.focus()}
-          className="flex-1 min-h-0 overflow-y-auto bg-[#000000] px-3 py-2.5 text-xs font-mono leading-relaxed space-y-1.5"
+          className="flex-1 min-h-0 overflow-y-auto bg-[#000000] px-3 py-2.5 text-xs font-mono leading-relaxed space-y-2"
         >
-          {entries.length === 0 ? (
+          {groupedEntries.length === 0 ? (
             <div className="text-slate-300 space-y-2 py-1 font-sans">
-              <div className="text-emerald-400 font-semibold">Termux ready</div>
+              <div className="text-emerald-400 font-semibold">Terminal ready</div>
               <div className="text-[11px] text-slate-400">
-                Run real commands (<code className="font-mono text-cyan-300">ls</code>, <code className="font-mono text-cyan-300">test</code>, <code className="font-mono text-cyan-300">pkg search python</code>, <code className="font-mono text-cyan-300">termux-battery-status</code>) or tap a saved command above.
-              </div>
-              <div className="flex flex-wrap gap-1.5 pt-1 font-mono">
-                {['pwd', 'ls', 'test', 'pkg search python', 'python3 --version', 'help'].map((ex) => (
-                  <button
-                    key={ex}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      submitCommand(ex);
-                    }}
-                    className="rounded-lg border border-white/15 bg-[#0a0f18] px-2.5 py-1 text-[10px] text-cyan-300 hover:border-cyan-400/50 cursor-pointer whitespace-nowrap"
-                  >
-                    $ {ex}
-                  </button>
-                ))}
+                Run shell commands (<code className="font-mono text-cyan-300">ls</code>, <code className="font-mono text-cyan-300">test</code>, <code className="font-mono text-cyan-300">build</code>) or pick a command from Saved below.
               </div>
             </div>
           ) : (
-            entries.map((entry) => (
-              <div key={entry.id} className="space-y-1">
-                {entry.kind === 'input' ? (
-                  <div className="whitespace-pre-wrap break-words font-mono">
-                    <span className="text-emerald-400 font-semibold">
-                      {formatTermuxPromptPath(slug, entry.cwd ?? cwd)}
-                    </span>{' '}
-                    <span className="text-cyan-400 font-bold">$</span>{' '}
-                    <span className="text-white">{entry.text}</span>
+            <>
+              {olderGroups.length > 0 && (
+                <details className="rounded-lg border border-white/10 bg-[#05080f] px-2.5 py-1.5 font-sans">
+                  <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
+                    <ChevronRight size={12} className="text-slate-500" />
+                    <span>Earlier command runs ({olderGroups.length})</span>
+                  </summary>
+                  <div className="mt-2 space-y-2 border-t border-white/10 pt-2">
+                    {olderGroups.map((group) => (
+                      <div key={group.id} className="space-y-1 opacity-85">
+                        {group.inputEntry && renderTerminalEntry(group.inputEntry)}
+                        {group.entries.map(renderTerminalEntry)}
+                      </div>
+                    ))}
                   </div>
-                ) : (
-                  <pre
-                    className={`whitespace-pre-wrap break-words font-mono ${
-                      entry.kind === 'stderr'
-                        ? 'text-rose-400'
-                        : entry.kind === 'success'
-                          ? 'text-emerald-400'
-                          : entry.kind === 'info'
-                            ? 'text-cyan-300/90'
-                            : 'text-slate-200'
+                </details>
+              )}
+
+              {latestGroup && latestGroup.isTestRun && latestTestSummary ? (
+                <div className="space-y-2">
+                  {latestGroup.inputEntry && renderTerminalEntry(latestGroup.inputEntry)}
+                  <div
+                    className={`rounded-xl border px-3 py-2.5 font-sans space-y-2 ${
+                      latestTestSummary.status === 'failed'
+                        ? 'border-rose-500/45 bg-rose-500/10'
+                        : latestTestSummary.status === 'running'
+                          ? 'border-amber-500/40 bg-amber-500/10'
+                          : 'border-emerald-500/40 bg-emerald-500/10'
                     }`}
                   >
-                    {entry.text}
-                  </pre>
-                )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            latestTestSummary.status === 'failed'
+                              ? 'bg-rose-400'
+                              : latestTestSummary.status === 'running'
+                                ? 'bg-amber-400 animate-pulse'
+                                : 'bg-emerald-400'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold text-slate-100">
+                          {latestTestSummary.headline}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {latestTestSummary.status === 'failed' &&
+                          onApplyErrorFix &&
+                          latestGroup.entries.find((e) => e.kind === 'stderr') && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const errEntry = latestGroup.entries.find((en) => en.kind === 'stderr');
+                                if (errEntry) void onApplyErrorFix(errEntry);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-500/20 px-2.5 py-1 text-[11px] font-medium text-cyan-100 cursor-pointer"
+                            >
+                              <Wrench size={11} />
+                              <span>Apply fix</span>
+                            </button>
+                          )}
+                      </div>
+                    </div>
 
-                {(typeof entry.exitCode === 'number' || entry.status === 'running') && entry.kind !== 'input' && (
-                  <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-500">
-                    <span
-                      className={
-                        entry.status === 'running'
-                          ? 'text-amber-300'
-                          : entry.exitCode === 0
-                            ? 'text-emerald-400/80'
-                            : 'text-rose-400/90'
-                      }
-                    >
-                      {entry.status === 'running'
-                        ? '[running...]'
-                        : `[exit ${entry.exitCode}${typeof entry.durationMs === 'number' ? ` · ${entry.durationMs}ms` : ''}]`}
-                    </span>
+                    <details className="font-mono text-[11px]">
+                      <summary className="cursor-pointer select-none font-sans text-[11px] text-slate-400 hover:text-slate-200">
+                        Show raw details ({latestGroup.entries.length})
+                      </summary>
+                      <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
+                        {latestGroup.entries.map(renderTerminalEntry)}
+                      </div>
+                    </details>
                   </div>
-                )}
-
-                {entry.kind === 'stderr' && (onExplainError || onApplyErrorFix) && (
-                  <div className="flex flex-wrap items-center gap-1.5 font-sans">
-                    {onExplainError && (
-                      <button
-                        type="button"
-                        disabled={explainingId === entry.id}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          setExplainingId(entry.id);
-                          try {
-                            await onExplainError(entry);
-                          } finally {
-                            setExplainingId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 cursor-pointer whitespace-nowrap"
-                      >
-                        <Sparkles size={11} />
-                        <span>{explainingId === entry.id ? 'Diagnosing...' : 'Diagnose error'}</span>
-                      </button>
-                    )}
-                    {onApplyErrorFix && (
-                      <button
-                        type="button"
-                        disabled={fixingId === entry.id}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          setFixingId(entry.id);
-                          try {
-                            await onApplyErrorFix(entry);
-                          } finally {
-                            setFixingId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap"
-                      >
-                        <Wrench size={11} />
-                        <span>{fixingId === entry.id ? 'Applying...' : 'Apply fix'}</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))
+                </div>
+              ) : latestGroup ? (
+                <div className="space-y-1">
+                  {latestGroup.inputEntry && renderTerminalEntry(latestGroup.inputEntry)}
+                  {latestGroup.entries.map(renderTerminalEntry)}
+                </div>
+              ) : null}
+            </>
           )}
           <div ref={endRef} />
         </div>
@@ -1028,7 +1036,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-cyan-200 flex items-center gap-2">
                 <Cpu size={14} className="text-cyan-400" />
-                <span>Termux bridge setup wizard</span>
+                <span>Termux Setup Wizard</span>
               </div>
               <span
                 className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
@@ -1269,7 +1277,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5">
                 <History size={12} className="text-cyan-400" />
-                <span>Command history ({commandHistory.length})</span>
+                <span>History ({commandHistory.length})</span>
               </span>
               <span className="text-[10px] text-slate-500">Tap any command to run again</span>
             </div>
@@ -1672,13 +1680,13 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </button>
       </div>
 
-      {/* Pure-Black Termux Command Prompt Footer */}
+      {/* Pure-Black Termux Command Prompt Footer with Saved Commands Dropdown */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           submitCommand(input);
         }}
-        className="flex items-center gap-2 border-t border-cyan-500/20 bg-[#000000] px-3 py-2 shrink-0"
+        className="flex items-center gap-1.5 border-t border-cyan-500/20 bg-[#000000] px-2.5 py-2 shrink-0"
       >
         <span className="font-mono text-xs font-bold text-emerald-400 shrink-0">
           {aiMode ? 'AI$' : '$'}
@@ -1694,11 +1702,30 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           aria-label="Terminal command input"
           placeholder={
             aiMode
-              ? 'Type shell command or ask AI...'
-              : 'Enter Linux command (ls, test, python3, git)...'
+              ? 'Type command or ask AI...'
+              : 'Enter shell command (ls, test, python3)...'
           }
           className="min-w-0 flex-1 bg-transparent font-mono text-xs text-white outline-none placeholder:text-slate-500"
         />
+        {effectiveSavedCommands.length > 0 && (
+          <select
+            aria-label="Saved commands"
+            value=""
+            disabled={running || planning}
+            onChange={(e) => {
+              const cmd = e.target.value;
+              if (cmd) submitCommand(cmd);
+            }}
+            className="max-w-[92px] rounded-lg border border-white/15 bg-[#0a0f18] px-1.5 py-1.5 text-[11px] font-medium text-slate-300 outline-none focus:border-cyan-400/50 cursor-pointer shrink-0"
+          >
+            <option value="">Saved</option>
+            {effectiveSavedCommands.map((item) => (
+              <option key={item.id} value={item.command}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           onClick={handleSaveCurrentCommand}
@@ -1713,7 +1740,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <button
           type="submit"
           disabled={!input.trim() || running || planning}
-          className="cyber-3d-btn cyber-3d-cyan-active inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-400/55 bg-cyan-500/20 px-3 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-400/55 bg-cyan-500/20 px-3 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
         >
           <Play size={11} />
           <span>Run</span>
