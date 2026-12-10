@@ -357,10 +357,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       && !paused;
     final boolean captureActive = AutoReplyBrain.isIncomingCaptureEnabled(prefs);
 
-    if (ccMode && fromBacklog) {
-      return;
-    }
-    if (!textActive && (!captureActive || fromBacklog)) {
+    if (!ccMode && !textActive && (!captureActive || fromBacklog)) {
       return;
     }
 
@@ -408,23 +405,55 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       : senderKey;
 
     if (ccMode) {
-      if (captureActive) {
-        if (!payload.contextRoles.isEmpty()) {
-          AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
-        }
-        AutoReplyBrain.upsertIncomingMessage(
-          this,
-          prefs,
-          null,
-          pkg,
-          senderDisplay,
-          isGroup,
-          effectiveIncoming,
-          hasImage,
-          "pending",
-          null,
-          "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
-        );
+      if ((isGroup && !allowGroups)
+          || AutoReplyBrain.isChatManuallyPaused(prefs, senderDisplay)
+          || !AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) {
+        return;
+      }
+      if (AutoReplyBrain.wasMessageAlreadyReplied(prefs, tagKey, effectiveIncoming, payload.timestamp)
+          || AutoReplyBrain.hasPendingCcDraftForIncoming(prefs, senderKey, senderDisplay, effectiveIncoming)) {
+        return;
+      }
+      if (!payload.contextRoles.isEmpty()) {
+        AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
+      }
+      final String pendingId = captureActive
+        ? AutoReplyBrain.upsertIncomingMessage(
+            this,
+            prefs,
+            null,
+            pkg,
+            senderDisplay,
+            isGroup,
+            effectiveIncoming,
+            hasImage,
+            "pending",
+            null,
+            "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
+          )
+        : AutoReplyBrain.upsertIncomingMessage(
+            this,
+            prefs,
+            null,
+            pkg,
+            senderDisplay,
+            isGroup,
+            effectiveIncoming,
+            hasImage,
+            "pending",
+            null,
+            "CC Draft Mode active — preparing draft for WhatsApp compose box."
+          );
+      final AutoReplyBrain.ChatState ccState = AutoReplyBrain.acquireIncomingSlot(
+        prefs, tagKey, senderKey, effectiveIncoming, payload.timestamp, false);
+      if (ccState == null) return;
+      final long ccMsgTimestamp = payload.timestamp;
+      try {
+        executor.execute(() -> processCcDraftInBackground(
+          prefs, ccState, pendingId, pkg, senderKey, senderDisplay, effectiveIncoming,
+          ccMsgTimestamp, payload.imageBase64, payload.imageMimeType, isGroup));
+      } catch (Throwable submitError) {
+        AutoReplyBrain.rollbackAndReleaseInFlight(ccState);
       }
       return;
     }
@@ -566,6 +595,47 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", msg + " (queued for automatic retry)");
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", msg + " — retrying automatically");
       }
+    } finally {
+      if (completed) {
+        AutoReplyBrain.releaseInFlight(state);
+      } else {
+        AutoReplyBrain.rollbackAndReleaseInFlight(state);
+      }
+    }
+  }
+
+  private void processCcDraftInBackground(
+      SharedPreferences prefs,
+      AutoReplyBrain.ChatState state,
+      String incomingId,
+      String pkg,
+      String senderKey,
+      String sender,
+      String incomingText,
+      long msgTimestamp,
+      String imageBase64,
+      String imageMimeType,
+      boolean isGroup) {
+    boolean completed = false;
+    try {
+      if (!AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
+        return;
+      }
+      String replyText = AutoReplyBrain.generateSmartReply(
+        this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
+      if (!AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
+        return;
+      }
+      // CC NEVER auto-sends in background; save draft so opening the chat fills the WhatsApp box immediately.
+      AutoReplyBrain.savePendingCcDraft(this, prefs, senderKey, sender, incomingText, replyText, incomingId);
+      String note = "CC Draft saved — open chat in WhatsApp to auto-fill compose box.";
+      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "prepared", note);
+      AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", replyText, note);
+      completed = true;
+    } catch (Exception ccError) {
+      String msg = ccError.getMessage() == null ? "Could not prepare CC draft." : ccError.getMessage();
+      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", "CC draft generation failed: " + msg);
+      AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", "CC draft failed: " + msg);
     } finally {
       if (completed) {
         AutoReplyBrain.releaseInFlight(state);
@@ -739,14 +809,27 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       }
 
       if (!lastFromSelf) {
+        String detectedMediaFallback = "";
         for (int i = startIndex; i < messages.length && collected < 6; i++) {
           Parcelable item = messages[i];
           if (!(item instanceof Bundle)) continue;
           Bundle msgBundle = (Bundle) item;
           if (isMessageFromSelf(msgBundle, selfName)) continue;
 
+          String dataUriType = readCharSeq(msgBundle.getCharSequence("type")).toLowerCase(Locale.ROOT);
+          if (dataUriType.contains("webp") && detectedMediaFallback.isEmpty()) {
+            detectedMediaFallback = "💟 Sticker";
+          } else if (dataUriType.contains("gif") && detectedMediaFallback.isEmpty()) {
+            detectedMediaFallback = "🎞️ GIF";
+          } else if (dataUriType.startsWith("audio/") && detectedMediaFallback.isEmpty()) {
+            detectedMediaFallback = "🎤 Voice message";
+          } else if (dataUriType.startsWith("video/") && detectedMediaFallback.isEmpty()) {
+            detectedMediaFallback = "🎥 Video";
+          } else if (dataUriType.startsWith("image/") && detectedMediaFallback.isEmpty()) {
+            detectedMediaFallback = "[Photo attached in chat]";
+          }
+
           if (imageBase64 == null) {
-            String dataUriType = readCharSeq(msgBundle.getCharSequence("type")).toLowerCase(Locale.ROOT);
             Object uriObj = msgBundle.get("uri");
             Uri mediaUri = null;
             if (uriObj instanceof Uri) mediaUri = (Uri) uriObj;
@@ -772,8 +855,10 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         if (imageBase64 == null) {
           imageBase64 = extractBitmapExtraBase64(extras);
         }
-        if (merged.length() > 0 || imageBase64 != null) {
-          String finalText = merged.length() > 0 ? merged.toString() : "[Photo attached in chat]";
+        if (merged.length() > 0 || imageBase64 != null || !detectedMediaFallback.isEmpty()) {
+          String finalText = merged.length() > 0
+            ? merged.toString()
+            : (!detectedMediaFallback.isEmpty() ? detectedMediaFallback : "[Photo attached in chat]");
           return new IncomingPayload(finalText, latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts, imageBase64, imageMimeType);
         }
       } else {

@@ -31,6 +31,7 @@ public final class AutoReplyBrain {
   public static final String PREFS_NAME = "myraa.mobile.v1";
   public static final String ACTION_AUTO_REPLY_EVENT = "com.myraa.mobile.WHATSAPP_AUTO_REPLY";
   public static final String ACTION_INCOMING_MESSAGE = "com.myraa.mobile.WHATSAPP_INCOMING_MSG";
+  public static final String ACTION_CC_DRAFT_READY = "com.myraa.mobile.CC_DRAFT_READY";
   public static final String KEY_PAUSED_UNTIL = "whatsappAutoReplyPausedUntil";
   public static final String KEY_RULE_MODE = "whatsappAutoReplyRuleMode";
   public static final String KEY_SELECTED_CONTACTS = "whatsappAutoReplyContacts";
@@ -50,6 +51,7 @@ public final class AutoReplyBrain {
   public static final String KEY_INCOMING_MESSAGES_JSON = "wa_incoming_messages_v1";
   public static final String KEY_AI_MAX_ENABLED = "whatsappAiMaxEnabled";
   public static final String KEY_CC_DRAFT_MODE_ENABLED = "whatsappCcDraftModeEnabled";
+  public static final String KEY_CC_PENDING_DRAFTS_JSON = "wa_cc_pending_drafts_v1";
   public static final String KEY_DAILY_DIGEST_ENABLED = "whatsappDailyDigestEnabled";
   public static final String KEY_LAST_DIGEST_DATE = "wa_last_digest_date";
   public static final String KEY_SCHEDULE_JSON = "wa_schedule_v1";
@@ -65,13 +67,32 @@ public final class AutoReplyBrain {
   private static final long DUPLICATE_TEXT_WINDOW_MS = 45000L;
   private static final long ECHO_WINDOW_MS = 90000L;
   private static final long SKIP_LOG_DEDUP_MS = 60000L;
+  private static final long CC_DRAFT_TTL_MS = 48L * 60L * 60L * 1000L;
   private static final int MAX_MEMORY_CONTACTS = 40;
   private static final int MAX_DEDUP_CHATS = 64;
   private static final int MAX_REPLIED_FINGERPRINTS = 220;
   private static final int MAX_RETRY_ITEMS = 25;
+  private static final int MAX_CC_PENDING_DRAFTS = 40;
   private static final int MAX_PERSISTED_TURNS = 32;
   private static final int MAX_INCOMING_MESSAGES = 80;
   private static final int MAX_LOGS = 60;
+
+  public static final class PendingCcDraft {
+    public final String chatKey;
+    public final String sender;
+    public final String incomingText;
+    public final String replyText;
+    public final String incomingId;
+    public final long savedAt;
+    public PendingCcDraft(String chatKey, String sender, String incomingText, String replyText, String incomingId, long savedAt) {
+      this.chatKey = chatKey == null ? "" : chatKey;
+      this.sender = sender == null ? "" : sender;
+      this.incomingText = incomingText == null ? "" : incomingText;
+      this.replyText = replyText == null ? "" : replyText;
+      this.incomingId = incomingId == null ? "" : incomingId;
+      this.savedAt = savedAt;
+    }
+  }
 
   public static final class VerifiedYouTubeResult {
     public final boolean verified;
@@ -111,6 +132,7 @@ public final class AutoReplyBrain {
   private static final Object ANALYTICS_LOCK = new Object();
   private static final Object QUEUE_LOCK = new Object();
   private static final Object RULES_LOCK = new Object();
+  private static final Object CC_DRAFT_LOCK = new Object();
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
   private static final Map<String, Long> RECENT_SKIP_LOGS = new ConcurrentHashMap<>();
@@ -396,7 +418,7 @@ public final class AutoReplyBrain {
           return null;
         }
         if (msgTimestamp == 0L && sameIncomingText && alreadyRepliedSinceLast) {
-          if (!confirmedNewTurn || (now - state.lastRepliedAt) < 12000L) {
+          if (!confirmedNewTurn || (now - state.lastRepliedAt) < 1200L) {
             return null;
           }
         }
@@ -479,6 +501,174 @@ public final class AutoReplyBrain {
       } catch (Exception ignored) {}
     }
     return false;
+  }
+
+  public static void savePendingCcDraft(
+      Context context,
+      SharedPreferences prefs,
+      String chatKey,
+      String sender,
+      String incomingText,
+      String replyText,
+      String incomingId) {
+    if (prefs == null || replyText == null || replyText.trim().isEmpty()) return;
+    String normChatKey = normalizeDedupStorageKey(chatKey);
+    String normSender = normalizeForDedup(sender);
+    if (normChatKey.isEmpty() && normSender.isEmpty()) return;
+    String storageKey = !normChatKey.isEmpty() ? normChatKey : normSender;
+    long now = System.currentTimeMillis();
+    synchronized (CC_DRAFT_LOCK) {
+      try {
+        JSONObject store = new JSONObject(prefs.getString(KEY_CC_PENDING_DRAFTS_JSON, "{}"));
+        prunePendingCcDraftsLocked(store, now);
+        JSONObject entry = new JSONObject()
+          .put("chatKey", normChatKey)
+          .put("normSender", normSender)
+          .put("sender", sender == null ? "" : sender.trim())
+          .put("incomingText", incomingText == null ? "" : truncate(incomingText, 360))
+          .put("normIncoming", normalizeForDedup(incomingText))
+          .put("replyText", replyText.trim())
+          .put("incomingId", incomingId == null ? "" : incomingId)
+          .put("savedAt", now);
+        store.put(storageKey, entry);
+        while (store.length() > MAX_CC_PENDING_DRAFTS) {
+          String oldestKey = null;
+          long oldestTs = Long.MAX_VALUE;
+          Iterator<String> keys = store.keys();
+          while (keys.hasNext()) {
+            String k = keys.next();
+            if (k.equals(storageKey)) continue;
+            JSONObject obj = store.optJSONObject(k);
+            long ts = obj != null ? obj.optLong("savedAt", 0L) : 0L;
+            if (ts < oldestTs) {
+              oldestTs = ts;
+              oldestKey = k;
+            }
+          }
+          if (oldestKey != null) store.remove(oldestKey);
+          else break;
+        }
+        prefs.edit().putString(KEY_CC_PENDING_DRAFTS_JSON, store.toString()).commit();
+      } catch (Exception ignored) {}
+    }
+    if (context != null) {
+      try {
+        Intent readyIntent = new Intent(ACTION_CC_DRAFT_READY).setPackage(context.getPackageName());
+        readyIntent.putExtra("chatKey", normChatKey);
+        readyIntent.putExtra("sender", sender == null ? "" : sender);
+        context.sendBroadcast(readyIntent);
+      } catch (Exception ignored) {}
+    }
+  }
+
+  public static PendingCcDraft getPendingCcDraft(SharedPreferences prefs, String chatKey, String sender) {
+    if (prefs == null) return null;
+    String normChatKey = normalizeDedupStorageKey(chatKey);
+    String normSender = normalizeForDedup(sender);
+    long now = System.currentTimeMillis();
+    synchronized (CC_DRAFT_LOCK) {
+      try {
+        JSONObject store = new JSONObject(prefs.getString(KEY_CC_PENDING_DRAFTS_JSON, "{}"));
+        if (store.length() == 0) return null;
+        JSONObject matched = !normChatKey.isEmpty() ? store.optJSONObject(normChatKey) : null;
+        if (matched == null && !normSender.isEmpty()) {
+          Iterator<String> keys = store.keys();
+          while (keys.hasNext()) {
+            String k = keys.next();
+            JSONObject candidate = store.optJSONObject(k);
+            if (candidate == null) continue;
+            if (normSender.equals(candidate.optString("normSender", ""))
+                || normSender.equals(normalizeForDedup(candidate.optString("sender", "")))) {
+              matched = candidate;
+              break;
+            }
+          }
+        }
+        if (matched == null) return null;
+        long savedAt = matched.optLong("savedAt", 0L);
+        if (savedAt > 0L && (now - savedAt) > CC_DRAFT_TTL_MS) {
+          clearPendingCcDraft(prefs, chatKey, sender);
+          return null;
+        }
+        String reply = matched.optString("replyText", "");
+        if (reply.isEmpty()) return null;
+        return new PendingCcDraft(
+          matched.optString("chatKey", normChatKey),
+          matched.optString("sender", sender),
+          matched.optString("incomingText", ""),
+          reply,
+          matched.optString("incomingId", ""),
+          savedAt
+        );
+      } catch (Exception ignored) {
+        return null;
+      }
+    }
+  }
+
+  public static boolean hasPendingCcDraftForIncoming(
+      SharedPreferences prefs,
+      String chatKey,
+      String sender,
+      String incomingText) {
+    PendingCcDraft draft = getPendingCcDraft(prefs, chatKey, sender);
+    if (draft == null) return false;
+    String normIn = normalizeForDedup(incomingText);
+    return !normIn.isEmpty() && normIn.equals(normalizeForDedup(draft.incomingText));
+  }
+
+  public static void clearPendingCcDraft(SharedPreferences prefs, String chatKey, String sender) {
+    if (prefs == null) return;
+    String normChatKey = normalizeDedupStorageKey(chatKey);
+    String normSender = normalizeForDedup(sender);
+    synchronized (CC_DRAFT_LOCK) {
+      try {
+        JSONObject store = new JSONObject(prefs.getString(KEY_CC_PENDING_DRAFTS_JSON, "{}"));
+        if (store.length() == 0) return;
+        boolean changed = false;
+        if (!normChatKey.isEmpty() && store.has(normChatKey)) {
+          store.remove(normChatKey);
+          changed = true;
+        }
+        if (!normSender.isEmpty()) {
+          List<String> toRemove = new ArrayList<>();
+          Iterator<String> keys = store.keys();
+          while (keys.hasNext()) {
+            String k = keys.next();
+            JSONObject obj = store.optJSONObject(k);
+            if (obj == null) continue;
+            if (normSender.equals(obj.optString("normSender", ""))
+                || normSender.equals(normalizeForDedup(obj.optString("sender", "")))) {
+              toRemove.add(k);
+            }
+          }
+          for (int i = 0; i < toRemove.size(); i++) {
+            store.remove(toRemove.get(i));
+            changed = true;
+          }
+        }
+        if (changed) {
+          prefs.edit().putString(KEY_CC_PENDING_DRAFTS_JSON, store.toString()).commit();
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+
+  private static void prunePendingCcDraftsLocked(JSONObject store, long now) {
+    if (store == null) return;
+    List<String> expired = new ArrayList<>();
+    Iterator<String> keys = store.keys();
+    while (keys.hasNext()) {
+      String k = keys.next();
+      JSONObject obj = store.optJSONObject(k);
+      long savedAt = obj == null ? 0L : obj.optLong("savedAt", 0L);
+      if (obj == null || (savedAt > 0L && (now - savedAt) > CC_DRAFT_TTL_MS)) {
+        expired.add(k);
+      }
+    }
+    for (int i = 0; i < expired.size(); i++) {
+      store.remove(expired.get(i));
+    }
   }
 
   public static void releaseInFlight(ChatState state) {
@@ -1442,7 +1632,12 @@ public final class AutoReplyBrain {
     if (hasAttachedImage) {
       mediaContextNote = "\n[PHOTO ATTACHED IN CHAT]: Look closely at the visible photo and reply naturally reacting to what is shown (plus any caption). NEVER invent unseen facts or send any URL.";
     } else if (bareMediaPlaceholder) {
-      mediaContextNote = "\n[UNVIEWABLE MEDIA NOTIFICATION]: Sender sent media without preview. Reply naturally in 2–6 words asking what's in it (e.g. 'open nahi ho raha, kya bheja?'). NEVER mention AI.";
+      String lowerMedia = effectiveIncomingText.toLowerCase(Locale.ROOT);
+      if (lowerMedia.contains("sticker") || lowerMedia.contains("gif")) {
+        mediaContextNote = "\n[STICKER OR GIF RECEIVED]: Sender sent a sticker/GIF reaction. Reply playfully and briefly in 1–5 words matching their vibe. NEVER mention AI.";
+      } else {
+        mediaContextNote = "\n[UNVIEWABLE MEDIA NOTIFICATION]: Sender sent media without preview. Reply naturally in 2–6 words asking what's in it (e.g. 'open nahi ho raha, kya bheja?'). NEVER mention AI.";
+      }
     } else if (stopAiAsked) {
       mediaContextNote = "\n[TALK DIRECTLY]: Reply calmly in 2–6 casual words (e.g. 'haan bol bhai'). NEVER mention AI mode or filler questions.";
     } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
