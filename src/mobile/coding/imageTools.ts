@@ -1,6 +1,8 @@
 import type { ReferenceImageItem, StudioProject } from './types';
 import { upsertVirtualNode } from './storage';
 
+export type PhotoAssetRole = 'logo' | 'product';
+
 export interface ImageAssetVariant {
   path: string;
   smallPath: string;
@@ -10,6 +12,108 @@ export interface ImageAssetVariant {
   width: number;
   height: number;
   alt: string;
+  role?: PhotoAssetRole;
+  paletteHexes?: string[];
+}
+
+export function classifyPhotoRole(rawName: string, promptHint?: string): PhotoAssetRole {
+  const name = String(rawName || '').toLowerCase();
+  const hint = String(promptHint || '').toLowerCase();
+  if (/(^|[\s._-])(logo|brand|mark|emblem|favicon|wordmark|monogram|badge|icon)([\s._-]|$)/i.test(name)) {
+    return 'logo';
+  }
+  if (/\b(?:my\s+logo|our\s+logo|brand\s+logo|company\s+logo|use\s+as\s+logo|app\s+icon|favicon)\b/i.test(hint)) {
+    // Only auto-label as logo from prompt hint when filename isn't explicitly a product item
+    if (
+      !/(?:product|shoe|shirt|watch|food|dish|bottle|bag|phone|laptop|cream|item|tomato|apple|mango|fruit|veg|vegetable|pizza|burger|coffee|tea|cake|snack|dress|jacket|sofa|chair|flower)/i.test(
+        name,
+      )
+    ) {
+      return 'logo';
+    }
+  }
+  return 'product';
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${[clamp(r), clamp(g), clamp(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * Extracts up to 4 dominant non-white/non-transparent hex colors from a logo image on-device.
+ */
+export function extractLogoColorPalette(srcDataUrl: string, maxColors = 4): Promise<string[]> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || typeof Image === 'undefined' || !srcDataUrl) {
+      resolve([]);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 48;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve([]);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const buckets = new Map<string, { r: number; g: number; b: number; count: number; score: number }>();
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 110) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          // Skip near-pure white / near-pure black neutral background pixels unless image is monochrome
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const chroma = maxC - minC;
+          if (r > 244 && g > 244 && b > 244) continue;
+          const qr = Math.round(r / 24) * 24;
+          const qg = Math.round(g / 24) * 24;
+          const qb = Math.round(b / 24) * 24;
+          const key = `${qr},${qg},${qb}`;
+          const prev = buckets.get(key);
+          const weight = 1 + chroma / 90;
+          if (prev) {
+            prev.r += r;
+            prev.g += g;
+            prev.b += b;
+            prev.count += 1;
+            prev.score += weight;
+          } else {
+            buckets.set(key, { r, g, b, count: 1, score: weight });
+          }
+        }
+
+        const sorted = Array.from(buckets.values()).sort((a, b) => b.score - a.score);
+        const chosen: Array<{ r: number; g: number; b: number; hex: string }> = [];
+        for (const item of sorted) {
+          const avgR = item.r / item.count;
+          const avgG = item.g / item.count;
+          const avgB = item.b / item.count;
+          const tooClose = chosen.some(
+            (c) => Math.hypot(c.r - avgR, c.g - avgG, c.b - avgB) < 42,
+          );
+          if (tooClose) continue;
+          chosen.push({ r: avgR, g: avgG, b: avgB, hex: rgbToHex(avgR, avgG, avgB) });
+          if (chosen.length >= maxColors) break;
+        }
+        resolve(chosen.map((c) => c.hex));
+      } catch {
+        resolve([]);
+      }
+    };
+    img.onerror = () => resolve([]);
+    img.src = srcDataUrl;
+  });
 }
 
 export interface CreditEntry {
@@ -161,11 +265,13 @@ export async function convertImageToResponsiveWebp(
 }
 
 /**
- * Persists responsive WebP asset nodes into the virtual project cleanly.
+ * Persists responsive WebP asset nodes into the virtual project cleanly,
+ * automatically classifying logos vs product photos and extracting logo brand colors.
  */
 export async function saveAttachedPhotosAsProjectWebpAssets(
   project: StudioProject,
   images: ReferenceImageItem[],
+  promptHint?: string,
 ): Promise<{
   project: StudioProject;
   savedAssets: ImageAssetVariant[];
@@ -177,12 +283,19 @@ export async function saveAttachedPhotosAsProjectWebpAssets(
   const creditAdditions: CreditEntry[] = [];
 
   for (const img of images) {
+    const role = classifyPhotoRole(img.name, promptHint);
     const asset = await convertImageToResponsiveWebp(
       img.dataUrl,
       img.name,
-      inferAltTextFromName(img.name, 'Uploaded project photo'),
+      role === 'logo'
+        ? `${inferAltTextFromName(img.name, 'Brand')} logo`
+        : inferAltTextFromName(img.name, 'Uploaded project photo'),
       existingPaths,
     );
+    asset.role = role;
+    if (role === 'logo') {
+      asset.paletteHexes = await extractLogoColorPalette(img.dataUrl, 4);
+    }
     existingPaths.push(asset.path, asset.smallPath);
     nextNodes = upsertVirtualNode(nextNodes, asset.path, 'file', asset.dataUrl);
     nextNodes = upsertVirtualNode(nextNodes, asset.smallPath, 'file', asset.smallDataUrl);
@@ -190,7 +303,7 @@ export async function saveAttachedPhotosAsProjectWebpAssets(
     creditAdditions.push({
       assetPath: asset.path,
       title: asset.alt,
-      source: 'User Upload',
+      source: role === 'logo' ? 'Brand Logo Upload' : 'User Upload',
       creator: 'Project Owner',
       license: 'User-supplied project asset',
     });

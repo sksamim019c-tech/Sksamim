@@ -26,6 +26,7 @@ export type QuickStudioAction = 'test' | 'run' | 'edit' | 'fix' | 'build' | 'dow
 
 interface PreviewPaneProps {
   project: StudioProject;
+  refreshNonce?: number;
   isMaximized?: boolean;
   referenceImages?: ReferenceImageItem[];
   onAttachReferenceImage?: (files: FileList) => void;
@@ -38,6 +39,7 @@ interface PreviewPaneProps {
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   project,
+  refreshNonce = 0,
   isMaximized,
   referenceImages = [],
   onAttachReferenceImage,
@@ -58,8 +60,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const bundle = useMemo(() => {
     void refreshTick;
+    void refreshNonce;
     return buildPreviewHtmlFromProject(project);
-  }, [project, refreshTick]);
+  }, [project, refreshTick, refreshNonce]);
 
   const activeReference = referenceImages[Math.min(selectedRefIdx, Math.max(0, referenceImages.length - 1))] || null;
 
@@ -353,7 +356,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 Live Rendered Preview
               </div>
               <iframe
-                key={refreshTick}
+                key={`${refreshTick}-${refreshNonce}`}
                 title="Live Website Preview"
                 sandbox="allow-scripts allow-modals"
                 referrerPolicy="no-referrer"
@@ -390,7 +393,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               }
             >
               <iframe
-                key={refreshTick}
+                key={`${refreshTick}-${refreshNonce}`}
                 title="Live Website Preview"
                 sandbox="allow-scripts allow-modals"
                 referrerPolicy="no-referrer"

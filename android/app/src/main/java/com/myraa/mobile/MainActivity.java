@@ -20,12 +20,18 @@ import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.media.PlaybackParams;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -78,6 +84,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -258,6 +265,12 @@ public class MainActivity extends Activity {
   private int wakeWordSensitivity = 60;
   private String wakeWordLanguage = "hi-IN";
   private long lastWakeTriggerAt;
+  private int savedAudioMode = AudioManager.MODE_NORMAL;
+  private boolean communicationAudioActive;
+  private NoiseSuppressor codingNoiseSuppressor;
+  private AcousticEchoCanceler codingEchoCanceler;
+  private AutomaticGainControl codingGainControl;
+  private AudioRecord codingFxAnchorRecord;
 
   @Override public void onCreate(Bundle saved) {
     super.onCreate(saved);
@@ -1509,6 +1522,7 @@ public class MainActivity extends Activity {
       runOnUiThread(() -> {
         codingSpeechDictationActive = false;
         if (!speechDictationActive) stopNativeSpeechRecognizer();
+        configureCommunicationAudioRoute(false);
         emit(json("type", "coding-voice-input-state", "active", false));
         maybeRestartWakeWord();
       });
@@ -1532,6 +1546,7 @@ public class MainActivity extends Activity {
           emit(json("type", "live-error", "id", id, "message", "Open DARK MASK AI to start the AI Developer voice call."));
           return;
         }
+        configureCommunicationAudioRoute(true);
         ArrayList<String> needed = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -1710,6 +1725,16 @@ public class MainActivity extends Activity {
         if (targetUrlRaw.isEmpty() || !targetUrlRaw.startsWith("https://")) {
           return json("ok", false, "status", 400, "data", JSONObject.NULL, "error", "Only HTTPS URLs are permitted.").toString();
         }
+        String service = payload.optString("service", "").trim();
+        String headerName = payload.optString("headerName", "Authorization").trim();
+        String headerPrefix = payload.optString("headerPrefix", "");
+        String secretValue = service.isEmpty() ? "" : KeyVault.readNamedSecret(prefs, service);
+        if ("pixabay".equals(service) && targetUrlRaw.contains("{{API_KEY}}")) {
+          if (secretValue.isEmpty()) {
+            return json("ok", false, "status", 401, "data", JSONObject.NULL, "error", "Pixabay API key not configured.").toString();
+          }
+          targetUrlRaw = targetUrlRaw.replace("{{API_KEY}}", URLEncoder.encode(secretValue, "UTF-8"));
+        }
         URL parsedUrl = new URL(targetUrlRaw);
         if (parsedUrl.getUserInfo() != null && !parsedUrl.getUserInfo().isEmpty()) {
           return json("ok", false, "status", 400, "data", JSONObject.NULL, "error", "URL credentials are not allowed.").toString();
@@ -1730,18 +1755,13 @@ public class MainActivity extends Activity {
           }
         }
 
-        String service = payload.optString("service", "").trim();
-        String headerName = payload.optString("headerName", "Authorization").trim();
-        String headerPrefix = payload.optString("headerPrefix", "");
-        String secretValue = service.isEmpty() ? "" : KeyVault.readNamedSecret(prefs, service);
-
         conn = (HttpsURLConnection) parsedUrl.openConnection();
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(12000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        if (!secretValue.isEmpty() && headerName.matches("[A-Za-z0-9_-]{1,64}")) {
+        if (!secretValue.isEmpty() && !"pixabay".equals(service) && headerName.matches("[A-Za-z0-9_-]{1,64}")) {
           conn.setRequestProperty(headerName, headerPrefix + secretValue);
         }
         Object bodyObj = payload.opt("body");
@@ -2124,6 +2144,31 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
       });
     }
+
+    @JavascriptInterface public boolean saveVoiceProfile(final String jsonStr) {
+      try {
+        if (jsonStr == null || jsonStr.length() > 32768) return false;
+        return prefs.edit().putString("voice_profile_v1", jsonStr).commit();
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface public String getVoiceProfile() {
+      try {
+        return prefs.getString("voice_profile_v1", "");
+      } catch (Exception ignored) {
+        return "";
+      }
+    }
+
+    @JavascriptInterface public boolean clearVoiceProfile() {
+      try {
+        return prefs.edit().remove("voice_profile_v1").commit();
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
   }
 
   private void runBoundedNativeWorkspaceShell(final String reqId, final String rawCmd, final String workdir) {
@@ -2450,6 +2495,7 @@ public class MainActivity extends Activity {
       || (System.currentTimeMillis() - lastSpeechTeardownAt) < 420L;
     stopActiveSpeechInternal();
     stopNativeSpeechRecognizer();
+    configureCommunicationAudioRoute(true);
     dictationRetryDone = false;
     speechRetryCount = 0;
     lastCodingPartial = "";
@@ -2467,6 +2513,117 @@ public class MainActivity extends Activity {
       mainHandler.postDelayed(pendingSpeechStartRunnable, 380L);
     } else {
       startSpeechRecognizerSession(tag, false, true);
+    }
+  }
+
+  private void configureCommunicationAudioRoute(final boolean enable) {
+    if (audioManager == null) return;
+    try {
+      if (enable) {
+        if (!communicationAudioActive) {
+          savedAudioMode = audioManager.getMode();
+          communicationAudioActive = true;
+        }
+        audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        boolean hasBluetooth = false;
+        boolean hasWiredHeadset = false;
+        if (Build.VERSION.SDK_INT >= 23) {
+          AudioDeviceInfo[] outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+          if (outputs != null) {
+            for (int i = 0; i < outputs.length; i++) {
+              int t = outputs[i].getType();
+              if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                  || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                  || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                hasWiredHeadset = true;
+              } else if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                  || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                hasBluetooth = true;
+              }
+            }
+          }
+        }
+        if (hasBluetooth && !hasWiredHeadset) {
+          try {
+            audioManager.startBluetoothSco();
+            audioManager.setBluetoothScoOn(true);
+            audioManager.setSpeakerphoneOn(false);
+          } catch (Exception ignored) {}
+        } else if (hasWiredHeadset) {
+          try {
+            audioManager.setBluetoothScoOn(false);
+            audioManager.setSpeakerphoneOn(false);
+          } catch (Exception ignored) {}
+        }
+        attachHardwareVoiceEffects();
+      } else {
+        releaseHardwareVoiceEffects();
+        if (communicationAudioActive) {
+          communicationAudioActive = false;
+          try {
+            audioManager.setBluetoothScoOn(false);
+            audioManager.stopBluetoothSco();
+          } catch (Exception ignored) {}
+          try {
+            audioManager.setMode(savedAudioMode);
+          } catch (Exception ignored) {}
+        }
+      }
+    } catch (Exception ignored) {}
+  }
+
+  private void attachHardwareVoiceEffects() {
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+    if (codingFxAnchorRecord != null) return;
+    try {
+      int minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+      if (minBuf <= 0) minBuf = 3200;
+      AudioRecord rec = new AudioRecord(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        16000,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        Math.max(minBuf, 4096)
+      );
+      if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+        try { rec.release(); } catch (Exception ignored) {}
+        return;
+      }
+      codingFxAnchorRecord = rec;
+      int sid = rec.getAudioSessionId();
+      if (NoiseSuppressor.isAvailable()) {
+        codingNoiseSuppressor = NoiseSuppressor.create(sid);
+        if (codingNoiseSuppressor != null) codingNoiseSuppressor.setEnabled(true);
+      }
+      if (AcousticEchoCanceler.isAvailable()) {
+        codingEchoCanceler = AcousticEchoCanceler.create(sid);
+        if (codingEchoCanceler != null) codingEchoCanceler.setEnabled(true);
+      }
+      if (AutomaticGainControl.isAvailable()) {
+        codingGainControl = AutomaticGainControl.create(sid);
+        if (codingGainControl != null) codingGainControl.setEnabled(true);
+      }
+    } catch (Exception ignored) {
+      releaseHardwareVoiceEffects();
+    }
+  }
+
+  private void releaseHardwareVoiceEffects() {
+    if (codingNoiseSuppressor != null) {
+      try { codingNoiseSuppressor.release(); } catch (Exception ignored) {}
+      codingNoiseSuppressor = null;
+    }
+    if (codingEchoCanceler != null) {
+      try { codingEchoCanceler.release(); } catch (Exception ignored) {}
+      codingEchoCanceler = null;
+    }
+    if (codingGainControl != null) {
+      try { codingGainControl.release(); } catch (Exception ignored) {}
+      codingGainControl = null;
+    }
+    if (codingFxAnchorRecord != null) {
+      try { codingFxAnchorRecord.release(); } catch (Exception ignored) {}
+      codingFxAnchorRecord = null;
     }
   }
 
@@ -2497,7 +2654,12 @@ public class MainActivity extends Activity {
       speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
       speechRecognizer.setRecognitionListener(new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {}
-        @Override public void onBeginningOfSpeech() {}
+        @Override public void onBeginningOfSpeech() {
+          if (codingMode && !wakeMode) {
+            stopActiveSpeechInternal();
+            emit(json("type", "coding-speech", "active", false));
+          }
+        }
         @Override public void onRmsChanged(float rmsdB) {
           if (codingMode && !wakeMode) {
             emit(json("type", "coding-voice-rms", "rms", rmsdB));
@@ -2544,6 +2706,7 @@ public class MainActivity extends Activity {
           if (codingMode) {
             lastCodingPartial = "";
             codingSpeechDictationActive = false;
+            configureCommunicationAudioRoute(false);
             emit(json("type", "coding-voice-input-state", "active", false));
             if (!cleanSalvage.isEmpty()) {
               emit(json("type", "coding-voice-input-result", "text", cleanSalvage, "confidence", 0.55, "salvaged", true));
@@ -2551,7 +2714,7 @@ public class MainActivity extends Activity {
               return;
             }
             if (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-              emit(json("type", "coding-voice-input-error", "code", "NO_MATCH", "message", "Speech was unclear or silent. Could you please clarify your coding instruction?"));
+              emit(json("type", "coding-voice-input-error", "code", "NO_MATCH", "message", "Didn't catch that clearly — please repeat closer to the mic."));
             } else if (errorCode != SpeechRecognizer.ERROR_CLIENT) {
               String reason = errorCode == 11
                 ? "Google Speech service disconnected briefly. Try once more or switch to Continuous/Audio fallback."
@@ -2596,11 +2759,12 @@ public class MainActivity extends Activity {
             }
             lastCodingPartial = "";
             codingSpeechDictationActive = false;
+            configureCommunicationAudioRoute(false);
             emit(json("type", "coding-voice-input-state", "active", false));
             if (!best.trim().isEmpty()) {
               emit(json("type", "coding-voice-input-result", "text", best.trim(), "confidence", confidence));
             } else {
-              emit(json("type", "coding-voice-input-error", "code", "EMPTY", "message", "No clear instruction detected. Please speak again."));
+              emit(json("type", "coding-voice-input-error", "code", "EMPTY", "message", "Didn't catch that clearly — please repeat closer to the mic."));
             }
           } else {
             if (best.trim().isEmpty() && !lastVoicePartial.trim().isEmpty()) {
@@ -2623,6 +2787,7 @@ public class MainActivity extends Activity {
           if (wakeMode) {
             checkWakeWordMatch(matches);
           } else if (codingMode) {
+            stopActiveSpeechInternal();
             lastCodingPartial = partialText;
             emit(json("type", "coding-voice-input-partial", "text", partialText));
           } else {
@@ -2643,8 +2808,8 @@ public class MainActivity extends Activity {
         intent.putExtra("android.speech.extra.DICTATION_MODE", true);
       }
       if (codingMode) {
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
       }
       speechRecognizer.startListening(intent);
     } catch (Exception e) {
@@ -2996,9 +3161,12 @@ public class MainActivity extends Activity {
           + "Workflow discipline:\n"
           + "1. Clarity & Speed: Start clear build requests immediately with zero filler talk. Only if a requirement is genuinely ambiguous, ask ONE crisp question and stop.\n"
           + "2. Visible complete code: Whenever writing or modifying code, ALWAYS output complete, self-contained, directly runnable files using FILE: blocks (never omit files, never use '...rest of code' placeholders).\n"
-          + "3. Real product photos & local WebP assets: Whenever building a store, catalog, food/menu app, landing page, or gallery, fetch real product photos cleanly instead of empty gray boxes: create/update `products.json` and `CREDITS.md`, and emit `FETCH_PRODUCT_PHOTOS: item 1, item 2, item 3` so Studio optimizes real WebP photos into `assets/*.webp` with attribution.\n"
-          + "4. Security: NEVER hardcode, request, or embed secret API keys in client HTML/JS. If a feature strictly requires a user's external API key (e.g., stripe, unsplash, openweather), output `NEED_API_KEY: <service> | <1-line reason>` so Studio securely prompts and encrypts it in Android Keystore.\n"
-          + "5. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.\n"
+          + "3. Brand Logo & Dominant Palette: When an attached photo is a LOGO (or extracted palette hexes are given), place the logo crisply in the header navbar, `<link rel=\"icon\">`, footer, and loading splash, and derive your CSS custom properties (`--primary`, `--accent`, `--surface`) from those extracted hex colors.\n"
+          + "4. Real product photos & local WebP assets: Whenever building a store, catalog, food/menu app, landing page, or gallery, fetch real product photos cleanly instead of empty gray boxes: create/update `products.json` and `CREDITS.md`, and emit `FETCH_PRODUCT_PHOTOS: item 1, item 2, item 3` so Studio optimizes real WebP photos into `assets/*.webp` with attribution.\n"
+          + "5. Modern Design Power & Quality: Ship responsive layouts with clean mobile/tablet/desktop breakpoints (`grid-template-columns` / Tailwind responsive grids), a working Dark/Light theme toggle, accessible ARIA labels + form validation, loading/empty/error states, WCAG AA contrast, and working local navigation/CTA `<a>` links (treat reference brand names as design inspiration only).\n"
+          + "6. Verification Tests: Whenever creating an app or website, include a runnable unit/DOM test file (e.g., `tests/app.test.mjs`) validating core behavior and render invariants so Studio Test runner verifies it immediately.\n"
+          + "7. Security: NEVER hardcode, request, or embed secret API keys in client HTML/JS. If a feature strictly requires a user's external API key (e.g., stripe, unsplash, pexels, pixabay, openweather), output `NEED_API_KEY: <service> | <1-line reason>` so Studio securely prompts and encrypts it in Android Keystore.\n"
+          + "8. Honesty: Never claim tests, builds, or commands executed unless observed in the workspace diagnostics or terminal logs.\n"
           + "Language matching: Respond naturally in the user's language (English, Hindi, Hinglish, or Bengali).\n"
           + "Workspace mutation directives:\n"
           + "- Create or overwrite files cleanly with:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```\n"
@@ -3335,6 +3503,7 @@ public class MainActivity extends Activity {
     pendingLiveContext = null;
     liveGeneration.incrementAndGet();
     allowBackgroundLive = false;
+    configureCommunicationAudioRoute(false);
     stopService(new Intent(this, LiveVoiceService.class));
     HttpsURLConnection connection = liveConnection;
     liveConnection = null;
@@ -3386,10 +3555,10 @@ public class MainActivity extends Activity {
               + officeContext
               + "\nVOICE CALL ENGINEERING CONDUCT:\n"
               + "- Talk like a sharp, friendly staff software engineer on a real phone call: concise, practical, collaborative, never robotic.\n"
-              + "- Match Hindi, Hinglish, Bengali, or English naturally as spoken.\n"
-              + "- Never read raw code fences or long syntax characters aloud. Always call the office_workspace_action tool to inspect files, write/edit/delete/rename files, install npm/pip packages, inspect errors, run commands, build projects, or scaffold complete websites and apps directly inside the active workspace.\n"
+              + "- Match Hindi, Hinglish, Bengali, or English naturally as spoken — handle mixed Hindi+English effortlessly.\n"
+              + "- Never read raw code fences or long syntax characters aloud. Always call the office_workspace_action tool to inspect files, write/edit/delete/rename files, update CSS themes/sections live, install npm/pip packages, inspect errors, run commands, add runnable verification tests, build projects, or scaffold complete responsive websites (dark/light toggle, logo branding, ARIA) directly inside the active workspace.\n"
               + "- When the user interrupts you mid-sentence, stop immediately and follow their new instructions.\n"
-              + "- Ask one quick clarifying question whenever a request is ambiguous."
+              + "- Never guess garbled/unclear speech; if uncertain, politely ask them to repeat once."
             : "[Current Date & Time: " + nowDateTime + "]\n"
               + personality
               + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
@@ -3633,6 +3802,7 @@ public class MainActivity extends Activity {
     if (activeConnection != null) activeConnection.disconnect();
     network.shutdownNow();
     stopActiveSpeechInternal();
+    configureCommunicationAudioRoute(false);
     ttsExecutor.shutdownNow();
     if (tts != null) { tts.shutdown(); }
     if (web != null) { web.removeJavascriptInterface("MyraaNative"); web.destroy(); web = null; }

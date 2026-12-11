@@ -526,3 +526,115 @@ html.dark, html.dark body, html.dark #root {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* AI Agent GPU-only Animations (strictly transform & opacity for 60fps mobile) */
+@keyframes agent-scan-line {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes agent-new-line-flash {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes agent-orb-swirl {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes agent-done-burst {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.88;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes agent-step-pulse {
+  0%, 100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+.agent-scan-sweep {
+  will-change: transform, opacity;
+  animation: agent-scan-line 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.agent-line-flash-overlay {
+  will-change: opacity;
+  animation: agent-new-line-flash 0.95s ease-out forwards;
+}
+
+.agent-orb-swirl {
+  will-change: transform;
+  animation: agent-orb-swirl 1.4s linear infinite;
+}
+
+.agent-orb-done-burst {
+  will-change: transform, opacity;
+  animation: agent-done-burst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.agent-step-chip-active {
+  will-change: transform, opacity;
+  animation: agent-step-pulse 1.5s ease-in-out infinite;
+}
+
+[data-agent-paused="true"] .agent-scan-sweep,
+[data-agent-paused="true"] .agent-orb-swirl,
+[data-agent-paused="true"] .agent-step-chip-active,
+[data-agent-paused="true"] .cyber-progress-indeterminate,
+[data-agent-eco="true"] .agent-scan-sweep,
+[data-agent-eco="true"] .agent-step-chip-active {
+  animation-play-state: paused !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-scan-sweep,
+  .agent-line-flash-overlay,
+  .agent-orb-swirl,
+  .agent-orb-done-burst,
+  .agent-step-chip-active {
+    animation: none !important;
+  }
+}
+

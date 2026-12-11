@@ -19,6 +19,15 @@ export type EditorThemeId =
   | 'midnight-neon'
   | 'crisp-daylight';
 
+export type AgentThemeId =
+  | 'neon-cyan'
+  | 'matrix-green'
+  | 'crimson-red'
+  | 'violet-pulse'
+  | 'gold-black'
+  | 'ice-blue'
+  | 'light';
+
 export type ProjectTemplateId =
   | 'web-app'
   | 'landing-page'
@@ -309,6 +318,8 @@ export interface StudioVoiceSettings {
 export interface StudioSettings {
   themeMode: 'dark' | 'light';
   editorTheme: EditorThemeId;
+  agentTheme?: AgentThemeId;
+  ecoMode?: boolean;
   fontSize: number;
   tabSize: number;
   wordWrap: boolean;
@@ -355,6 +366,8 @@ export const EDITOR_THEMES: Array<{ id: EditorThemeId; label: string; isDark: bo
 export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   themeMode: 'dark',
   editorTheme: 'obsidian',
+  agentTheme: 'neon-cyan',
+  ecoMode: false,
   fontSize: 13,
   tabSize: 2,
   wordWrap: false,

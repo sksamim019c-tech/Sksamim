@@ -59,8 +59,15 @@ import {
   AgentPane,
   extractConciseAgentSummary,
   extractLatestInstructionFromChat,
+  isBinaryImageAssetPath,
+  type AgentTestRunState,
   type StudioLinkAttachment,
 } from './AgentPane';
+import {
+  loadSavedAgentThemeId,
+  parseAgentThemeCommand,
+  saveAgentThemeId,
+} from './agentThemes';
 import {
   AgentTimelinePane,
   DestructiveConfirmModal,
@@ -77,6 +84,10 @@ import {
 import { CodeEditorPane, type StreamingEditorFile } from './CodeEditorPane';
 import { CodingAssistantPane } from './CodingAssistantPane';
 import { saveAttachedPhotosAsProjectWebpAssets } from './imageTools';
+import {
+  loadOnDeviceSpeakerProfile,
+  type OnDeviceSpeakerProfile,
+} from './speakerProfile';
 import {
   parseNeedApiKeyDirective,
   saveStudioApiKey,
@@ -134,6 +145,7 @@ import type {
   AgentStepItem,
   AgentStepPhase,
   AgentStepStatus,
+  AgentThemeId,
   CodeDiagnostic,
   CodingMessage,
   CodingStudioPersistedState,
@@ -468,6 +480,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const [streamingEditorFile, setStreamingEditorFile] = useState<StreamingEditorFile | null>(null);
   const [streamingCompletedPaths, setStreamingCompletedPaths] = useState<string[]>([]);
   const [agentStatusLine, setAgentStatusLine] = useState('Done');
+  const [agentHasActivity, setAgentHasActivity] = useState(false);
+  const [agentFileBeforeEditMap, setAgentFileBeforeEditMap] = useState<Record<string, string>>({});
+  const [agentTestState, setAgentTestState] = useState<AgentTestRunState>({ status: 'idle' });
+  const [previewRefreshNonce, setPreviewRefreshNonce] = useState(0);
+  const [agentThemeId, setAgentThemeId] = useState<AgentThemeId>(
+    () => studioState.settings.agentTheme || loadSavedAgentThemeId(),
+  );
+  const [ecoMode, setEcoMode] = useState<boolean>(() => Boolean(studioState.settings.ecoMode));
+  const speakerProfileRef = useRef<OnDeviceSpeakerProfile | null>(loadOnDeviceSpeakerProfile());
   const [terminalSubTab, setTerminalSubTab] = useState<TerminalSubTab>('shell');
   const [draftVoiceText, setDraftVoiceText] = useState<string | null>(null);
   const activeReqIdRef = useRef<string | null>(null);
@@ -479,6 +500,26 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const executeRawTerminalCommandRef = useRef<((cmd: string, targetSessionId?: string) => Promise<boolean>) | null>(null);
   const lastStableProjectIssuesRef = useRef(0);
+
+  const triggerLightHaptic = useCallback(() => {
+    try {
+      if (bridge?.vibrateLight) {
+        bridge.vibrateLight();
+      } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(10);
+      }
+    } catch {
+      /* ignore haptic unavailable */
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    if (codingMode) {
+      setActiveSection('ide');
+      setMaximizedPane('none');
+      setMobilePane('agent');
+    }
+  }, [codingMode]);
 
   const [agentSteps, setAgentSteps] = useState<AgentStepItem[]>([]);
   const [studioLogs, setStudioLogs] = useState<StudioLogEntry[]>([]);
@@ -990,6 +1031,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       ) {
         recordUndoSnapshot(prevProj, `${opSummary.operation}: ${opSummary.detail}`);
       }
+      if (opSummary?.operation === 'write_file' && opSummary.detail) {
+        const prevFileNode = prevProj?.nodes.find((n) => n.kind === 'file' && n.path === opSummary.detail);
+        if (prevFileNode && !isBinaryImageAssetPath(prevFileNode.path)) {
+          setAgentFileBeforeEditMap((prev) =>
+            prev[prevFileNode.path] !== undefined
+              ? prev
+              : { ...prev, [prevFileNode.path]: prevFileNode.content || '' },
+          );
+        }
+      }
       setStudioState((prev) => ({
         ...prev,
         projects: prev.projects.map((p) => (p.id === nextProj.id ? nextProj : p)),
@@ -1007,7 +1058,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         ]);
         appendCallTranscriptChunk('system', `${opSummary.operation}: ${opSummary.detail}`);
         if (opSummary.operation === 'write_file') {
+          setAgentHasActivity(true);
+          setAgentStatusLine('Done');
+          setPreviewRefreshNonce((n) => n + 1);
           setShowPreviewSplitDesktop(true);
+          triggerLightHaptic();
         }
       }
     },
@@ -1146,6 +1201,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
     );
 
     const session = new MyraaAudioSession({
+      onlyMyVoiceProfile: speakerProfileRef.current,
+      voiceStopDelayMs: 900,
+      onSpeakerRejected: () => {
+        setAgentStatusLine('Only My Voice: waiting');
+      },
       connection: {
         createSocket: () =>
           new CodingOfficeTransport({
@@ -1217,25 +1277,34 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         stateRef.current.projects[0];
       const progress = parseStreamingFilesProgress(partialText, project.activePath);
       setStreamingReply(partialText);
-      setStreamingCompletedPaths(progress.completedPatches.map((p) => p.path));
+      setStreamingCompletedPaths(
+        progress.completedPatches.map((p) => p.path).filter((p) => !isBinaryImageAssetPath(p)),
+      );
 
-      if (progress.activeFile) {
+      if (progress.activeFile && !isBinaryImageAssetPath(progress.activeFile.path)) {
         const lineCount = progress.activeFile.content.split('\n').length;
+        const targetPath = progress.activeFile.path;
+        setAgentHasActivity(true);
+        const existingNode = project.nodes.find((n) => n.kind === 'file' && n.path === targetPath);
+        if (existingNode) {
+          setAgentFileBeforeEditMap((prev) =>
+            prev[targetPath] !== undefined ? prev : { ...prev, [targetPath]: existingNode.content || '' },
+          );
+        }
         setStreamingEditorFile({
-          path: progress.activeFile.path,
+          path: targetPath,
           language: progress.activeFile.language,
           content: progress.activeFile.content,
           lineCount,
         });
-        setAgentStatusLine(`Writing ${progress.activeFile.path}`);
+        setAgentStatusLine(`Writing ${targetPath}`);
         advanceAgentStep(
           'writing',
-          `Writing ${progress.activeFile.path}`,
+          `Writing ${targetPath}`,
           'running',
           `${lineCount} lines`,
         );
 
-        const targetPath = progress.activeFile.path;
         const needsTabFocus =
           project.activePath !== targetPath ||
           !project.openPaths.includes(targetPath) ||
@@ -1332,8 +1401,24 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           ? `AI Auto-Fix (${autoFixAttemptCountRef.current}/${MAX_AUTO_FIX_ATTEMPTS})`
           : `AI Edit (${safeOps.patches[0]?.path || safeOps.renames[0]?.to || 'workspace'})`,
       );
+      setAgentFileBeforeEditMap((prev) => {
+        const next = { ...prev };
+        for (const p of safeOps.patches) {
+          if (isBinaryImageAssetPath(p.path)) continue;
+          if (next[p.path] === undefined) {
+            const existing = latestProject.nodes.find((n) => n.kind === 'file' && n.path === p.path);
+            if (existing) next[p.path] = existing.content || '';
+          }
+        }
+        return next;
+      });
+
       const appliedProject = applyWorkspaceOperations(latestProject, safeOps);
-      const primaryPatch = safeOps.patches.find((p) => p.path === 'index.html') || safeOps.patches[0];
+      const nonBinaryPatches = safeOps.patches.filter((p) => !isBinaryImageAssetPath(p.path));
+      const primaryPatch =
+        nonBinaryPatches.find((p) => p.path === 'index.html') ||
+        nonBinaryPatches[0] ||
+        safeOps.patches[0];
       const focusedProject: StudioProject = primaryPatch
         ? {
             ...appliedProject,
@@ -1346,6 +1431,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         : { ...appliedProject, updatedAt: Date.now() };
 
       updateProject(latestProject.id, () => focusedProject);
+      setAgentHasActivity(true);
+      setPreviewRefreshNonce((n) => n + 1);
 
       const errorDiags: Array<{ path: string; line: number; message: string }> = [];
       for (const node of focusedProject.nodes) {
@@ -1382,6 +1469,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         autoFixAttemptCountRef.current += 1;
         const attemptNum = autoFixAttemptCountRef.current;
         setAgentStatusLine('Fixing');
+        setAgentTestState({
+          status: 'fixing',
+          detail: `${errorDiags[0].path}:${errorDiags[0].line} (${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})`,
+        });
         advanceAgentStep(
           'fixing',
           `Fixing (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})`,
@@ -1413,6 +1504,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         }, 140);
       } else if (errorDiags.length > 0) {
         setAgentStatusLine('Needs fix');
+        setAgentTestState({
+          status: 'failing',
+          detail: `${errorDiags[0].path}:${errorDiags[0].line} - ${errorDiags[0].message}`,
+        });
         advanceAgentStep(
           'summary',
           'Summary',
@@ -1442,17 +1537,16 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           autoFixAttemptCountRef.current < MAX_AUTO_FIX_ATTEMPTS
         ) {
           setAgentStatusLine('Running tests');
+          setAgentTestState({ status: 'running', detail: 'Verifying generated tests' });
           advanceAgentStep('testing', 'Running tests', 'running', 'Verifying project test suite');
           void executeRawTerminalCommandRef.current('test').then((testsPassed) => {
             if (testsPassed) {
               setAgentStatusLine('Done');
+              setAgentTestState({ status: 'passed', detail: 'All assertions passed' });
               advanceAgentStep('testing', 'Tests passed', 'done', 'All assertions passed');
               advanceAgentStep('summary', 'Done', 'done', 'Verified with tests passing');
-              showToast(
-                hasWebOutput
-                  ? `Updated ${ops.patches.length || 1} file(s) & tests passed.`
-                  : `Updated ${ops.patches.length || 1} file(s) & tests passed.`,
-              );
+              triggerLightHaptic();
+              showToast(`Updated ${ops.patches.length || 1} file(s) & tests passed.`);
               return;
             }
             if (autoFixAttemptCountRef.current < MAX_AUTO_FIX_ATTEMPTS) {
@@ -1467,6 +1561,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
                 .join('\n')
                 .slice(0, 900);
               setAgentStatusLine('Fixing');
+              setAgentTestState({
+                status: 'failing',
+                detail: failTail.split('\n')[0] || `Fixing (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})`,
+              });
               advanceAgentStep(
                 'fixing',
                 `Fixing (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})`,
@@ -1477,6 +1575,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
                 `Tests failed — auto-fixing (${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})...`,
               );
               setTimeout(() => {
+                setAgentTestState({
+                  status: 'fixing',
+                  detail: `Auto-fix attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS}`,
+                });
                 void sendPromptRef.current(
                   `Fix these failing tests immediately (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS}) and return complete corrected FILE: blocks:\n${failTail}`,
                   'text',
@@ -1485,6 +1587,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
               }, 160);
             } else {
               setAgentStatusLine('Tests failed');
+              setAgentTestState({ status: 'failing', detail: 'Tests failed after auto-fix attempts' });
               advanceAgentStep(
                 'summary',
                 'Summary',
@@ -1496,12 +1599,14 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           });
         } else {
           setAgentStatusLine('Done');
+          setAgentTestState((cur) => (cur.status === 'fixing' ? { status: 'passed', detail: 'Issue fixed cleanly' } : { status: 'idle' }));
           advanceAgentStep(
             'summary',
             'Summary',
             'done',
             `${ops.patches.length || 1} file(s) ready with zero syntax errors`,
           );
+          triggerLightHaptic();
           appendStudioLog(
             'info',
             `Verified ${ops.patches.length || 1} file(s) with zero syntax errors.`,
@@ -1517,7 +1622,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
       return ops;
     },
-    [advanceAgentStep, appendStudioLog, recordUndoSnapshot, showToast, updateProject],
+    [advanceAgentStep, appendStudioLog, recordUndoSnapshot, showToast, triggerLightHaptic, updateProject],
   );
 
   const handleNewTermuxSession = useCallback(() => {
@@ -1555,10 +1660,31 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         stateRef.current.projects.find((p) => p.id === stateRef.current.activeProjectId) ||
         stateRef.current.projects[0];
 
+      const themeCmd = !isAutoFixPass ? parseAgentThemeCommand(prompt) : null;
+      if (themeCmd) {
+        setAgentThemeId(themeCmd.id);
+        saveAgentThemeId(themeCmd.id);
+        setStudioState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, agentTheme: themeCmd.id },
+        }));
+        const msg = `Switched AI Agent theme to ${themeCmd.label}.`;
+        showToast(msg);
+        if (source === 'voice') {
+          speakCodingAnswer(msg);
+        }
+        return;
+      }
+
       const modeToggle = detectCodingModeToggle(prompt);
       if (modeToggle && !isAutoFixPass) {
         const enabled = modeToggle.enabled;
         onToggleCodingMode?.(enabled);
+        if (enabled) {
+          setActiveSection('ide');
+          setMaximizedPane('none');
+          setMobilePane('agent');
+        }
         const msg = enabled
           ? 'Coding mode is now ON — commands go straight to building.'
           : 'Coding mode is now OFF — back to normal assistant mode.';
@@ -1583,6 +1709,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
       if (!isAutoFixPass) {
         autoFixAttemptCountRef.current = 0;
+        setAgentHasActivity(true);
+        setAgentFileBeforeEditMap({});
+        setAgentTestState({ status: 'idle' });
         setAgentSteps([
           {
             id: makeNodeId(),
@@ -1751,17 +1880,41 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       }
 
       // Persist any attached photos immediately as compressed responsive WebP assets inside assets/*.webp + CREDITS.md
+      // Automatically distinguish brand Logos (extracting dominant hex palette) vs Product photos.
       let enrichedPrompt = prompt;
       let workingProject = project;
       if (!isAutoFixPass && attachedImages.length > 0) {
-        setAgentStatusLine('Adding product photos');
-        const assetResult = await saveAttachedPhotosAsProjectWebpAssets(workingProject, attachedImages);
+        setAgentStatusLine('Adding images');
+        const assetResult = await saveAttachedPhotosAsProjectWebpAssets(
+          workingProject,
+          attachedImages,
+          prompt,
+        );
         workingProject = assetResult.project;
         updateProject(workingProject.id, () => assetResult.project);
-        const assetSummary = assetResult.savedAssets
-          .map((a) => `- ${a.path} (small: ${a.smallPath}, alt: "${a.alt}")`)
-          .join('\n');
-        enrichedPrompt = `${prompt}\n\n[SAVED LOCAL WEBP ASSETS TO USE IN PROJECT]\n${assetSummary}\nAlso recorded in CREDITS.md.`;
+        const logoAssets = assetResult.savedAssets.filter((a) => a.role === 'logo');
+        const productAssets = assetResult.savedAssets.filter((a) => a.role !== 'logo');
+        const sections: string[] = [];
+        if (logoAssets.length > 0) {
+          const logoSummary = logoAssets
+            .map(
+              (a) =>
+                `- Logo ${a.path} (alt: "${a.alt}"${a.paletteHexes?.length ? `, extracted palette: ${a.paletteHexes.join(', ')}` : ''})`,
+            )
+            .join('\n');
+          sections.push(
+            `[BRAND LOGO & DOMINANT COLOR PALETTE]\n${logoSummary}\nPlace the logo cleanly with object-fit:contain in the header navbar, <link rel="icon">, footer, and loading splash, and derive primary/accent CSS colors from the extracted logo palette.`,
+          );
+        }
+        if (productAssets.length > 0) {
+          const productSummary = productAssets
+            .map((a) => `- Product ${a.path} (small: ${a.smallPath}, alt: "${a.alt}")`)
+            .join('\n');
+          sections.push(
+            `[SAVED PRODUCT WEBP ASSETS TO SHOWCASE]\n${productSummary}\nRender crisp responsive cards with realistic names, prices, and alt text (also listed in CREDITS.md).`,
+          );
+        }
+        enrichedPrompt = `${prompt}\n\n${sections.join('\n\n')}`;
         setReferenceImages([]);
       }
       if (!isAutoFixPass && attachedLinksRef.current.length > 0) {
@@ -1994,6 +2147,25 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         return;
       }
 
+      const themeCmd = parseAgentThemeCommand(cleaned);
+      if (themeCmd) {
+        terminalVoiceTargetRef.current = false;
+        setTerminalMicActive(false);
+        setVoicePhase('idle');
+        setAgentThemeId(themeCmd.id);
+        saveAgentThemeId(themeCmd.id);
+        setStudioState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, agentTheme: themeCmd.id },
+        }));
+        const msg = `Switched Agent theme to ${themeCmd.label}.`;
+        showToast(msg);
+        if (stateRef.current.settings.voice.speakReplies) {
+          speakCodingAnswer(msg);
+        }
+        return;
+      }
+
       const modeCmd = detectCodingModeToggle(cleaned);
       if (modeCmd) {
         const enabled = modeCmd.enabled;
@@ -2001,6 +2173,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setTerminalMicActive(false);
         setVoicePhase('idle');
         onToggleCodingMode?.(enabled);
+        if (enabled) {
+          setActiveSection('ide');
+          setMaximizedPane('none');
+          setMobilePane('agent');
+        }
         const msg = enabled
           ? 'Coding mode on. Ready to build.'
           : 'Coding mode off. Back to chat.';
@@ -3698,7 +3875,19 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const handleSendCallNote = (text: string) => {
     const cleaned = text.trim();
     if (!cleaned) return;
+    const themeCmd = parseAgentThemeCommand(cleaned);
+    if (themeCmd) {
+      setAgentThemeId(themeCmd.id);
+      saveAgentThemeId(themeCmd.id);
+      setStudioState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, agentTheme: themeCmd.id },
+      }));
+      showToast(`Switched Agent theme to ${themeCmd.label}.`);
+      return;
+    }
     if (audioSessionRef.current && callState !== 'disconnected') {
+      setAgentHasActivity(true);
       appendCallTranscriptChunk('user', cleaned);
       audioSessionRef.current.sendText(cleaned);
     } else {
@@ -3803,6 +3992,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setActiveTermuxId(restored.activeId);
         setSplitEditorPath(null);
         setRuntimeLogs([]);
+        setAgentHasActivity(false);
+        setAgentFileBeforeEditMap({});
+        setAgentTestState({ status: 'idle' });
       }}
       onCreateProject={(name, template: ProjectTemplateId) => {
         const proj = createStarterProject(template, name);
@@ -3826,6 +4018,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setActiveTermuxId(fresh.id);
         setSplitEditorPath(null);
         setRuntimeLogs([]);
+        setAgentHasActivity(false);
+        setAgentFileBeforeEditMap({});
+        setAgentTestState({ status: 'idle' });
         showToast(`Created project "${proj.name}".`);
       }}
       onRenameProject={(projectId, newName) => {
@@ -4054,6 +4249,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const previewNode = (
     <PreviewPane
       project={activeProject}
+      refreshNonce={previewRefreshNonce}
       isMaximized={maximizedPane === 'preview'}
       referenceImages={referenceImages}
       onAttachReferenceImage={(files) => void handleImportFiles(files, false)}
@@ -4260,27 +4456,61 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
     [activeChat, callTranscript],
   );
 
+  const displayedAgentFilePath =
+    streamingEditorFile && !isBinaryImageAssetPath(streamingEditorFile.path)
+      ? streamingEditorFile.path
+      : activeFile && !isBinaryImageAssetPath(activeFile.path, activeFile.content)
+        ? activeFile.path
+        : '';
+
   const agentPaneNode = (
     <AgentPane
       projectName={activeProject.name}
+      projectTemplate={activeProject.template}
+      hasActivity={agentHasActivity}
       streamingFile={streamingEditorFile}
       activeFile={activeFile}
+      previousFileContent={
+        displayedAgentFilePath ? agentFileBeforeEditMap[displayedAgentFilePath] : undefined
+      }
       streamingCompletedPaths={streamingCompletedPaths}
       busy={aiBusy}
       statusLine={computedAgentStatusText}
+      testState={agentTestState}
       latestUserInstruction={latestUserInstruction}
       latestAgentSummary={latestAgentSummary}
+      agentThemeId={agentThemeId}
+      ecoMode={ecoMode}
       voiceListening={voiceListening}
       voicePartial={voicePartial}
+      voiceLevel={voiceLevel}
       voiceSpeaking={voiceSpeaking}
       callState={callState}
       callSeconds={callSeconds}
+      callMicMuted={micMuted}
+      inputAnalyser={audioSessionRef.current?.inputAnalyser || null}
+      outputAnalyser={audioSessionRef.current?.outputAnalyser || null}
       clarificationPrompt={clarificationPrompt}
       pendingApiKeyRequest={pendingApiKeyRequest}
       referenceImages={referenceImages}
       attachedLinks={attachedLinks}
       draftText={draftVoiceText}
       onConsumeDraftText={() => setDraftVoiceText(null)}
+      onSelectAgentTheme={(themeId) => {
+        setAgentThemeId(themeId);
+        saveAgentThemeId(themeId);
+        setStudioState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, agentTheme: themeId },
+        }));
+      }}
+      onToggleEcoMode={(nextEco) => {
+        setEcoMode(nextEco);
+        setStudioState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, ecoMode: nextEco },
+        }));
+      }}
       onOpenFileInCode={(filePath) => {
         updateProject(activeProject.id, (prev) => ({
           ...prev,
@@ -4290,6 +4520,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setActiveSection('ide');
         setMaximizedPane('none');
         setMobilePane('editor');
+      }}
+      onOpenPreview={() => {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        setShowPreviewSplitDesktop(true);
+        setMobilePane('preview');
       }}
       onSendInstruction={(prompt, source = 'text') => {
         if (
@@ -4322,12 +4558,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setAttachedLinks((prev) => prev.filter((l) => l.id !== id))
       }
       onToggleMic={() => void toggleCodingMic(false, 'assistant')}
+      onHoldMicStart={() => void toggleCodingMic(true, 'assistant')}
+      onHoldMicEnd={() => {
+        if (voiceListening) void toggleCodingMic(false, 'assistant');
+      }}
       onToggleCall={() => {
         if (callState === 'disconnected') {
           void startOfficeVoiceCall();
         } else {
           endOfficeVoiceCall();
         }
+      }}
+      onToggleCallMute={() => {
+        const nextMuted = !micMuted;
+        setMicMuted(nextMuted);
+        audioSessionRef.current?.setMicMuted(nextMuted);
       }}
       onStopSpeaking={stopCodingSpeech}
       onDismissClarification={() => setClarificationPrompt(null)}
@@ -4337,22 +4582,28 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         if (res.ok) {
           setPendingApiKeyRequest(null);
           if (promptRequestsMediaAssets(lastSubmittedPromptRef.current.prompt) || service === 'unsplash' || service === 'pexels' || service === 'pixabay') {
-            setAgentStatusLine('Adding product photos');
+            setAgentStatusLine('Adding images');
             const latestProj =
               stateRef.current.projects.find((p) => p.id === activeProject.id) || activeProject;
             const mediaOutcome = await runAutonomousMediaEnrichment({
               project: latestProj,
-              prompt: lastSubmittedPromptRef.current.prompt || 'add product photos',
+              prompt: lastSubmittedPromptRef.current.prompt || 'add products',
               replyText: '',
             });
             if (mediaOutcome.addedCount > 0) {
               updateProject(activeProject.id, () => mediaOutcome.project);
+              setPreviewRefreshNonce((n) => n + 1);
             }
             setAgentStatusLine('Done');
           }
         }
       }}
       onDismissApiKeyRequest={() => setPendingApiKeyRequest(null)}
+      onSpeakerProfileUpdated={(profile) => {
+        speakerProfileRef.current = profile;
+        audioSessionRef.current?.setOnlyMyVoiceProfile(profile);
+        if (profile) showToast('Only My Voice enabled on-device.');
+      }}
     />
   );
 
@@ -5198,22 +5449,41 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         </div>
       )}
 
-      {/* Clean 4-Action Bottom Bar (Run · Test · Voice · More, with conditional Fix only when errors exist) */}
+      {/* Clean Single-Row Bottom Bar (AI Agent · Run · Test · [Fix] · Voice · More) */}
       <footer
         aria-label="AI Coding Studio Bottom Bar"
-        className="cyber-bottom-dock border-t border-slate-200 dark:border-cyan-500/30 bg-white/95 dark:bg-[#040812] p-3 shrink-0"
+        className="cyber-bottom-dock border-t border-slate-200 dark:border-cyan-500/30 bg-white/95 dark:bg-[#040812] px-2 py-2.5 sm:p-3 shrink-0"
       >
         <div
           className={`mx-auto grid max-w-4xl ${
-            hasAnyStudioError ? 'grid-cols-5' : 'grid-cols-4'
-          } gap-3`}
+            hasAnyStudioError ? 'grid-cols-6' : 'grid-cols-5'
+          } gap-1.5 sm:gap-2.5`}
         >
-          {/* 1. Run */}
+          {/* 1. AI Agent */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('ide');
+              setMaximizedPane('none');
+              setMobilePane('agent');
+            }}
+            aria-pressed={activeSection === 'ide' && mobilePane === 'agent'}
+            className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border px-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+              activeSection === 'ide' && mobilePane === 'agent'
+                ? 'border-cyan-500/75 bg-cyan-500/24 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
+                : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-200'
+            }`}
+          >
+            <Bot size={16} />
+            <span>AI Agent</span>
+          </button>
+
+          {/* 2. Run */}
           {terminalRunning ? (
             <button
               type="button"
               onClick={() => workerAbortRef.current?.()}
-              className="cyber-3d-btn cyber-3d-rose-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-rose-500/65 bg-rose-500/20 px-2 text-xs font-semibold text-rose-700 dark:text-rose-200 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-rose-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-rose-500/65 bg-rose-500/20 px-1 text-[11px] font-semibold whitespace-nowrap text-rose-700 dark:text-rose-200 cursor-pointer"
             >
               <Square size={16} />
               <span>Stop</span>
@@ -5222,42 +5492,42 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
             <button
               type="button"
               onClick={() => handleQuickStudioAction('run')}
-              className="cyber-3d-btn cyber-3d-emerald-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-emerald-500/55 bg-emerald-500/18 px-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-emerald-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-emerald-500/55 bg-emerald-500/18 px-1 text-[11px] font-semibold whitespace-nowrap text-emerald-800 dark:text-emerald-200 cursor-pointer"
             >
               <Play size={16} />
               <span>Run</span>
             </button>
           )}
 
-          {/* 2. Test */}
+          {/* 3. Test */}
           <button
             type="button"
             onClick={() => handleQuickStudioAction('test')}
-            className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-cyan-500/50 bg-cyan-500/15 px-2 text-xs font-semibold text-cyan-800 dark:text-cyan-200 cursor-pointer"
+            className="cyber-3d-btn cyber-3d-cyan-active flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-cyan-500/50 bg-cyan-500/15 px-1 text-[11px] font-semibold whitespace-nowrap text-cyan-800 dark:text-cyan-200 cursor-pointer"
           >
             <TestTube2 size={16} />
             <span>Test</span>
           </button>
 
-          {/* 3. Conditional Fix (shown strictly when an error exists) */}
+          {/* 4. Conditional Fix (shown strictly when an error exists) */}
           {hasAnyStudioError && (
             <button
               type="button"
               onClick={() => handleQuickStudioAction('fix')}
               disabled={aiBusy}
-              className="cyber-3d-btn cyber-3d-amber-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-amber-500/55 bg-amber-500/16 px-2 text-xs font-semibold text-amber-800 dark:text-amber-200 disabled:opacity-45 cursor-pointer"
+              className="cyber-3d-btn cyber-3d-amber-glow flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border border-amber-500/55 bg-amber-500/16 px-1 text-[11px] font-semibold whitespace-nowrap text-amber-800 dark:text-amber-200 disabled:opacity-45 cursor-pointer"
             >
               <Wrench size={16} />
               <span>Fix</span>
             </button>
           )}
 
-          {/* 4. Voice */}
+          {/* 5. Voice */}
           <button
             type="button"
             onClick={() => void toggleCodingMic(false)}
             aria-pressed={voiceListening}
-            className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 text-xs font-semibold cursor-pointer ${
+            className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border px-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
               voiceListening
                 ? 'border-rose-500/75 bg-rose-500/24 text-rose-700 dark:text-rose-200 cyber-3d-rose-glow'
                 : 'border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-200'
@@ -5267,12 +5537,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
             <span>Voice</span>
           </button>
 
-          {/* 5. More */}
+          {/* 6. More */}
           <button
             type="button"
             onClick={() => setControlsOpen((v) => !v)}
             aria-expanded={controlsOpen}
-            className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 text-xs font-semibold cursor-pointer ${
+            className={`cyber-3d-btn flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl border px-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
               controlsOpen
                 ? 'border-cyan-500/70 bg-cyan-500/24 text-cyan-800 dark:text-cyan-200 cyber-3d-cyan-active'
                 : 'border-slate-300 dark:border-white/20 bg-slate-100 dark:bg-[#0d1526] text-slate-700 dark:text-slate-200'

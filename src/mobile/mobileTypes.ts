@@ -365,6 +365,9 @@ export interface MobileBridge {
   markProviderKeyNeeded?(service: string, needed: boolean): void;
   readClipboardText?(): string;
   testProviderApiKey?(id: string, service: string, candidateKey: string): void;
+  saveVoiceProfile?(json: string): boolean;
+  getVoiceProfile?(): string;
+  clearVoiceProfile?(): void;
 }
 
 export type ProviderApiKeyId =

@@ -9,6 +9,13 @@
  * - Input & Output AnalyserNodes for real-time waveform visuals.
  */
 
+import {
+  evaluateNearFieldVoice,
+  extractSpeakerSample,
+  verifySpeakerMatch,
+  type OnDeviceSpeakerProfile,
+} from "../mobile/coding/speakerProfile";
+
 export type LiveState = "disconnected" | "connecting" | "listening" | "speaking";
 
 // PCM Conversion Helper: converts Float32Array [-1.0, 1.0] to signed Int16 Raw PCM Little Endian
@@ -232,10 +239,12 @@ export class MyraaAudioSession {
   private interruptedIgnoreUntil = 0;
   private readonly voiceThreshold = 0.0085;
   private readonly voiceStartFrames = 1;
-  private readonly voiceStopDelayMs = 220;
+  private voiceStopDelayMs = 220;
   private readonly bargeInGuardMs = 240;
   private readonly bargeInStartFrames = 2;
   private readonly bargeInVoiceThreshold = 0.034;
+  private onlyMyVoiceProfile: OnDeviceSpeakerProfile | null = null;
+  private onSpeakerRejected?: (reason: string) => void;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
@@ -265,6 +274,9 @@ export class MyraaAudioSession {
     onMemorySync?: (memories: any[]) => void;
     onScreenVisionState?: (state: "idle" | "capturing" | "ready" | "error", info: { activeWindow?: string | null; error?: string | null }) => void;
     onOpenUrl?: (url: string) => void;
+    onSpeakerRejected?: (reason: string) => void;
+    onlyMyVoiceProfile?: OnDeviceSpeakerProfile | null;
+    voiceStopDelayMs?: number;
     connection?: AudioConnection;
   }) {
     this.connection = handlers.connection;
@@ -276,6 +288,15 @@ export class MyraaAudioSession {
     this.onMemorySync = handlers.onMemorySync;
     this.onScreenVisionState = handlers.onScreenVisionState;
     this.onOpenUrl = handlers.onOpenUrl;
+    this.onSpeakerRejected = handlers.onSpeakerRejected;
+    this.onlyMyVoiceProfile = handlers.onlyMyVoiceProfile ?? null;
+    if (typeof handlers.voiceStopDelayMs === "number" && handlers.voiceStopDelayMs >= 160) {
+      this.voiceStopDelayMs = handlers.voiceStopDelayMs;
+    }
+  }
+
+  public setOnlyMyVoiceProfile(profile: OnDeviceSpeakerProfile | null) {
+    this.onlyMyVoiceProfile = profile;
   }
 
   private setState(state: LiveState) {
@@ -717,16 +738,33 @@ export class MyraaAudioSession {
     if (!myraaOutputActive && !this.userSpeaking && rms < 0.04) {
       this.ambientNoiseFloor = this.ambientNoiseFloor * 0.96 + rms * 0.04;
     }
-    const noiseAdaptedThreshold = Math.max(this.voiceThreshold, Math.min(0.045, this.ambientNoiseFloor * 2.2));
+    const nearField = evaluateNearFieldVoice(rms, this.ambientNoiseFloor);
     const threshold = myraaOutputActive
       ? Math.max(
           this.bargeInVoiceThreshold,
           Math.min(0.11, outputRms * 0.36 + 0.016),
         )
-      : noiseAdaptedThreshold;
+      : nearField.threshold;
     const requiredFrames = myraaOutputActive ? this.bargeInStartFrames : this.voiceStartFrames;
 
-    if (rms >= threshold) {
+    if (rms >= threshold && (myraaOutputActive || nearField.accepted)) {
+      if (this.onlyMyVoiceProfile && !this.userSpeaking) {
+        let freqBins: Uint8Array | null = null;
+        if (this.inputAnalyser) {
+          freqBins = new Uint8Array(this.inputAnalyser.frequencyBinCount);
+          this.inputAnalyser.getByteFrequencyData(freqBins);
+        }
+        const sample = extractSpeakerSample(samples, freqBins, 16000);
+        if (sample) {
+          const verdict = verifySpeakerMatch(sample, this.onlyMyVoiceProfile);
+          if (!verdict.matched) {
+            this.voiceFrames = 0;
+            this.onSpeakerRejected?.(verdict.reason);
+            return false;
+          }
+        }
+      }
+
       this.lastVoiceAt = timestamp;
       this.voiceFrames += 1;
       if (!this.userSpeaking && this.voiceFrames >= requiredFrames) {

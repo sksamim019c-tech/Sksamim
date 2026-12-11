@@ -1075,6 +1075,9 @@ export function promptRequestsMediaAssets(promptText: string): boolean {
     /\b(?:add|put|include|fetch|find|generate|use|real|stock|product)\b[\s\S]{0,30}\b(?:photos?|images?|pictures?|thumbnails?)\b/i.test(
       promptText || '',
     ) ||
+    /\b(?:add|put|show|create|populate|fill|generate)\s+(?:some\s+|sample\s+|real\s+|more\s+)?products?\b/i.test(
+      promptText || '',
+    ) ||
     /\b(?:grocery|sneaker|fashion|coffee|bakery|restaurant|online)\s+(?:store|shop|market|menu|catalog)\b|\becommerce\s+(?:site|website|store|app)\b/i.test(
       promptText || '',
     )
@@ -1129,8 +1132,11 @@ export async function runAutonomousMediaEnrichment(params: {
       suggestedPrice?: string;
     }> = [];
 
-    // When running bundled inside Android APK with Keystore keys, fetch Unsplash/Pexels metadata via native Keystore proxy first.
-    if (bridge?.studioProxyFetch && (hasStudioApiKey('unsplash') || hasStudioApiKey('pexels'))) {
+    // When running bundled inside Android APK with Keystore keys, fetch Unsplash/Pexels/Pixabay metadata via native Keystore proxy first.
+    if (
+      bridge?.studioProxyFetch &&
+      (hasStudioApiKey('unsplash') || hasStudioApiKey('pexels') || hasStudioApiKey('pixabay'))
+    ) {
       for (const q of queries.slice(0, 6)) {
         let imgUrl = '';
         let title = q;
@@ -1166,6 +1172,21 @@ export async function runAutonomousMediaEnrichment(params: {
             source = 'Pexels';
             license = 'Pexels License (Free commercial use)';
             sourceUrl = String(hit.url || 'https://www.pexels.com');
+          }
+        }
+        if (!imgUrl && hasStudioApiKey('pixabay')) {
+          const r = await performProxiedStudioApiRequest({
+            url: `https://pixabay.com/api/?key={{API_KEY}}&q=${encodeURIComponent(q)}&image_type=photo&per_page=3&safesearch=true`,
+            service: 'pixabay',
+          });
+          const hit = (r.data as any)?.hits?.[0];
+          if (r.ok && (hit?.webformatURL || hit?.previewURL)) {
+            imgUrl = String(hit.webformatURL || hit.previewURL);
+            title = String(hit.tags || q);
+            creator = String(hit.user || 'Pixabay Contributor');
+            source = 'Pixabay';
+            license = 'Pixabay Content License (Free commercial use)';
+            sourceUrl = String(hit.pageURL || 'https://pixabay.com');
           }
         }
         if (imgUrl) {

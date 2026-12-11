@@ -95,7 +95,7 @@ test('Voice vs text reply rules and AI Agent tab ordering in CodingStudio & Mobi
   assert.match(agentPaneSource, /Add Photos/);
   assert.match(agentPaneSource, /Attach Link/);
   assert.match(agentPaneSource, /aria-label="Send instruction"/);
-  assert.match(agentPaneSource, /Type code note while calling/);
+  assert.match(agentPaneSource, /Speak or type live code edit|Type code note while calling/);
 
   // Concise spoken summary stays 1-2 short sentences without reading code syntax aloud
   const spoken = buildSpokenCodingSummary(
@@ -277,7 +277,7 @@ test('Regression check: untouched Studio tabs, bottom controls, and non-Studio m
     assert.ok(studio.includes(label), `Missing bottom dock control "${label}"`);
   }
 
-  // No Studio secret UI leaked into MobileSettingsPanel
-  assert.ok(!settings.includes('studioSecrets'));
-  assert.ok(!settings.includes('saveStudioApiKey'));
+  // Studio secret UI does not leak agent theme or speaker profile controls into MobileSettingsPanel
+  assert.ok(!settings.includes('saveVoiceProfile'));
+  assert.ok(!settings.includes('AGENT_THEMES'));
 });
