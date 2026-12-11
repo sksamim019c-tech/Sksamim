@@ -18,6 +18,15 @@ export const ALLOWED_EXTERNAL_HOSTS = new Set([
   'chat.whatsapp.com',
   'wa.me',
   'aistudio.google.com',
+  'console.cloud.google.com',
+  'foursquare.com',
+  'www.foursquare.com',
+  'unsplash.com',
+  'www.unsplash.com',
+  'pexels.com',
+  'www.pexels.com',
+  'pixabay.com',
+  'www.pixabay.com',
 ]);
 
 export function isValidWhatsAppChannelUrl(raw: string): boolean {

@@ -216,6 +216,16 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     AccessibilityNodeInfo bottomRow = listNode.getChild(bottomIncomingIdx);
     String incomingText = bottomRow == null ? "" : extractRowMessageText(bottomRow, rootPkg);
     if (incomingText == null || incomingText.isEmpty()) return;
+    if (AutoReplyBrain.isDeletedMessagePlaceholder(incomingText)) {
+      String normDel = AutoReplyBrain.normalizeForDedup(incomingText);
+      String delSig = buildIncomingTurnSignature(listNode, rootPkg, bottomIncomingIdx, normDel, bottomRow);
+      if (!hasSeenTurnSignature(chatKey, delSig)) {
+        markTurnSignatureSeen(chatKey, delSig);
+        baselineByChat.put(chatKey, normDel);
+        AutoReplyBrain.recordSkipEvent(this, prefs, chatTitle, incomingText, "message deleted");
+      }
+      return;
+    }
     if (AutoReplyBrain.isSystemStatusMessage(chatTitle, incomingText)) return;
 
     String normIncoming = AutoReplyBrain.normalizeForDedup(incomingText);
@@ -297,10 +307,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     final List<String> contextTexts = new ArrayList<>();
     collectRecentContextTurns(listNode, rootPkg, entryBounds.top, screenWidth, chatTitle, bottomIncomingIdx, contextRoles, contextTexts);
 
-    boolean confirmedNewTurn = previousBaseline != null || catchingUpOnOpen;
-    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, chatKey, chatKey, incomingText, 0L, confirmedNewTurn);
-    if (state == null) return;
-
+    final boolean confirmedNewTurn = previousBaseline != null || catchingUpOnOpen;
     final String finalPkg = rootPkg;
     final String finalChatKey = chatKey;
     final String finalSender = chatTitle;
@@ -311,51 +318,76 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     final String finalIncomingId = AutoReplyBrain.upsertIncomingMessage(
       this, prefs, null, rootPkg, chatTitle, isGroup, incomingText, false, "pending", null, null);
 
-    try {
-      executor.execute(() -> {
-        boolean completed = false;
-        try {
-          boolean stillCc = AutoReplyBrain.isCcDraftModeEnabled(prefs);
-          boolean stillAiMax = !stillCc
-              && prefs.getBoolean("whatsappAutoReplyEnabled", true)
-              && AutoReplyBrain.isAiMaxEnabled(prefs)
-              && prefs.getBoolean("whatsappDirectReplyEnabled", true)
-              && !AutoReplyBrain.isAutoReplyPaused(prefs);
-          if (!stillCc && !stillAiMax) {
-            unmarkTurnSignatureSeen(finalChatKey, turnSignature);
-            return;
-          }
-          if (!contextRoles.isEmpty()) {
-            AutoReplyBrain.syncExternalContextTurns(prefs, finalSender, finalGroup, contextRoles, contextTexts);
-          }
-          final String reply = AutoReplyBrain.generateSmartReply(this, prefs, state, finalSender, finalIncoming, finalGroup);
-          AutoReplyBrain.removeFromRetryQueue(prefs, finalSender, finalIncoming);
-          if (autoSend && !draftOnly && !stillCc) {
-            long typingDelay = AutoReplyBrain.computeTypingDelayMs(reply);
-            try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
-          }
-          mainHandler.post(() -> dispatchDirectReply(prefs, finalIncomingId, finalPkg, finalChatKey, finalSender, finalIncoming, reply, autoSend, draftOnly, stillCc));
-          completed = true;
-        } catch (Exception error) {
+    AutoReplyBrain.submitChatTask(finalChatKey, () -> {
+      final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, finalChatKey, finalChatKey, finalIncoming, 0L, confirmedNewTurn, "");
+      if (state == null) return;
+      boolean completed = false;
+      final boolean[] holdSent = new boolean[] { false };
+      try {
+        boolean stillCc = AutoReplyBrain.isCcDraftModeEnabled(prefs);
+        boolean stillAiMax = !stillCc
+            && prefs.getBoolean("whatsappAutoReplyEnabled", true)
+            && AutoReplyBrain.isAiMaxEnabled(prefs)
+            && prefs.getBoolean("whatsappDirectReplyEnabled", true)
+            && !AutoReplyBrain.isAutoReplyPaused(prefs);
+        if (!stillCc && !stillAiMax) {
           unmarkTurnSignatureSeen(finalChatKey, turnSignature);
-          String msg = error.getMessage() == null ? "Could not generate direct WhatsApp reply." : error.getMessage();
-          if (!ccMode) {
-            AutoReplyBrain.enqueueRetryItem(prefs, finalPkg, "", finalSender, finalIncoming, 0L, finalGroup, finalIncomingId, msg);
-          }
-          AutoReplyBrain.recordEvent(this, prefs, finalSender, finalIncoming, "", "failed", ccMode ? ("CC draft generation failed: " + msg) : (msg + " (queued for automatic retry)"));
-          AutoReplyBrain.updateIncomingTextResult(this, prefs, finalIncomingId, "failed", "", msg);
-        } finally {
-          if (completed) {
-            AutoReplyBrain.releaseInFlight(state);
-          } else {
-            AutoReplyBrain.rollbackAndReleaseInFlight(state);
-          }
+          return;
         }
-      });
-    } catch (Throwable submitError) {
-      unmarkTurnSignatureSeen(finalChatKey, turnSignature);
-      AutoReplyBrain.rollbackAndReleaseInFlight(state);
+        if (!contextRoles.isEmpty()) {
+          AutoReplyBrain.syncExternalContextTurns(prefs, finalSender, finalGroup, contextRoles, contextTexts);
+        }
+        AutoReplyBrain.HoldReplyCallback holdCallback = (autoSend && !draftOnly && !stillCc)
+          ? new AutoReplyBrain.HoldReplyCallback() {
+              @Override
+              public void onHold(String holdText) {
+                if (!holdSent[0] && holdText != null && !holdText.trim().isEmpty()) {
+                  holdSent[0] = true;
+                  mainHandler.post(() -> dispatchDirectReply(prefs, "", finalPkg, finalChatKey, finalSender, finalIncoming, holdText.trim(), true, false, false, true));
+                }
+              }
+            }
+          : null;
+        final String reply = AutoReplyBrain.generateSmartReply(
+          this, prefs, state, finalSender, finalIncoming, finalGroup, null, null, null, holdCallback);
+        AutoReplyBrain.removeFromRetryQueue(prefs, finalSender, finalIncoming);
+        if (autoSend && !draftOnly && !stillCc && !holdSent[0]) {
+          long typingDelay = AutoReplyBrain.computeTypingDelayMs(reply);
+          try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
+        }
+        mainHandler.post(() -> dispatchDirectReply(prefs, finalIncomingId, finalPkg, finalChatKey, finalSender, finalIncoming, reply, autoSend, draftOnly, stillCc, false));
+        completed = true;
+      } catch (Exception error) {
+        unmarkTurnSignatureSeen(finalChatKey, turnSignature);
+        String msg = formatDirectFailureReason(error);
+        if (!ccMode) {
+          AutoReplyBrain.enqueueRetryItem(prefs, finalPkg, "", finalSender, finalIncoming, 0L, finalGroup, finalIncomingId, msg);
+        }
+        AutoReplyBrain.recordEvent(this, prefs, finalSender, finalIncoming, "", "failed", ccMode ? ("CC mode draft failed: " + msg) : (msg + " (queued for automatic retry)"));
+        AutoReplyBrain.updateIncomingTextResult(this, prefs, finalIncomingId, "failed", "", msg);
+      } finally {
+        if (completed) {
+          AutoReplyBrain.releaseInFlight(state);
+        } else {
+          AutoReplyBrain.rollbackAndReleaseInFlight(state);
+        }
+      }
+    });
+  }
+
+  private static String formatDirectFailureReason(Exception err) {
+    if (err instanceof GeminiAccess.Failure) {
+      GeminiAccess.Failure f = (GeminiAccess.Failure) err;
+      String raw = f.getMessage() == null ? "" : f.getMessage();
+      if ("TRANSCRIPTION_FAILED".equals(f.code)) return "transcription failed" + (raw.isEmpty() ? "" : ": " + raw);
+      if ("TIMEOUT".equals(f.code) || f.code.contains("TIMEOUT")) return "timeout" + (raw.isEmpty() ? "" : ": " + raw);
+      if ("KEY_MISSING".equals(f.code)) return raw.toLowerCase(Locale.ROOT).contains("key missing") ? raw : "key missing: gemini";
+      return raw.isEmpty() ? f.code : raw;
     }
+    String raw = err == null || err.getMessage() == null ? "Could not generate direct WhatsApp reply." : err.getMessage();
+    String lower = raw.toLowerCase(Locale.ROOT);
+    if (lower.contains("timed out") || lower.contains("timeout")) return "timeout: " + raw;
+    return raw;
   }
 
   private void dispatchDirectReply(
@@ -368,17 +400,19 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String reply,
       boolean autoSend,
       boolean draftOnly,
-      boolean ccMode) {
+      boolean ccMode,
+      boolean isHoldLine) {
     try {
       boolean liveCc = ccMode || AutoReplyBrain.isCcDraftModeEnabled(prefs);
       boolean effectivelyAutoSend = autoSend && !draftOnly && !liveCc;
       AccessibilityNodeInfo root = getRootInActiveWindow();
       if (root == null) {
+        if (isHoldLine) return;
         if (liveCc) {
           AutoReplyBrain.savePendingCcDraft(this, prefs, expectedChatKey, sender, incomingText, reply, incomingId);
         }
         String note = liveCc
-          ? "Left WhatsApp chat — CC draft saved for when you reopen it."
+          ? "CC mode: Left WhatsApp chat — draft saved for when you reopen it."
           : "Left WhatsApp chat before reply could be typed.";
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -387,11 +421,12 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       CharSequence rootPkgCs = root.getPackageName();
       String rootPkg = rootPkgCs == null ? "" : rootPkgCs.toString();
       if (!expectedPkg.equals(rootPkg)) {
+        if (isHoldLine) return;
         if (liveCc) {
           AutoReplyBrain.savePendingCcDraft(this, prefs, expectedChatKey, sender, incomingText, reply, incomingId);
         }
         String note = liveCc
-          ? "WhatsApp left foreground — CC draft saved for when you reopen this chat."
+          ? "CC mode: WhatsApp left foreground — draft saved for when you reopen this chat."
           : "WhatsApp is no longer in foreground; reply prepared.";
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -400,11 +435,12 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String currentTitle = WhatsAppAutoReplyService.canonicalSenderName(extractChatTitle(root, rootPkg));
       String currentKey = rootPkg + "|" + currentTitle.toLowerCase(Locale.ROOT);
       if (!expectedChatKey.equals(currentKey)) {
+        if (isHoldLine) return;
         if (liveCc) {
           AutoReplyBrain.savePendingCcDraft(this, prefs, expectedChatKey, sender, incomingText, reply, incomingId);
         }
         String note = liveCc
-          ? "Switched chat — CC draft saved for when you open " + sender + "."
+          ? "CC mode: Switched chat — draft saved for when you open " + sender + "."
           : "Active WhatsApp chat changed before sending; reply prepared.";
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -412,10 +448,32 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       }
 
       AccessibilityNodeInfo entry = findEntryField(root, rootPkg);
+      if (!isHoldLine) {
+        Rect entryBoundsCheck = new Rect();
+        if (entry != null) entry.getBoundsInScreen(entryBoundsCheck);
+        Rect rootBoundsCheck = new Rect();
+        root.getBoundsInScreen(rootBoundsCheck);
+        int swCheck = Math.max(rootBoundsCheck.width(), getResources().getDisplayMetrics().widthPixels);
+        AccessibilityNodeInfo listCheck = findMessageList(root, rootPkg, entryBoundsCheck.top);
+        if (listCheck != null && listCheck.getChildCount() > 0) {
+          int bi = findBottomIncomingMessageIndex(listCheck, rootPkg, entryBoundsCheck.top, swCheck);
+          if (bi >= 0) {
+            AccessibilityNodeInfo bRow = listCheck.getChild(bi);
+            String latestTxt = bRow == null ? "" : extractRowMessageText(bRow, rootPkg);
+            if (AutoReplyBrain.isDeletedMessagePlaceholder(latestTxt)) {
+              AutoReplyBrain.recordSkipEvent(this, prefs, sender, incomingText, "message deleted");
+              AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "skipped", "", "message deleted");
+              return;
+            }
+          }
+        }
+      }
+
       boolean blockedByUserDraft = (liveCc || draftOnly) && isUserOwnedDraftInEntry(entry, expectedChatKey);
       if (entry == null || !entry.isVisibleToUser() || blockedByUserDraft) {
+        if (isHoldLine) return;
         String note = liveCc
-          ? "Skipped CC auto-fill — compose box already contains your typed text."
+          ? "CC mode: Skipped CC auto-fill — compose box already contains your typed text."
           : "Message input unavailable; reply prepared.";
         if (liveCc && blockedByUserDraft) {
           AutoReplyBrain.recordSkipEvent(this, prefs, sender, incomingText, note);
@@ -432,7 +490,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
 
       String normIncoming = AutoReplyBrain.normalizeForDedup(incomingText);
       if (effectivelyAutoSend) {
-        baselineByChat.put(expectedChatKey, AutoReplyBrain.normalizeForDedup(reply));
+        if (!isHoldLine) {
+          baselineByChat.put(expectedChatKey, AutoReplyBrain.normalizeForDedup(reply));
+        }
       } else {
         baselineByChat.put(expectedChatKey, normIncoming);
         lastCcDraftSourceByChat.put(expectedChatKey, normIncoming);
@@ -441,6 +501,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       }
       boolean setOk = setEntryTextWithRetry(rootPkg, entry, reply);
       if (!setOk) {
+        if (isHoldLine) return;
         if (liveCc) {
           AutoReplyBrain.savePendingCcDraft(this, prefs, expectedChatKey, sender, incomingText, reply, incomingId);
         }
@@ -452,7 +513,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
 
       if (!effectivelyAutoSend) {
         String note = liveCc
-          ? "CC Draft typed into WhatsApp compose box — review & tap Send."
+          ? "CC mode draft typed into WhatsApp compose box — review & tap Send."
           : (draftOnly
             ? "Draft Mode active for this contact — reply typed into WhatsApp box for review."
             : "Auto-send is off; typed direct reply into open WhatsApp chat.");
@@ -461,8 +522,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         return;
       }
 
-      attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, 0);
+      attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, 0, isHoldLine);
     } catch (Exception e) {
+      if (isHoldLine) return;
       String note = "Direct chat send error.";
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "failed", note);
       AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", reply, note);
@@ -477,9 +539,11 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String sender,
       String incomingText,
       String reply,
-      int attempt) {
+      int attempt,
+      boolean isHoldLine) {
     final long[] delaysMs = new long[] { 25L, 70L, 140L, 240L, 400L };
     if (attempt >= delaysMs.length) {
+      if (isHoldLine) return;
       String note = "Typed into WhatsApp chat; Send button unavailable.";
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
       AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -489,6 +553,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       try {
         AccessibilityNodeInfo postRoot = getRootInActiveWindow();
         if (postRoot == null) {
+          if (isHoldLine) return;
           String note = "Typed into WhatsApp chat; tap Send manually.";
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -497,6 +562,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         CharSequence rootPkgCs = postRoot.getPackageName();
         String rootPkg = rootPkgCs == null ? "" : rootPkgCs.toString();
         if (!expectedPkg.equals(rootPkg)) {
+          if (isHoldLine) return;
           String note = "Left WhatsApp chat before Send completed.";
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -504,6 +570,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         }
         String currentTitle = WhatsAppAutoReplyService.canonicalSenderName(extractChatTitle(postRoot, rootPkg));
         if (!expectedChatKey.equals(rootPkg + "|" + currentTitle.toLowerCase(Locale.ROOT))) {
+          if (isHoldLine) return;
           String note = "Switched WhatsApp chat before Send completed.";
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
@@ -514,14 +581,17 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         if (target != null && target.isEnabled()) {
           boolean clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
           if (clicked) {
-            String note = "Auto-sent directly inside open WhatsApp chat.";
-            AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "sent", note);
-            AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", reply, note);
+            if (!isHoldLine) {
+              String note = "Auto-sent directly inside open WhatsApp chat.";
+              AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "sent", note);
+              AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", reply, note);
+            }
             return;
           }
         }
-        attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, attempt + 1);
+        attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, attempt + 1, isHoldLine);
       } catch (Exception ignored) {
+        if (isHoldLine) return;
         String note = "Typed into WhatsApp chat; tap Send manually.";
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);

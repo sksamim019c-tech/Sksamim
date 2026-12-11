@@ -18,6 +18,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
@@ -107,6 +112,43 @@ public final class AutoReplyBrain {
     }
   }
 
+  public interface HoldReplyCallback {
+    void onHold(String holdText);
+  }
+
+  public static final class PhotoLogMetadata {
+    public final int origWidth;
+    public final int origHeight;
+    public final int sentWidth;
+    public final int sentHeight;
+    public final boolean fullImage;
+    public final String source;
+    public String logSummary = "";
+
+    public PhotoLogMetadata(int origWidth, int origHeight, int sentWidth, int sentHeight, boolean fullImage, String source) {
+      this.origWidth = origWidth;
+      this.origHeight = origHeight;
+      this.sentWidth = sentWidth;
+      this.sentHeight = sentHeight;
+      this.fullImage = fullImage;
+      this.source = source == null ? "" : source;
+    }
+
+    public String formatLogNote() {
+      StringBuilder sb = new StringBuilder();
+      sb.append("Photo width=").append(sentWidth > 0 ? sentWidth : origWidth)
+        .append(" height=").append(sentHeight > 0 ? sentHeight : origHeight)
+        .append(" fullImage=").append(fullImage);
+      if (origWidth > 0 && origHeight > 0 && (origWidth != sentWidth || origHeight != sentHeight)) {
+        sb.append(" (orig ").append(origWidth).append("x").append(origHeight).append(")");
+      }
+      if (logSummary != null && !logSummary.trim().isEmpty()) {
+        sb.append(" — ").append(logSummary.trim());
+      }
+      return sb.toString();
+    }
+  }
+
   public static final class ChatState {
     String storageKey = "";
     boolean inFlight;
@@ -114,6 +156,7 @@ public final class AutoReplyBrain {
     long lastHandledAt;
     long lastRepliedAt;
     String lastIncomingNormalized = "";
+    String lastMediaDedupKey = "";
     String lastSentReplyNormalized = "";
     String lastDetectedLang = "";
     long prevMsgTimestamp;
@@ -134,6 +177,8 @@ public final class AutoReplyBrain {
   private static final Object RULES_LOCK = new Object();
   private static final Object CC_DRAFT_LOCK = new Object();
   private static final Map<String, ChatState> CHAT_STATES = new ConcurrentHashMap<>();
+  private static final Map<String, ExecutorService> CHAT_SERIAL_EXECUTORS = new ConcurrentHashMap<>();
+  private static final ScheduledExecutorService HOLD_SCHEDULER = Executors.newSingleThreadScheduledExecutor();
   private static final Map<String, List<JSONObject>> SENDER_CONTEXT = new ConcurrentHashMap<>();
   private static final Map<String, Long> RECENT_SKIP_LOGS = new ConcurrentHashMap<>();
   private static final Map<String, List<Long>> UNKNOWN_FLOOD_TIMES = new ConcurrentHashMap<>();
@@ -155,6 +200,35 @@ public final class AutoReplyBrain {
   private static final Pattern DDG_UDDG_PATTERN = Pattern.compile("uddg=([^&\"'<>\\s]+)");
 
   private AutoReplyBrain() {}
+
+  /** Submit a per-chat task into a dedicated single-thread FIFO queue so concurrent messages in the same chat run sequentially in order without dropping. */
+  public static void submitChatTask(String chatKey, Runnable task) {
+    if (task == null) return;
+    String key = normalizeDedupStorageKey(chatKey);
+    if (key.isEmpty()) key = "default";
+    ExecutorService exec = CHAT_SERIAL_EXECUTORS.get(key);
+    if (exec == null || exec.isShutdown()) {
+      ExecutorService created = Executors.newSingleThreadExecutor();
+      ExecutorService prev = CHAT_SERIAL_EXECUTORS.putIfAbsent(key, created);
+      if (prev != null && !prev.isShutdown()) {
+        created.shutdown();
+        exec = prev;
+      } else {
+        exec = created;
+      }
+      if (CHAT_SERIAL_EXECUTORS.size() > 64) {
+        Iterator<Map.Entry<String, ExecutorService>> it = CHAT_SERIAL_EXECUTORS.entrySet().iterator();
+        while (it.hasNext() && CHAT_SERIAL_EXECUTORS.size() > 48) {
+          Map.Entry<String, ExecutorService> entry = it.next();
+          if (!key.equals(entry.getKey())) {
+            try { entry.getValue().shutdown(); } catch (Exception ignored) {}
+            it.remove();
+          }
+        }
+      }
+    }
+    exec.execute(task);
+  }
 
   private static void cacheRecentVisualMedia(String contactKey, String base64, String mimeType) {
     if (contactKey == null || contactKey.isEmpty() || base64 == null || base64.trim().isEmpty()) return;
@@ -474,8 +548,20 @@ public final class AutoReplyBrain {
       String incomingText,
       long msgTimestamp,
       boolean confirmedNewTurn) {
+    return acquireIncomingSlot(prefs, primaryKey, secondaryKey, incomingText, msgTimestamp, confirmedNewTurn, "");
+  }
+
+  public static ChatState acquireIncomingSlot(
+      SharedPreferences prefs,
+      String primaryKey,
+      String secondaryKey,
+      String incomingText,
+      long msgTimestamp,
+      boolean confirmedNewTurn,
+      String mediaDedupKey) {
     String norm = normalizeForDedup(incomingText);
     if (norm.isEmpty()) return null;
+    String mediaKey = mediaDedupKey == null ? "" : mediaDedupKey.trim();
     boolean duplicateProtection = isDuplicateProtectionEnabled(prefs);
     long now = System.currentTimeMillis();
     synchronized (DEDUP_LOCK) {
@@ -487,14 +573,15 @@ public final class AutoReplyBrain {
           && (now - state.lastRepliedAt) < ECHO_WINDOW_MS) {
         return null;
       }
-      String fpCanonical = buildMessageFingerprint(state.storageKey, msgTimestamp, norm);
-      String fpPrimary = primaryKey != null ? buildMessageFingerprint(primaryKey, msgTimestamp, norm) : "";
+      String fpCanonical = buildMessageFingerprint(state.storageKey, msgTimestamp, norm + (mediaKey.isEmpty() ? "" : "|" + mediaKey));
+      String fpPrimary = primaryKey != null ? buildMessageFingerprint(primaryKey, msgTimestamp, norm + (mediaKey.isEmpty() ? "" : "|" + mediaKey)) : "";
       if (duplicateProtection && msgTimestamp > 0) {
         if (hasRepliedFingerprintLocked(prefs, fpCanonical) || (!fpPrimary.isEmpty() && hasRepliedFingerprintLocked(prefs, fpPrimary))) {
           return null;
         }
       }
-      boolean sameIncomingText = norm.equals(state.lastIncomingNormalized);
+      boolean distinctMediaAttachment = !mediaKey.isEmpty() && !mediaKey.equals(state.lastMediaDedupKey);
+      boolean sameIncomingText = norm.equals(state.lastIncomingNormalized) && !distinctMediaAttachment;
       boolean alreadyRepliedSinceLast = state.lastRepliedAt >= state.lastHandledAt && state.lastRepliedAt > 0L;
       if (duplicateProtection) {
         boolean staleTimestampSameText = msgTimestamp > 0
@@ -529,6 +616,7 @@ public final class AutoReplyBrain {
       state.inFlight = true;
       if (msgTimestamp > 0) state.lastMsgTimestamp = msgTimestamp;
       state.lastIncomingNormalized = norm;
+      state.lastMediaDedupKey = mediaKey;
       state.lastHandledAt = now;
       persistDedupChatState(prefs, state);
       return state;
@@ -899,6 +987,21 @@ public final class AutoReplyBrain {
     return GeminiAccess.detectSenderBehavior(text);
   }
 
+  public static boolean isDeletedMessagePlaceholder(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.trim().toLowerCase(Locale.ROOT);
+    return lower.contains("this message was deleted")
+      || lower.contains("you deleted this message")
+      || lower.contains("आपने यह संदेश हटा दिया")
+      || lower.contains("यह संदेश हटा दिया गया")
+      || lower.contains("यह संदेश हटाया गया")
+      || lower.contains("আপনি এই মেসেজটি মুছে ফেলেছেন")
+      || lower.contains("এই মেসেজটি মুছে ফেলা হয়েছে")
+      || lower.contains("এই বার্তাটি মুছে ফেলা হয়েছে")
+      || lower.contains("تم حذف هذه الرسالة")
+      || lower.contains("حذفت هذه الرسالة");
+  }
+
   public static boolean isOtpOrBankMessage(String text) {
     if (text == null || text.trim().isEmpty()) return false;
     String lower = text.toLowerCase(Locale.ROOT);
@@ -909,6 +1012,51 @@ public final class AutoReplyBrain {
       && (Pattern.compile("(?:inr|rs\\.?|₹|\\$|usd|aed|sar)\\s*[\\d,]+", Pattern.CASE_INSENSITIVE).matcher(text).find()
           || Pattern.compile("\\b(xx+\\d{2,4}|\\*+\\d{2,4})\\b", Pattern.CASE_INSENSITIVE).matcher(text).find());
     return looksOtp || looksBankAlert;
+  }
+
+  public static boolean isPrivatePersonalInfoRequest(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.toLowerCase(Locale.ROOT);
+    boolean asksSensitiveCred = lower.matches(".*\\b(otp|one[\\s-]?time[\\s-]?password|password|passcode|pin\\s*code|atm\\s*pin|upi\\s*pin|cvv|bank\\s+(?:account|details|info|number)|account\\s+number|ifsc|card\\s+number|debit\\s+card|credit\\s+card|aadhaar|aadhar|pan\\s+card|passport\\s+number|private\\s+files?|private\\s+photos?)\\b.*");
+    boolean asksPrivateLocOrPhone = lower.matches(".*\\b(your\\s+(?:live\\s+)?location|your\\s+(?:home|house|exact)\\s+address|apna\\s+(?:live\\s+)?location|tumhara\\s+ghar|ghar\\s+ka\\s+address|home\\s+address|live\\s+location|current\\s+location|tmr\\s+bari|barir\\s+thikana|phone\\s+number|mobile\\s+number|whatsapp\\s+number|personal\\s+number)\\b.*")
+      && !lower.matches(".*\\b(restaurant|cafe|hotel|shop|hospital|clinic|mall|park|temple|mosque|customer\\s+care|helpline)\\b.*");
+    return asksSensitiveCred || asksPrivateLocOrPhone;
+  }
+
+  public static String buildPrivateInfoRefusalReply(String detectedLang) {
+    if ("en".equals(detectedLang)) return "I can't share personal details like that here—they will tell you directly.";
+    if ("bn_script".equals(detectedLang)) return "এসব পার্সোনাল ডিটেইলস এখানে শেয়ার করা যাবে না, উনি নিজেই বলে দেবেন।";
+    if ("bn".equals(detectedLang)) return "Esob personal details ekhane share korte parbo na, nijei tomake bole debe.";
+    if ("hi_script".equals(detectedLang)) return "ये पर्सनल जानकारी मैं यहाँ शेयर नहीं कर सकता, वो आपको खुद बता देंगे।";
+    if ("ar".equals(detectedLang)) return "ما أقدر أشارك هذه المعلومات الخاصة هنا، بيكلمك بنفسه.";
+    return "Ye personal details main yahan share nahi kar sakta, wo aapko khud bata denge.";
+  }
+
+  public static String buildHoldLine(String detectedLang) {
+    if ("en".equals(detectedLang)) return "one minute, checking...";
+    if ("bn_script".equals(detectedLang)) return "এক মিনিট, দেখছি...";
+    if ("bn".equals(detectedLang)) return "ek minute, dekhchi...";
+    if ("hi_script".equals(detectedLang)) return "एक मिनट, देखता हूँ...";
+    if ("ar".equals(detectedLang)) return "ثانية أشوف لك...";
+    return "ek minute, dekhta hun";
+  }
+
+  public static String buildVoiceResendPrompt(String detectedLang) {
+    if ("en".equals(detectedLang)) return "Couldn't catch that voice note clearly, please resend it.";
+    if ("bn_script".equals(detectedLang)) return "ভয়েস নোটটা ঠিক বোঝা গেল না, আরেকবার পাঠাও।";
+    if ("bn".equals(detectedLang)) return "Voice note ta thik bojha gelo na, arekbar pathao.";
+    if ("hi_script".equals(detectedLang)) return "वॉइस नोट साफ समझ नहीं आया, एक बार फिर भेज दो।";
+    if ("ar".equals(detectedLang)) return "الرسالة الصوتية ما كانت واضحة، ممكن ترسلها مرة ثانية؟";
+    return "Voice note clear samajh nahi aaya, ek baar phir bhej do.";
+  }
+
+  public static String buildUnclearPhotoLine(String detectedLang) {
+    if ("en".equals(detectedLang)) return "Couldn't read that photo clearly, can you send a clearer shot?";
+    if ("bn_script".equals(detectedLang)) return "ছবিটা ঠিক স্পষ্ট দেখা যাচ্ছে না, একটু পরিষ্কার করে পাঠাবে?";
+    if ("bn".equals(detectedLang)) return "Chobi ta clear dekha jacche na, ektu clear kore pathabe?";
+    if ("hi_script".equals(detectedLang)) return "फोटो साफ नहीं दिख रही, एक बार साफ फोटो भेज दो।";
+    if ("ar".equals(detectedLang)) return "الصورة غير واضحة تماماً، ممكن ترسل صورة أوضح؟";
+    return "Photo clear nahi dikh rahi, ek baar saaf bhej do.";
   }
 
   public static boolean isSincereAiIdentityQuestion(String text) {
@@ -1577,9 +1725,24 @@ public final class AutoReplyBrain {
       boolean isGroup,
       String imageBase64,
       String imageMimeType) throws Exception {
+    return generateSmartReply(context, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType, null, null);
+  }
+
+  public static String generateSmartReply(
+      Context context,
+      SharedPreferences prefs,
+      ChatState state,
+      String sender,
+      String incomingText,
+      boolean isGroup,
+      String imageBase64,
+      String imageMimeType,
+      PhotoLogMetadata photoMeta,
+      HoldReplyCallback holdCallback) throws Exception {
     String key = KeyVault.readKey(prefs);
     if (key.isEmpty()) {
-      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add a Gemini API key in DARK MASK AI Settings for WhatsApp auto-reply.");
+      KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_GEMINI, true);
+      throw new GeminiAccess.Failure("KEY_MISSING", 0, "key missing: gemini");
     }
 
     String resolvedMediaBase64 = imageBase64 == null ? null : imageBase64.trim();
@@ -1595,6 +1758,15 @@ public final class AutoReplyBrain {
       if (cachedMedia != null) {
         resolvedMediaBase64 = cachedMedia.base64;
         resolvedMediaMime = cachedMedia.mimeType;
+        hasAttachedImage = true;
+      }
+    }
+    // Recover original full-res photo if an in-chat Accessibility photo notification arrived without image bytes.
+    if (!hasAttachedImage && context != null && (rawIncomingTrimmed.contains("Photo") || rawIncomingTrimmed.contains("[Photo"))) {
+      WhatsAppMediaResolver.ResolvedMedia storagePhoto = WhatsAppMediaResolver.resolveRecentWhatsAppPhotoFallback(context, System.currentTimeMillis());
+      if (storagePhoto != null && storagePhoto.hasData()) {
+        resolvedMediaBase64 = storagePhoto.base64;
+        resolvedMediaMime = storagePhoto.mimeType;
         hasAttachedImage = true;
       }
     }
@@ -1627,18 +1799,6 @@ public final class AutoReplyBrain {
       SENDER_CONTEXT.put(contactKey, history);
     }
 
-    if (GeminiAccess.isCreatorOrOwnerQuery(effectiveIncomingText)) {
-      String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
-      synchronized (history) {
-        history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", effectiveIncomingText))));
-        history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
-        while (history.size() > 16) history.remove(0);
-      }
-      saveContactExchange(prefs, contactKey, sender, effectiveIncomingText, reply, senderTone);
-      markReplySent(prefs, state, reply);
-      return reply;
-    }
-
     String preferredLanguage = prefs.getString("language", "hi-IN");
     String speakingStyle = prefs.getString("speakingStyle", "natural");
     String proactivity = prefs.getString("proactivity", "balanced");
@@ -1652,18 +1812,78 @@ public final class AutoReplyBrain {
     boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
     List<String> candidates = GeminiAccess.buildAutoReplyCandidateModels(replySpeed, primaryModel, fallbackAllowed);
 
+    // Part B + C: For voice notes (1s short up to 5m long), transcribe + classify intent FIRST with 2x retry
+    // so places/videos/OTP/language rules run identically to typed text!
+    String preClassifiedAudioIntent = null;
+    String preClassifiedAudioQuery = null;
+    String preClassifiedAudioLang = null;
+    if (isAudioMedia) {
+      GeminiAccess.VoiceNoteAnalysis vna = GEMINI.transcribeAndClassifyVoiceNote(key, candidates, resolvedMediaBase64, resolvedMediaMime);
+      if (vna != null && !vna.transcript.isEmpty()) {
+        effectiveIncomingText = vna.transcript;
+        preClassifiedAudioIntent = vna.intent;
+        preClassifiedAudioQuery = vna.query;
+        preClassifiedAudioLang = vna.language;
+        senderTone = isAdaptiveToneEnabled(prefs) ? detectSenderTone(effectiveIncomingText) : "neutral";
+      }
+    } else if (effectiveIncomingText.length() > 3800) {
+      // Part B: Summarize >4000 char texts in chunks so nothing is truncated or dropped.
+      effectiveIncomingText = GEMINI.summarizeLongTextPreservingPoints(key, candidates, effectiveIncomingText);
+    }
+
+    String fallbackLang = (state != null && !state.lastDetectedLang.isEmpty())
+      ? state.lastDetectedLang
+      : GeminiAccess.detectIncomingLanguage(effectiveIncomingText, preferredLanguage);
+
+    // Part C #5: Strict safety guard for requests asking for user's own live location, home address, phone, OTP, password, bank/UPI details, or private files.
+    if ("private_info_request".equals(preClassifiedAudioIntent) || isPrivatePersonalInfoRequest(effectiveIncomingText)) {
+      String langForRefusal = (preClassifiedAudioLang != null && !preClassifiedAudioLang.isEmpty() && !"other".equals(preClassifiedAudioLang))
+        ? preClassifiedAudioLang
+        : fallbackLang;
+      String refusal = buildPrivateInfoRefusalReply(langForRefusal);
+      synchronized (history) {
+        history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", effectiveIncomingText))));
+        history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", refusal))));
+        while (history.size() > 20) history.remove(0);
+      }
+      saveContactExchange(prefs, contactKey, sender, effectiveIncomingText, refusal, senderTone);
+      if (state != null) markReplySent(prefs, state, refusal);
+      return refusal;
+    }
+
+    if (GeminiAccess.isCreatorOrOwnerQuery(effectiveIncomingText)) {
+      String reply = GeminiAccess.CREATOR_OWNER_RESPONSE;
+      synchronized (history) {
+        history.add(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", effectiveIncomingText))));
+        history.add(new JSONObject().put("role", "model").put("parts", new JSONArray().put(new JSONObject().put("text", reply))));
+        while (history.size() > 16) history.remove(0);
+      }
+      saveContactExchange(prefs, contactKey, sender, effectiveIncomingText, reply, senderTone);
+      markReplySent(prefs, state, reply);
+      return reply;
+    }
+
     boolean bareMediaPlaceholder = !hasAttachedImage && GeminiAccess.isMediaNotificationPlaceholder(effectiveIncomingText);
     boolean stopAiAsked = GeminiAccess.isStopAiRequest(effectiveIncomingText);
     String langOverride = GeminiAccess.detectRequestedLanguageOverride(effectiveIncomingText);
-    String smartIntent = (bareMediaPlaceholder || stopAiAsked || hasAttachedImage)
-      ? (hasAttachedImage && GeminiAccess.isMediaNotificationPlaceholder(effectiveIncomingText) ? "chat" : GeminiAccess.detectSmartIntent(effectiveIncomingText))
-      : GeminiAccess.detectSmartIntent(effectiveIncomingText);
+    String smartIntent;
+    if (isAudioMedia && preClassifiedAudioIntent != null && !preClassifiedAudioIntent.isEmpty() && !"chat".equals(preClassifiedAudioIntent)) {
+      smartIntent = preClassifiedAudioIntent;
+    } else if (hasAttachedImage && !isAudioMedia && GeminiAccess.isMediaNotificationPlaceholder(effectiveIncomingText)) {
+      smartIntent = "chat";
+    } else if (bareMediaPlaceholder || stopAiAsked) {
+      smartIntent = "chat";
+    } else {
+      smartIntent = GeminiAccess.detectSmartIntent(effectiveIncomingText);
+    }
 
     String detectedLang;
     if (!languageAutoDetect) {
       if ("bn-IN".equals(preferredLanguage)) detectedLang = "bn";
       else if ("en-IN".equals(preferredLanguage) || "en-US".equals(preferredLanguage)) detectedLang = "en";
       else detectedLang = "hi";
+    } else if (isAudioMedia && preClassifiedAudioLang != null && !preClassifiedAudioLang.isEmpty() && !"other".equals(preClassifiedAudioLang)) {
+      detectedLang = preClassifiedAudioLang;
     } else if (GeminiAccess.hasClearLanguageSignal(effectiveIncomingText) && !bareMediaPlaceholder) {
       detectedLang = GeminiAccess.detectIncomingLanguage(effectiveIncomingText, preferredLanguage);
     } else if (state != null && !state.lastDetectedLang.isEmpty()) {
@@ -1679,10 +1899,11 @@ public final class AutoReplyBrain {
     boolean humorSuppressed = shouldSuppressHumor(effectiveIncomingText, senderTone, humorLevel);
     boolean senderLowercase = GeminiAccess.extractLastIncomingSegment(effectiveIncomingText).matches(".*[a-z].*")
       && !GeminiAccess.extractLastIncomingSegment(effectiveIncomingText).matches(".*[A-Z].*");
-    int[] wordBounds = getReplyWordBounds(GeminiAccess.extractLastIncomingSegment(effectiveIncomingText), replyLengthSetting);
-    if (wordBounds[3] == 0 && GeminiAccess.countWords(effectiveIncomingText) >= 28) {
-      wordBounds = getReplyWordBounds(effectiveIncomingText, replyLengthSetting);
-    }
+    // For multi-line or long messages (>140 chars), calculate bounds on full text so points aren't ignored!
+    String boundsBasis = (effectiveIncomingText.length() > 140 || GeminiAccess.countWords(effectiveIncomingText) >= 18)
+      ? effectiveIncomingText
+      : GeminiAccess.extractLastIncomingSegment(effectiveIncomingText);
+    int[] wordBounds = getReplyWordBounds(boundsBasis, replyLengthSetting);
     int minWords = wordBounds[0];
     int maxWords = wordBounds[1];
     int targetTokens = wordBounds[2];
@@ -1693,24 +1914,30 @@ public final class AutoReplyBrain {
         maxWords = 45;
       } else if ("detailed".equals(replyLengthSetting)) {
         minWords = 6;
-        maxWords = 165;
+        maxWords = 180;
       } else {
         minWords = 2;
-        maxWords = 110;
+        maxWords = 120;
       }
-      targetTokens = Math.max(targetTokens, 384);
+      targetTokens = Math.max(targetTokens, 420);
     } else if (asksDetailsForMedia) {
       if ("short".equals(replyLengthSetting)) {
         minWords = 10;
-        maxWords = 75;
+        maxWords = 90;
       } else {
         minWords = 18;
-        maxWords = 180;
+        maxWords = 220;
       }
-      targetTokens = Math.max(targetTokens, 440);
+      targetTokens = Math.max(targetTokens, 512);
     } else if (hasAttachedImage) {
-      maxWords = Math.max(maxWords, 20);
-      targetTokens = Math.max(targetTokens, 160);
+      maxWords = Math.max(maxWords, 40);
+      targetTokens = Math.max(targetTokens, 260);
+    } else if ("ideas".equals(smartIntent)) {
+      maxWords = Math.max(maxWords, 220);
+      targetTokens = Math.max(targetTokens, 520);
+    } else if ("places".equals(smartIntent)) {
+      maxWords = Math.max(maxWords, 140);
+      targetTokens = Math.max(targetTokens, 360);
     }
 
     String langDisplay = getLanguageDirectiveLabel(detectedLang);
@@ -1718,14 +1945,14 @@ public final class AutoReplyBrain {
     if (langOverride != null) {
       strictTurnLanguageRule = "Reply ONLY in " + langOverride + ".";
     } else if (isAudioMedia && languageAutoDetect) {
-      strictTurnLanguageRule = "Listen closely to the spoken language in the attached voice note and reply ONLY in that exact same language and script (Bengali, Hindi, Hinglish, English, Arabic, etc.) matching the speaker naturally. NEVER translate or switch languages unless asked.";
+      strictTurnLanguageRule = "Match the exact spoken language & script (" + langDisplay + ") of the voice note naturally. NEVER translate or switch languages unless asked.";
     } else {
       strictTurnLanguageRule = "Reply ONLY in " + langDisplay + ". NEVER mix another language or switch to Hindi/Bengali unless the sender used it in their last message.";
     }
 
     String toneDirective;
     boolean moodMirrorActive = "mirror".equals(personalityMode) || isAdaptiveToneEnabled(prefs);
-    boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && (wordBounds[3] == 1 || isAudioMedia || asksDetailsForMedia || GeminiAccess.isVerboseConversationMessage(effectiveIncomingText));
+    boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && (wordBounds[3] == 1 || isAudioMedia || asksDetailsForMedia || "ideas".equals(smartIntent) || "places".equals(smartIntent) || GeminiAccess.isVerboseConversationMessage(effectiveIncomingText));
     if ("rude".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
         ? "TONE ADAPTATION (RUDE SENDER): Reply firmly like a real sharp friend who doesn't get walked over—concise, confident, not robotic or preachy."
@@ -1750,10 +1977,8 @@ public final class AutoReplyBrain {
         : "TONE ADAPTATION (LIGHT HUMOR): Add light, natural witty humor matching their vibe—never repeat jokes or joke about appearance, family, religion, or caste.";
     } else if ("casual".equals(personalityMode)) {
       toneDirective = "TONE ADAPTATION (CASUAL FRIEND): Text like a close friend chatting fast on WhatsApp—relaxed slang, lowercase when they use lowercase, zero templates.";
-    } else if ("friendly".equals(personalityMode)) {
-      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Text like a warm real friend on WhatsApp matching their exact language, mood, casing, and length—natural and zero stiffness.";
     } else {
-      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Text like a real friend on WhatsApp matching their exact language, mood, casing, and length—natural and zero stiffness.";
+      toneDirective = "TONE ADAPTATION (FRIENDLY + MATCH REPLY): Text like a warm real friend on WhatsApp matching their exact language, mood, casing, and length—natural and zero stiffness.";
     }
 
     String scheduleDirective = getActiveScheduleDirective(prefs);
@@ -1773,174 +1998,257 @@ public final class AutoReplyBrain {
       return matchedTemplateReply;
     }
 
-    String mediaContextNote = "";
-    boolean useGoogleSearch = false;
-    if (hasAttachedImage) {
-      if (isAudioMedia) {
-        mediaContextNote = "\n[VOICE NOTE AUDIO ATTACHED]: Listen carefully to what is spoken in the attached WhatsApp voice note and reply naturally to it in the exact same spoken language and tone, just like a real friend texting back.";
-      } else if (isStickerOrGifMedia) {
-        mediaContextNote = "\n[STICKER OR GIF ATTACHED IN CHAT]: Look closely at the visual sticker or GIF (its character, expression, gesture, emotion, humor, or any visible text) and reply naturally to what it shows"
-          + (asksDetailsForMedia ? ". The sender asked what it is or for details—explain clearly and in detail what is shown without cutting short." : " (plus any caption). NEVER invent unseen facts.");
-      } else {
-        mediaContextNote = "\n[PHOTO ATTACHED IN CHAT]: Look closely at the visible photo"
-          + (asksDetailsForMedia ? " and explain clearly and in detail what it shows (subjects, scene, any visible text, and context) to answer the sender's question thoroughly." : " and reply naturally reacting to what is shown (plus any caption).")
-          + " NEVER invent unseen facts or send any URL.";
-      }
-    } else if (bareMediaPlaceholder) {
-      String lowerMedia = effectiveIncomingText.toLowerCase(Locale.ROOT);
-      if (lowerMedia.contains("sticker") || lowerMedia.contains("gif")) {
-        mediaContextNote = "\n[STICKER OR GIF RECEIVED]: Sender sent a sticker/GIF reaction. Reply playfully and briefly in 1–5 words matching their vibe. NEVER mention AI.";
-      } else {
-        mediaContextNote = "\n[UNVIEWABLE MEDIA NOTIFICATION]: Sender sent media without preview. Reply naturally in 2–6 words asking what's in it (e.g. 'open nahi ho raha, kya bheja?'). NEVER mention AI.";
-      }
-    } else if (stopAiAsked) {
-      mediaContextNote = "\n[TALK DIRECTLY]: Reply calmly in 2–6 casual words (e.g. 'haan bol bhai'). NEVER mention AI mode or filler questions.";
-    } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
-      String query = GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent);
-      VerifiedYouTubeResult yt = searchYouTubeVerified(query);
-      if (yt.verified && !yt.title.isEmpty()) {
-        mediaContextNote = "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + yt.url
-          + " (Title: \"" + yt.title + "\"" + (yt.authorName.isEmpty() ? "" : " by " + yt.authorName) + ")"
-          + "\nShare this exact verified link briefly in ONE friendly line without altering the URL.";
-      } else {
-        mediaContextNote = "\nYOUTUBE SEARCH URL FOR \"" + query + "\": " + yt.url
-          + "\nShare this honest search link briefly.";
-      }
-    } else if ("website".equals(smartIntent)) {
-      useGoogleSearch = true;
-      String webQuery = GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent);
-      String verifiedUrls = searchWebsiteLinks(webQuery);
-      String snippet = verifiedUrls.contains("duckduckgo.com/?q=") ? searchWebSnippet(webQuery) : "";
-      mediaContextNote = "\nVERIFIED WEBSITE LINKS FOUND FOR \"" + webQuery + "\":\n" + verifiedUrls
-        + (snippet.isEmpty() ? "" : "\nCONTEXT SNIPPET: " + snippet)
-        + "\nShare ONLY real verified website URL(s) with a brief casual line.";
-    } else if ("search".equals(smartIntent)) {
-      useGoogleSearch = true;
-      if (!"instant".equals(replySpeed)) {
-        String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent));
-        if (!snippet.isEmpty()) {
-          mediaContextNote = "\nWEB SEARCH REFERENCE: " + snippet
-            + "\nSummarize concisely in the active language.";
+    final boolean needsHoldCheck = holdCallback != null && !ccDraftMode && (
+      "places".equals(smartIntent)
+      || "video".equals(smartIntent)
+      || "song".equals(smartIntent)
+      || "website".equals(smartIntent)
+      || "search".equals(smartIntent)
+      || "ideas".equals(smartIntent)
+      || verboseMessage
+    );
+    final String holdLangSnapshot = detectedLang;
+    final ScheduledFuture<?> holdFuture = needsHoldCheck
+      ? HOLD_SCHEDULER.schedule(new Runnable() {
+          @Override
+          public void run() {
+            try {
+              holdCallback.onHold(buildHoldLine(holdLangSnapshot));
+            } catch (Exception ignored) {}
+          }
+        }, 6000L, TimeUnit.MILLISECONDS)
+      : null;
+
+    String reply = "";
+    boolean hasMediaUrlResult = "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent) || "places".equals(smartIntent);
+    try {
+      String mediaContextNote = "";
+      boolean useGoogleSearch = false;
+      if (hasAttachedImage && !isAudioMedia) {
+        if (isStickerOrGifMedia) {
+          mediaContextNote = "\n[STICKER OR GIF ATTACHED IN CHAT]: Look closely at the visual sticker or GIF (its character, expression, gesture, emotion, humor, or any visible text) and reply naturally to what it shows"
+            + (asksDetailsForMedia ? ". The sender asked what it is or for details—explain clearly and in detail what is shown without cutting short." : " (plus any caption). NEVER invent unseen facts.");
+        } else {
+          mediaContextNote = "\n[PHOTO ATTACHED IN CHAT] — [HIGH-RES PHOTO / DOCUMENT OCR ANALYSIS]:"
+            + "\n1. First line of your output MUST start with `[SEE: <brief 1-line factual summary of what is actually shown>]` followed by a newline, then your natural WhatsApp reply."
+            + "\n2. Read ALL clearly visible text (OCR) accurately—documents, hospital discharge papers, bills, forms, screenshots, menus, labels."
+            + "\n3. NEVER guess or invent unseen context (for example NEVER mistake a document/paper/screenshot for a holiday photo!). If the image is genuinely unreadable or you are unsure, output `[SEE: unclear image]\n[UNCLEAR_MEDIA]`."
+            + "\n4. PRIVATE DOCUMENT GUARD: If the image is a medical report/discharge certificate, ID card, or bank/payment paper, give a short, warm, relevant reply acknowledging what it is without repeating private numbers, registration IDs, full personal details, or account numbers unless the sender explicitly asked for them."
+            + (asksDetailsForMedia ? "\n5. Sender asked for details—explain accurately and clearly what is visible in the photo." : "\n5. React naturally in the sender's language matching their caption or question.");
         }
+      } else if (isAudioMedia) {
+        mediaContextNote = "\n[VOICE NOTE AUDIO ATTACHED] (TRANSCRIBED): Match the exact spoken language in the attached voice note and reply naturally to every point they raised: \"" + effectiveIncomingText + "\".";
+      } else if (bareMediaPlaceholder) {
+        String lowerMedia = effectiveIncomingText.toLowerCase(Locale.ROOT);
+        if (lowerMedia.contains("sticker") || lowerMedia.contains("gif")) {
+          mediaContextNote = "\n[STICKER OR GIF RECEIVED]: Sender sent a sticker/GIF reaction. Reply playfully and briefly in 1–5 words matching their vibe. NEVER mention AI.";
+        } else {
+          mediaContextNote = "\n[UNVIEWABLE MEDIA NOTIFICATION]: Sender sent media without preview. Reply naturally in 2–6 words asking what's in it (e.g. 'open nahi ho raha, kya bheja?'). NEVER mention AI.";
+        }
+      } else if (stopAiAsked) {
+        mediaContextNote = "\n[TALK DIRECTLY]: Reply calmly in 2–6 casual words (e.g. 'haan bol bhai'). NEVER mention AI mode or filler questions.";
       }
-    }
 
-    boolean hasMediaUrlResult = "video".equals(smartIntent) || "song".equals(smartIntent) || "website".equals(smartIntent);
-    String lengthRule;
-    if (bareMediaPlaceholder || stopAiAsked) {
-      lengthRule = "STRICT WORD COUNT: Output strictly 2 to 8 words. Zero filler questions.";
-    } else if (isAudioMedia) {
-      lengthRule = "VOICE NOTE REPLY LENGTH: Match what the speaker said naturally like a real friend—brief (1 crisp line) if they sent a quick remark, or a clear helpful reply up to " + maxWords + " words if they asked a question or shared details.";
-    } else if (asksDetailsForMedia) {
-      lengthRule = "DETAILED VISUAL EXPLANATION: Explain clearly and in detail (" + minWords + " to " + maxWords + " words) everything shown in the photo/sticker/GIF without skipping key details.";
-    } else if (hasMediaUrlResult) {
-      lengthRule = "REPLY COMPLETENESS: Give 1 brief natural line plus the exact verified URL in ONE message.";
-    } else if (minWords >= 30) {
-      lengthRule = "STRICT WORD COUNT: Output strictly between " + minWords + " and " + maxWords + " words. The sender wrote a detailed or multi-part message—give a complete, clear, well-organized human response addressing every point without cutting short.";
-    } else {
-      lengthRule = "STRICT WORD COUNT: Output strictly between " + minWords + " and " + maxWords + " words. Match a friend texting fast—crisp, natural, zero filler, zero small-talk questions ('Kya discuss karein?', 'Kya haal chaal?').";
-    }
-
-    StringBuilder recentAvoid = new StringBuilder();
-    boolean blockQuestion = false;
-    String lastStarter = "";
-    if (state != null) {
-      synchronized (state) {
-        if (!state.recentReplies.isEmpty()) {
-          recentAvoid.append("\nDO NOT REPEAT or paraphrase these recent replies/jokes: ");
-          for (int i = 0; i < state.recentReplies.size(); i++) {
-            if (i > 0) recentAvoid.append(" | ");
-            recentAvoid.append('"').append(state.recentReplies.get(i)).append('"');
+      if ("places".equals(smartIntent)) {
+        String placeQuery = (preClassifiedAudioQuery != null && !preClassifiedAudioQuery.isEmpty()) ? preClassifiedAudioQuery : effectiveIncomingText;
+        PlaceAndMediaSearch.PlaceSearchOutcome placeOutcome = PlaceAndMediaSearch.searchVerifiedPlaces(prefs, placeQuery);
+        mediaContextNote += PlaceAndMediaSearch.buildPlaceContextBlock(placeOutcome, placeQuery);
+      } else if ("video".equals(smartIntent) || "song".equals(smartIntent)) {
+        String query = (preClassifiedAudioQuery != null && !preClassifiedAudioQuery.isEmpty())
+          ? preClassifiedAudioQuery
+          : GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent);
+        VerifiedYouTubeResult yt = PlaceAndMediaSearch.searchYouTubeWithOptionalApi(prefs, query);
+        if (yt.verified && !yt.title.isEmpty()) {
+          mediaContextNote += "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + yt.url
+            + " (Title: \"" + yt.title + "\"" + (yt.authorName.isEmpty() ? "" : " by " + yt.authorName) + ")"
+            + "\nShare this exact verified title and link briefly in ONE friendly line without altering the URL.";
+        } else {
+          mediaContextNote += "\nYOUTUBE SEARCH URL FOR \"" + query + "\": " + yt.url
+            + "\nShare this honest search link briefly.";
+        }
+      } else if ("website".equals(smartIntent)) {
+        useGoogleSearch = true;
+        String webQuery = GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent);
+        String verifiedUrls = searchWebsiteLinks(webQuery);
+        String snippet = verifiedUrls.contains("duckduckgo.com/?q=") ? searchWebSnippet(webQuery) : "";
+        mediaContextNote += "\nVERIFIED WEBSITE LINKS FOUND FOR \"" + webQuery + "\":\n" + verifiedUrls
+          + (snippet.isEmpty() ? "" : "\nCONTEXT SNIPPET: " + snippet)
+          + "\nShare ONLY real verified website URL(s) with a brief casual line.";
+      } else if ("search".equals(smartIntent)) {
+        useGoogleSearch = true;
+        if (!"instant".equals(replySpeed)) {
+          String snippet = searchWebSnippet(GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent));
+          if (!snippet.isEmpty()) {
+            mediaContextNote += "\nWEB SEARCH REFERENCE: " + snippet
+              + "\nSummarize concisely in the active language.";
           }
         }
-        int recentQs = 0;
-        for (int i = 0; i < state.recentQuestionFlags.size(); i++) {
-          if (Boolean.TRUE.equals(state.recentQuestionFlags.get(i))) recentQs++;
+      } else if ("ideas".equals(smartIntent)) {
+        mediaContextNote += "\n[IDEAS / RECOMMENDATIONS MODE]: Answer completely and practically in the sender's language. Use a short numbered list ONLY if multiple ideas/steps were asked for (no markdown bold/asterisks).";
+      }
+
+      String lengthRule;
+      if (bareMediaPlaceholder || stopAiAsked) {
+        lengthRule = "STRICT WORD COUNT: Output strictly 2 to 8 words. Zero filler questions.";
+      } else if (isAudioMedia) {
+        lengthRule = "VOICE NOTE REPLY LENGTH: Reply naturally to everything said in the voice note—brief (1 crisp line) for a 1–2s remark, or a complete clear reply up to " + maxWords + " words addressing all points in a longer voice note.";
+      } else if (asksDetailsForMedia) {
+        lengthRule = "DETAILED VISUAL EXPLANATION: Explain clearly and accurately (" + minWords + " to " + maxWords + " words) what is shown in the photo/sticker/GIF without inventing anything.";
+      } else if ("places".equals(smartIntent)) {
+        lengthRule = "PLACE RECOMMENDATION FORMAT: Share verified Name, Area, real Rating (only if provided in context), 1 short reason, and the exact Google Maps URL cleanly in the sender's language.";
+      } else if ("ideas".equals(smartIntent)) {
+        lengthRule = "IDEAS COMPLETENESS: Answer completely with crisp, practical points matching the requested count (no fluff or cutoff).";
+      } else if (hasMediaUrlResult) {
+        lengthRule = "REPLY COMPLETENESS: Give 1 brief natural line plus the exact verified URL in ONE message.";
+      } else if (minWords >= 30) {
+        lengthRule = "STRICT WORD COUNT: Output strictly between " + minWords + " and " + maxWords + " words. The sender wrote a detailed or multi-part message—give a complete, clear, well-organized human response addressing EVERY point without cutting short.";
+      } else {
+        lengthRule = "STRICT WORD COUNT: Output strictly between " + minWords + " and " + maxWords + " words. Match a friend texting fast—crisp, natural, zero filler, zero small-talk questions ('Kya discuss karein?', 'Kya haal chaal?').";
+      }
+
+      StringBuilder recentAvoid = new StringBuilder();
+      boolean blockQuestion = false;
+      String lastStarter = "";
+      if (state != null) {
+        synchronized (state) {
+          if (!state.recentReplies.isEmpty()) {
+            recentAvoid.append("\nDO NOT REPEAT or paraphrase these recent replies/jokes: ");
+            for (int i = 0; i < state.recentReplies.size(); i++) {
+              if (i > 0) recentAvoid.append(" | ");
+              recentAvoid.append('"').append(state.recentReplies.get(i)).append('"');
+            }
+          }
+          int recentQs = 0;
+          for (int i = 0; i < state.recentQuestionFlags.size(); i++) {
+            if (Boolean.TRUE.equals(state.recentQuestionFlags.get(i))) recentQs++;
+          }
+          if (recentQs >= 1) blockQuestion = true;
+          if (state.lastStarterPhrase != null) lastStarter = state.lastStarterPhrase;
         }
-        if (recentQs >= 1) blockQuestion = true;
-        if (state.lastStarterPhrase != null) lastStarter = state.lastStarterPhrase;
       }
-    }
 
-    String contactMemoryBlock;
-    synchronized (history) {
-      contactMemoryBlock = buildIsolatedContactMemoryBlock(prefs, contactKey, sender, history);
-    }
-
-    String chatHeader = (isGroup ? "[ACTIVE WHATSAPP GROUP: " : "[ACTIVE WHATSAPP CONTACT: ") + sender + "]";
-    String stealthIdentityRule = sincereAiQuestion
-      ? "- SINCERE AI QUESTION: Sender directly asked if you are an AI. Do NOT deny it—answer briefly and casually in " + minWords + "–" + maxWords + " words matching their language and texting style (never give a long formal intro)."
-      : "- STEALTH IDENTITY: NEVER say 'Main DARK MASK AI hoon.' or introduce yourself as an AI unprompted! Talk naturally like a real friend.";
-
-    String systemInstruction = "You are texting as a real human friend on WhatsApp."
-      + "\n" + chatHeader
-      + "\nLANGUAGE RULE: " + strictTurnLanguageRule
-      + "\n" + lengthRule
-      + "\n" + toneDirective
-      + (senderLowercase ? "\nCASING: Sender used lowercase—reply in lowercase where natural." : "")
-      + (blockQuestion ? "\nQUESTION LIMIT: Do NOT include a question mark '?' in this reply (end with a statement)." : "\nQUESTION LIMIT: Ask a question ONLY if truly necessary—never tack on filler questions.")
-      + (!lastStarter.isEmpty() ? "\nOPENING VARIETY: Never start this reply with \"" + lastStarter + "\"." : "")
-      + (contactDirective.isEmpty() ? "" : "\n" + contactDirective)
-      + (scheduleDirective.isEmpty() ? "" : "\n" + scheduleDirective)
-      + contactMemoryBlock
-      + mediaContextNote
-      + recentAvoid.toString()
-      + "\nHUMAN TEXTING & SAFETY RULES:"
-      + "\n- Read the last message and recent turns carefully so your reply matches exact meaning and context."
-      + "\n- Match Hinglish/Banglish blend and use emojis ONLY if the sender used emojis."
-      + "\n- Zero markdown formatting (*, **, #, bullet lists), zero 'I am here to help', zero robotic greetings."
-      + "\n" + stealthIdentityRule
-      + "\n- Never joke about appearance, family, religion, or caste. Humor level: " + (humorSuppressed ? "OFF (keep supportive/respectful)." : humorLevel.toUpperCase(Locale.ROOT) + ".")
-      + "\n- Never promise actions you cannot perform (such as passwords, bank transfers, money, calls, or bookings)."
-      + "\n- If specifically asked who created you, answer: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
-      + "\n- If asked for owner SK Sefa Official's Main YouTube Channel share: " + GeminiAccess.OWNER_MAIN_YOUTUBE_URL + " ; Gaming YouTube Channel: " + GeminiAccess.OWNER_GAMING_YOUTUBE_URL + " ; WhatsApp Channel: " + GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL + "."
-      + "\n- NEVER SEND UNSOLICITED LINKS OR VIDEOS unless the sender explicitly requested a video, song, website, or channel link."
-      + "\n- Output ONLY the final WhatsApp message text—no quotes, no speaker labels.";
-
-    JSONArray contents = new JSONArray();
-    synchronized (history) {
-      for (int i = Math.max(0, history.size() - 10); i < history.size(); i++) {
-        JSONObject item = history.get(i);
-        appendTurnNormalized(contents, item.optString("role", "user"), extractTurnText(item));
+      String contactMemoryBlock;
+      synchronized (history) {
+        contactMemoryBlock = buildIsolatedContactMemoryBlock(prefs, contactKey, sender, history);
       }
-    }
-    appendTurnNormalized(contents, "user", effectiveIncomingText);
 
-    int maxTokens = hasMediaUrlResult
-      ? Math.max(targetTokens, 220)
-      : (isAudioMedia
-        ? Math.max(targetTokens, 384)
-        : (asksDetailsForMedia
+      String chatHeader = (isGroup ? "[ACTIVE WHATSAPP GROUP: " : "[ACTIVE WHATSAPP CONTACT: ") + sender + "]";
+      String stealthIdentityRule = sincereAiQuestion
+        ? "- SINCERE AI QUESTION: Sender directly asked if you are an AI. Do NOT deny it—answer briefly and casually in " + minWords + "–" + maxWords + " words matching their language and texting style (never give a long formal intro)."
+        : "- STEALTH IDENTITY: NEVER say 'Main DARK MASK AI hoon.' or introduce yourself as an AI unprompted! Talk naturally like a real friend.";
+
+      String systemInstruction = "You are texting as a real human friend on WhatsApp."
+        + "\n" + chatHeader
+        + "\nLANGUAGE RULE: " + strictTurnLanguageRule
+        + "\n" + lengthRule
+        + "\n" + toneDirective
+        + (senderLowercase ? "\nCASING: Sender used lowercase—reply in lowercase where natural." : "")
+        + (blockQuestion ? "\nQUESTION LIMIT: Do NOT include a question mark '?' in this reply (end with a statement)." : "\nQUESTION LIMIT: Ask a question ONLY if truly necessary—never tack on filler questions.")
+        + (!lastStarter.isEmpty() ? "\nOPENING VARIETY: Never start this reply with \"" + lastStarter + "\"." : "")
+        + (contactDirective.isEmpty() ? "" : "\n" + contactDirective)
+        + (scheduleDirective.isEmpty() ? "" : "\n" + scheduleDirective)
+        + contactMemoryBlock
+        + mediaContextNote
+        + recentAvoid.toString()
+        + "\nHUMAN TEXTING & SAFETY RULES:"
+        + "\n- Read the last message and recent turns carefully so your reply matches exact meaning and context."
+        + "\n- Match Hinglish/Banglish blend and use emojis ONLY if the sender used emojis."
+        + "\n- Zero markdown bold/headers (*, **, #), zero 'I am here to help', zero robotic greetings."
+        + "\n" + stealthIdentityRule
+        + "\n- Never joke about appearance, family, religion, or caste. Humor level: " + (humorSuppressed ? "OFF (keep supportive/respectful)." : humorLevel.toUpperCase(Locale.ROOT) + ".")
+        + "\n- Never promise actions you cannot perform (such as passwords, bank transfers, money, calls, or bookings), and NEVER share private personal info (home address, live location, phone numbers, OTPs, passwords, bank/card/UPI details, or private files)."
+        + "\n- If specifically asked who created you, answer: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
+        + "\n- If asked for owner SK Sefa Official's Main YouTube Channel share: " + GeminiAccess.OWNER_MAIN_YOUTUBE_URL + " ; Gaming YouTube Channel: " + GeminiAccess.OWNER_GAMING_YOUTUBE_URL + " ; WhatsApp Channel: " + GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL + "."
+        + "\n- NEVER SEND UNSOLICITED LINKS OR VIDEOS unless the sender explicitly requested a video, song, place/location, website, or channel link."
+        + "\n- Output ONLY the final WhatsApp message text (plus [SEE: ...] prefix ONLY when visual photo attached)—no quotes, no speaker labels.";
+
+      JSONArray contents = new JSONArray();
+      synchronized (history) {
+        for (int i = Math.max(0, history.size() - 10); i < history.size(); i++) {
+          JSONObject item = history.get(i);
+          appendTurnNormalized(contents, item.optString("role", "user"), extractTurnText(item));
+        }
+      }
+      appendTurnNormalized(contents, "user", effectiveIncomingText);
+
+      int maxTokens = hasMediaUrlResult
+        ? Math.max(targetTokens, 360)
+        : (isAudioMedia
           ? Math.max(targetTokens, 440)
-          : (("technical".equals(smartIntent) || "business".equals(smartIntent) || verboseMessage)
-            ? Math.max(targetTokens, 360)
-            : targetTokens)));
+          : (asksDetailsForMedia || "ideas".equals(smartIntent)
+            ? Math.max(targetTokens, 540)
+            : (("technical".equals(smartIntent) || "business".equals(smartIntent) || verboseMessage)
+              ? Math.max(targetTokens, 520)
+              : targetTokens)));
 
-    String rawReply = hasAttachedImage
-      ? GEMINI.generateReplyWithMedia(key, candidates, systemInstruction, contents, resolvedMediaBase64, resolvedMediaMime, maxTokens, useGoogleSearch, null)
-      : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply && !verboseMessage, null);
-    String reply = cleanOutgoingReply(rawReply);
-    if (reply.isEmpty()) {
-      throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
-    }
-
-    int wc = GeminiAccess.countWords(reply);
-    if (!hasAttachedImage && !hasMediaUrlResult && (wc < minWords || wc > maxWords)) {
-      try {
-        String rewritePrompt = systemInstruction
-          + "\nCRITICAL LENGTH FIX: Your previous draft (" + wc + " words) missed the required range. Write a natural reply in " + langDisplay + " using STRICTLY between " + minWords + " and " + maxWords + " words. Previous draft to fix: \"" + reply + "\"";
-        String regenerated = cleanOutgoingReply(
-          GEMINI.generateReply(key, candidates, rewritePrompt, contents, maxTokens, false, instantAutoReply && !verboseMessage, null)
-        );
-        if (!regenerated.isEmpty()) {
-          reply = regenerated;
-          wc = GeminiAccess.countWords(reply);
+      boolean sendVisualInline = hasAttachedImage && !isAudioMedia;
+      String rawReply = "";
+      Exception lastGenErr = null;
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          rawReply = sendVisualInline
+            ? GEMINI.generateReplyWithMedia(key, candidates, systemInstruction, contents, resolvedMediaBase64, resolvedMediaMime, maxTokens, useGoogleSearch, null)
+            : GEMINI.generateReply(key, candidates, systemInstruction, contents, maxTokens, useGoogleSearch, instantAutoReply && !verboseMessage, null);
+          if (rawReply != null && !rawReply.trim().isEmpty()) {
+            break;
+          }
+        } catch (Exception ex) {
+          lastGenErr = ex;
+          String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
+          if (msg.contains("api key") || msg.contains("401") || msg.contains("403")) throw ex;
         }
-      } catch (Exception ignored) {}
-    }
+        if (attempt < 2) {
+          try { Thread.sleep(attempt == 0 ? 350L : 800L); } catch (InterruptedException ignored) {}
+        }
+      }
+      if ((rawReply == null || rawReply.trim().isEmpty()) && lastGenErr != null) {
+        throw lastGenErr;
+      }
 
-    if (!hasMediaUrlResult && !reply.contains("https://") && wc > maxWords) {
-      reply = trimCleanlyAtSentenceBoundary(reply, minWords, maxWords);
+      if (sendVisualInline && rawReply != null) {
+        String trimmedRaw = rawReply.trim();
+        Matcher seeMatcher = Pattern.compile("^\\[SEE:\\s*([^\\]\\n]{1,180})\\]\\s*", Pattern.CASE_INSENSITIVE).matcher(trimmedRaw);
+        if (seeMatcher.find()) {
+          if (photoMeta != null) photoMeta.logSummary = seeMatcher.group(1).trim();
+          trimmedRaw = trimmedRaw.substring(seeMatcher.end()).trim();
+        }
+        if (trimmedRaw.contains("[UNCLEAR_MEDIA]")) {
+          if (photoMeta != null && photoMeta.logSummary.isEmpty()) photoMeta.logSummary = "unclear image";
+          trimmedRaw = buildUnclearPhotoLine(detectedLang);
+        }
+        if (photoMeta != null && photoMeta.logSummary.isEmpty()) {
+          photoMeta.logSummary = truncate(trimmedRaw.replaceAll("\\s+", " "), 100);
+        }
+        rawReply = trimmedRaw;
+      }
+
+      reply = cleanOutgoingReply(rawReply);
+      if (reply.isEmpty()) {
+        throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
+      }
+
+      int wc = GeminiAccess.countWords(reply);
+      if (!hasAttachedImage && !isAudioMedia && !hasMediaUrlResult && !"ideas".equals(smartIntent) && (wc < minWords || wc > maxWords)) {
+        try {
+          String rewritePrompt = systemInstruction
+            + "\nCRITICAL LENGTH FIX: Your previous draft (" + wc + " words) missed the required range. Write a natural reply in " + langDisplay + " using STRICTLY between " + minWords + " and " + maxWords + " words. Previous draft to fix: \"" + reply + "\"";
+          String regenerated = cleanOutgoingReply(
+            GEMINI.generateReply(key, candidates, rewritePrompt, contents, maxTokens, false, instantAutoReply && !verboseMessage, null)
+          );
+          if (!regenerated.isEmpty()) {
+            reply = regenerated;
+            wc = GeminiAccess.countWords(reply);
+          }
+        } catch (Exception ignored) {}
+      }
+
+      if (!hasMediaUrlResult && !hasAttachedImage && !isAudioMedia && !"ideas".equals(smartIntent) && !reply.contains("https://") && wc > maxWords) {
+        reply = trimCleanlyAtSentenceBoundary(reply, minWords, maxWords);
+      }
+    } finally {
+      if (holdFuture != null) {
+        holdFuture.cancel(false);
+      }
     }
 
     String memoryTurnLabel = effectiveIncomingText;
@@ -2084,7 +2392,7 @@ public final class AutoReplyBrain {
             .put("pkg", pkg == null ? "com.whatsapp" : pkg)
             .put("sbnKey", sbnKey == null ? "" : sbnKey)
             .put("sender", sender.trim())
-            .put("incoming", truncate(incomingText, 360))
+            .put("incoming", truncate(incomingText, 4200))
             .put("msgTimestamp", msgTimestamp)
             .put("isGroup", isGroup)
             .put("incomingId", incomingId == null ? "" : incomingId)

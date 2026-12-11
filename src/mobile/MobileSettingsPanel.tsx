@@ -40,6 +40,8 @@ import {
   Download,
   Plus,
   PenLine,
+  EyeOff,
+  ClipboardPaste,
 } from 'lucide-react';
 import {
   BRAND_NAME,
@@ -67,6 +69,15 @@ import {
   type PersonalityMode,
 } from '../../shared/conversation';
 import {
+  GEMINI_API_KEY_URL,
+  PROVIDER_API_KEYS_CATALOG,
+  createEmptyProviderKeysMap,
+  deleteStudioApiKey,
+  getProviderApiKeysStateMap,
+  saveStudioApiKey,
+  testProviderKeyPreview,
+} from './coding/studioSecrets';
+import {
   MOBILE_MODELS,
   PERMISSION_METADATA,
   VOICES,
@@ -79,6 +90,8 @@ import {
   type MobileThemeAccent,
   type NativeState,
   type PermissionStatus,
+  type ProviderApiKeyId,
+  type ProviderApiKeyStatesMap,
   type WhatsAppAutoReplyState,
   type WhatsAppHumorLevel,
   type WhatsAppReplyLength,
@@ -135,6 +148,11 @@ interface MobileSettingsPanelProps {
   onLockNow?: () => void;
   onSendDailyDigest?: () => void;
   onExportBackup?: () => void;
+  providerKeysState?: ProviderApiKeyStatesMap;
+  testingProviderKey?: ProviderApiKeyId | null;
+  onSaveProviderKey?: (service: ProviderApiKeyId, key: string) => Promise<boolean>;
+  onDeleteProviderKey?: (service: ProviderApiKeyId) => void;
+  onTestProviderKey?: (service: ProviderApiKeyId, candidateKey: string) => Promise<void>;
 }
 
 const SECTIONS: { id: MobileSettingsSection; label: string; subtitle: string; group: 'Core' | 'Intelligence & Safety' | 'System & Community'; keywords: string; icon: typeof Power }[] = [
@@ -393,6 +411,11 @@ export function MobileSettingsPanel({
   onLockNow,
   onSendDailyDigest,
   onExportBackup,
+  providerKeysState,
+  testingProviderKey,
+  onSaveProviderKey,
+  onDeleteProviderKey,
+  onTestProviderKey,
 }: MobileSettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<MobileSettingsSection>(initialSection);
@@ -402,6 +425,13 @@ export function MobileSettingsPanel({
   const [settingsSearch, setSettingsSearch] = useState('');
   const [role, setRole] = useState<'brain' | 'live' | 'background'>('brain');
   const [keyDraft, setKeyDraft] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [providerDrafts, setProviderDrafts] = useState<Record<string, string>>({});
+  const [providerVisible, setProviderVisible] = useState<Record<string, boolean>>({});
+  const [localProviderStates, setLocalProviderStates] = useState<ProviderApiKeyStatesMap>(() =>
+    providerKeysState || createEmptyProviderKeysMap(),
+  );
+  const [localTestingProvider, setLocalTestingProvider] = useState<ProviderApiKeyId | null>(null);
   const [modelDraft, setModelDraft] = useState(nativeState.model);
   const [liveModelDraft, setLiveModelDraft] = useState(nativeState.liveModel);
   const [qualityDraft, setQualityDraft] = useState<NativeState['quality']>(nativeState.quality);
@@ -429,6 +459,92 @@ export function MobileSettingsPanel({
   const qualitySelectRef = useRef<HTMLSelectElement>(null);
   const languageSelectRef = useRef<HTMLSelectElement>(null);
   const spokenCheckRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (providerKeysState) {
+      setLocalProviderStates(providerKeysState);
+    } else if (isOpen && section === 'ai') {
+      setLocalProviderStates(getProviderApiKeysStateMap());
+    }
+  }, [providerKeysState, isOpen, section]);
+
+  const effectiveProviderStates = providerKeysState || localProviderStates;
+  const activeTestingProvider = testingProviderKey ?? localTestingProvider;
+
+  const readClipboardValue = async (): Promise<string> => {
+    const bridgeClip = getMobileBridge()?.readClipboardText?.();
+    if (typeof bridgeClip === 'string' && bridgeClip.trim()) {
+      return bridgeClip.trim();
+    }
+    try {
+      if (navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        return text.trim();
+      }
+    } catch {
+      /* ignore clipboard denial */
+    }
+    return '';
+  };
+
+  const handlePasteGeminiKey = async () => {
+    const pasted = await readClipboardValue();
+    if (!pasted) {
+      setActionHint('Clipboard empty or permission denied — paste directly in the field.');
+      return;
+    }
+    setKeyDraft(pasted);
+    if (keyInputRef.current) keyInputRef.current.value = pasted;
+  };
+
+  const handlePasteProviderKey = async (id: ProviderApiKeyId) => {
+    const pasted = await readClipboardValue();
+    if (!pasted) {
+      setActionHint('Clipboard empty — tap the input box and paste.');
+      return;
+    }
+    setProviderDrafts((prev) => ({ ...prev, [id]: pasted }));
+  };
+
+  const handleSaveProvider = async (id: ProviderApiKeyId) => {
+    const raw = (providerDrafts[id] || '').trim();
+    if (!raw) return;
+    const ok = onSaveProviderKey
+      ? await onSaveProviderKey(id, raw)
+      : (await saveStudioApiKey(id, raw)).ok;
+    if (ok) {
+      setProviderDrafts((prev) => ({ ...prev, [id]: '' }));
+      setProviderVisible((prev) => ({ ...prev, [id]: false }));
+      if (!onSaveProviderKey) setLocalProviderStates(getProviderApiKeysStateMap());
+    }
+  };
+
+  const handleTestProvider = async (id: ProviderApiKeyId) => {
+    const draft = (providerDrafts[id] || '').trim();
+    if (onTestProviderKey) {
+      await onTestProviderKey(id, draft);
+      return;
+    }
+    setLocalTestingProvider(id);
+    try {
+      const res = await testProviderKeyPreview(id, draft);
+      setLocalProviderStates(res.state);
+      if (res.ok && draft) {
+        setProviderDrafts((prev) => ({ ...prev, [id]: '' }));
+      }
+    } finally {
+      setLocalTestingProvider(null);
+    }
+  };
+
+  const handleRemoveProvider = (id: ProviderApiKeyId) => {
+    if (onDeleteProviderKey) {
+      onDeleteProviderKey(id);
+    } else {
+      setLocalProviderStates(deleteStudioApiKey(id));
+    }
+    setProviderDrafts((prev) => ({ ...prev, [id]: '' }));
+  };
 
   useEffect(() => {
     if (!actionHint) return;
@@ -974,15 +1090,15 @@ export function MobileSettingsPanel({
 
             {section === 'ai' && (
               <div className="space-y-5">
-                <Group title="Keys">
+                <Group title="Keys" hint="Stored encrypted in Android Keystore on-device. Only the last 4 characters are shown once saved.">
                   <div className="space-y-2.5 px-3.5 py-3 sm:px-4">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <KeyRound size={14} className="shrink-0 text-indigo-600 dark:text-indigo-300" />
                         <div className="min-w-0">
-                          <div className="text-xs text-slate-900 dark:text-slate-100">Google Gemini API key</div>
-                          <div className="text-[11px] text-slate-600 dark:text-slate-500">
-                            Stored encrypted in Android Keystore. It is never shown again.
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100">Google Gemini API key</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                            Powers main AI chat, voice, vision OCR, and WhatsApp auto-replies.
                           </div>
                         </div>
                       </div>
@@ -993,24 +1109,47 @@ export function MobileSettingsPanel({
                             : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
                         }`}
                       >
-                        {nativeState.keyConfigured ? 'Saved' : 'Missing'}
+                        {nativeState.keyConfigured
+                          ? nativeState.keyLast4
+                            ? `Saved (••••${nativeState.keyLast4})`
+                            : 'Saved'
+                          : 'Missing'}
                       </span>
                     </div>
 
-                    <div className="flex gap-2">
-                      <input
-                        id="key"
-                        ref={keyInputRef}
-                        type="password"
-                        value={keyDraft}
-                        onChange={(e) => setKeyDraft(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && handleSaveAction()}
-                        autoComplete="off"
-                        spellCheck={false}
-                        aria-label="Gemini API key"
-                        placeholder={nativeState.keyConfigured ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
-                        className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-500/60"
-                      />
+                    <div className="flex gap-1.5">
+                      <div className="relative flex flex-1 min-w-0 items-center">
+                        <input
+                          id="key"
+                          ref={keyInputRef}
+                          type={showGeminiKey ? 'text' : 'password'}
+                          value={keyDraft}
+                          onChange={(e) => setKeyDraft(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && handleSaveAction()}
+                          autoComplete="off"
+                          spellCheck={false}
+                          aria-label="Gemini API key"
+                          placeholder={nativeState.keyConfigured ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
+                          className="min-w-0 w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 pl-3 pr-9 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-indigo-500/60"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowGeminiKey((v) => !v)}
+                          aria-label={showGeminiKey ? 'Hide Gemini API key' : 'Show Gemini API key'}
+                          className="absolute right-2 flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          {showGeminiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteGeminiKey()}
+                        title="Paste from clipboard"
+                        aria-label="Paste Gemini API key"
+                        className="cyber-3d-btn inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <ClipboardPaste size={12} /> Paste
+                      </button>
                       <button
                         id="save"
                         type="button"
@@ -1038,6 +1177,13 @@ export function MobileSettingsPanel({
                       >
                         Check key &amp; model
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(GEMINI_API_KEY_URL)}
+                        className="cyber-3d-btn inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                      >
+                        Get key <ExternalLink size={10} />
+                      </button>
                       {nativeState.keyConfigured && (
                         <button
                           type="button"
@@ -1045,9 +1191,12 @@ export function MobileSettingsPanel({
                           disabled={settingsBusy}
                           className="cyber-3d-btn cyber-3d-rose-active flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                         >
-                          <Trash2 size={10} /> Remove key
+                          <Trash2 size={10} /> Remove
                         </button>
                       )}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      1. Sign in &nbsp; 2. Create key &nbsp; 3. Copy it
                     </div>
 
                     <p
@@ -1065,6 +1214,124 @@ export function MobileSettingsPanel({
                       {settingsStatus}
                     </p>
                   </div>
+
+                  {PROVIDER_API_KEYS_CATALOG.map((entry) => {
+                    const rowState = effectiveProviderStates[entry.id];
+                    const draft = providerDrafts[entry.id] || '';
+                    const isVisible = Boolean(providerVisible[entry.id]);
+                    const isTesting = activeTestingProvider === entry.id;
+
+                    let statusLabel = 'Not set';
+                    let statusClass =
+                      'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300';
+                    if (rowState?.testStatus === 'working') {
+                      statusLabel = 'Working';
+                      statusClass =
+                        'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+                    } else if (rowState?.testStatus === 'invalid') {
+                      statusLabel = `Invalid: ${rowState.testReason || 'Check key'}`;
+                      statusClass =
+                        'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300';
+                    } else if (rowState?.configured) {
+                      statusLabel = rowState.last4 ? `Saved (••••${rowState.last4})` : 'Saved';
+                      statusClass =
+                        'border-cyan-500/35 bg-cyan-500/10 text-cyan-800 dark:text-cyan-200';
+                    } else if (rowState?.needed) {
+                      statusLabel = 'Needed';
+                      statusClass =
+                        'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300';
+                    }
+
+                    return (
+                      <div key={entry.id} data-provider-key={entry.id} className="space-y-2.5 px-3.5 py-3 sm:px-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-900 dark:text-slate-100">{entry.name}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">{entry.description}</div>
+                          </div>
+                          <span
+                            className={`shrink-0 max-w-[175px] truncate rounded-md border px-2 py-0.5 text-[9px] font-mono uppercase ${statusClass}`}
+                            title={statusLabel}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+
+                        <div className="flex gap-1.5">
+                          <div className="relative flex flex-1 min-w-0 items-center">
+                            <input
+                              type={isVisible ? 'text' : 'password'}
+                              value={draft}
+                              onChange={(e) => setProviderDrafts((prev) => ({ ...prev, [entry.id]: e.target.value }))}
+                              onKeyDown={(e) => e.key === 'Enter' && void handleSaveProvider(entry.id)}
+                              autoComplete="off"
+                              spellCheck={false}
+                              aria-label={entry.name}
+                              placeholder={
+                                rowState?.configured && rowState.last4
+                                  ? `Saved (••••${rowState.last4}) — paste new key to replace`
+                                  : entry.placeholder
+                              }
+                              className="min-w-0 w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 pl-3 pr-9 py-2 font-mono text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-500/60"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setProviderVisible((prev) => ({ ...prev, [entry.id]: !isVisible }))}
+                              aria-label={isVisible ? `Hide ${entry.name}` : `Show ${entry.name}`}
+                              className="absolute right-2 flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                            >
+                              {isVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteProviderKey(entry.id)}
+                            aria-label={`Paste ${entry.name}`}
+                            className="cyber-3d-btn inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                          >
+                            <ClipboardPaste size={12} /> Paste
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveProvider(entry.id)}
+                            disabled={!draft.trim()}
+                            className="cyber-3d-btn min-h-[38px] min-w-16 rounded-lg border border-indigo-500/35 bg-indigo-500/15 px-3 text-[10px] font-mono uppercase text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                          >
+                            {rowState?.configured ? 'Replace' : 'Save'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestProvider(entry.id)}
+                            disabled={isTesting || (!draft.trim() && !rowState?.configured)}
+                            className="cyber-3d-btn inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-white/5 px-2.5 py-1 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                          >
+                            {isTesting && <Loader2 size={11} className="animate-spin" />}
+                            Test
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(entry.getKeyUrl)}
+                            className="cyber-3d-btn inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                          >
+                            Get key <ExternalLink size={10} />
+                          </button>
+                          {rowState?.configured && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveProvider(entry.id)}
+                              className="cyber-3d-btn cyber-3d-rose-active inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[10px] font-mono uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              <Trash2 size={10} /> Remove
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">{entry.stepsHint}</div>
+                      </div>
+                    );
+                  })}
                 </Group>
 
                 <section className="space-y-2">

@@ -2168,6 +2168,99 @@ async function startServer() {
     }
   });
 
+  app.post("/api/studio/provider-key-test", async (req, res) => {
+    try {
+      const service = String(req.body?.service || "").trim().toLowerCase();
+      const key = String(req.body?.key || "").trim();
+      if (!key) {
+        return res.status(400).json({ ok: false, reason: "Key not set" });
+      }
+      const summarizeUpstreamError = async (resp: Response): Promise<string> => {
+        const text = await resp.text().catch(() => "");
+        let msg = "";
+        try {
+          const parsed = JSON.parse(text);
+          msg = String(parsed?.error?.message || parsed?.message || parsed?.errors || "").trim();
+        } catch {
+          /* ignore */
+        }
+        if (!msg) msg = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        if (msg.length > 60) msg = `${msg.slice(0, 60)}…`;
+        return msg ? `${resp.status} ${redactSecrets(msg)}` : `HTTP ${resp.status}`;
+      };
+
+      if (service === "google_places") {
+        const r = await fetch("https://places.googleapis.com/v1/places:searchText", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": key,
+            "X-Goog-FieldMask": "places.displayName",
+          },
+          body: JSON.stringify({ textQuery: "coffee", maxResultCount: 1 }),
+        });
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "youtube_data") {
+        const r = await fetch(
+          `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&q=music&key=${encodeURIComponent(key)}`,
+        );
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "foursquare") {
+        const rModern = await fetch("https://places-api.foursquare.com/places/search?query=coffee&limit=1", {
+          headers: {
+            Accept: "application/json",
+            Authorization: key.startsWith("Bearer ") ? key : `Bearer ${key}`,
+            "X-Places-Api-Version": "2025-06-17",
+          },
+        });
+        if (rModern.ok) return res.json({ ok: true, status: "working", reason: "" });
+        const rLegacy = await fetch("https://api.foursquare.com/v3/places/search?query=coffee&limit=1", {
+          headers: { Accept: "application/json", Authorization: key },
+        });
+        if (rLegacy.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(rLegacy) });
+      }
+
+      if (service === "unsplash") {
+        const r = await fetch("https://api.unsplash.com/search/photos?query=nature&per_page=1", {
+          headers: { Authorization: `Client-ID ${key}` },
+        });
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "pexels") {
+        const r = await fetch("https://api.pexels.com/v1/search?query=nature&per_page=1", {
+          headers: { Authorization: key },
+        });
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "pixabay") {
+        const r = await fetch(
+          `https://pixabay.com/api/?key=${encodeURIComponent(key)}&q=nature&per_page=3`,
+        );
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      return res.status(400).json({ ok: false, status: "invalid", reason: "Unsupported provider" });
+    } catch (e: any) {
+      return res.json({
+        ok: false,
+        status: "invalid",
+        reason: redactSecrets(String(e?.message || "Network error")).slice(0, 64),
+      });
+    }
+  });
+
   app.post("/api/coding/nlu-action", async (req, res) => {
     try {
       const prompt = String(req.body?.prompt || "").trim().slice(0, 2000);

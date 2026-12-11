@@ -237,6 +237,7 @@ export interface NativeState {
   incomingVoiceRecognition?: boolean;
   keyConfigured: boolean;
   keyVerified: boolean;
+  keyLast4?: string;
   providerErrorCode?: string;
   ttsAvailable?: boolean;
   version?: string;
@@ -358,7 +359,31 @@ export interface MobileBridge {
   listStudioSecrets?(): string;
   deleteStudioSecret?(service: string): boolean;
   studioProxyFetch?(payloadJson: string): string;
+  getProviderApiKeysState?(): string;
+  saveProviderApiKey?(service: string, secretValue: string): boolean;
+  deleteProviderApiKey?(service: string): boolean;
+  markProviderKeyNeeded?(service: string, needed: boolean): void;
+  readClipboardText?(): string;
+  testProviderApiKey?(id: string, service: string, candidateKey: string): void;
 }
+
+export type ProviderApiKeyId =
+  | 'google_places'
+  | 'youtube_data'
+  | 'foursquare'
+  | 'unsplash'
+  | 'pexels'
+  | 'pixabay';
+
+export interface ProviderApiKeyState {
+  configured: boolean;
+  last4: string;
+  needed: boolean;
+  testStatus: '' | 'working' | 'invalid';
+  testReason: string;
+}
+
+export type ProviderApiKeyStatesMap = Record<ProviderApiKeyId, ProviderApiKeyState>;
 
 export interface MobileExtendedSettings {
   autoStart: boolean;

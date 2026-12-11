@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 
 test('WhatsApp media understanding supports voice notes, photos, stickers, and GIFs cleanly without altering UI/settings/CC', async () => {
-  const [geminiJava, listenerJava, brainJava] = await Promise.all([
+  const [geminiJava, listenerJava, resolverJava, brainJava] = await Promise.all([
     fs.readFile('android/app/src/main/java/com/myraa/mobile/GeminiAccess.java', 'utf8'),
     fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppAutoReplyService.java', 'utf8'),
+    fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppMediaResolver.java', 'utf8'),
     fs.readFile('android/app/src/main/java/com/myraa/mobile/AutoReplyBrain.java', 'utf8'),
   ]);
 
@@ -14,14 +15,14 @@ test('WhatsApp media understanding supports voice notes, photos, stickers, and G
   assert.match(geminiJava, /public String generateReplyWithMedia\(/);
   assert.match(geminiJava, /rawMime\.startsWith\("image\/"\) \|\| rawMime\.startsWith\("audio\/"\) \|\| rawMime\.startsWith\("video\/"\)/);
 
-  // 2. WhatsAppAutoReplyService extracts audio voice notes, video/GIF streams or key frames, and alpha-safe stickers/images
+  // 2. WhatsAppAutoReplyService + WhatsAppMediaResolver extract audio voice notes, video/GIF frames, and alpha-safe stickers/images
   assert.match(listenerJava, /EXTRA_AUDIO_CONTENTS_URI/);
   assert.match(listenerJava, /extractAudioExtraBase64\(/);
   assert.match(listenerJava, /encodeStreamUriToBase64\(/);
   assert.match(listenerJava, /extractVideoFrameBase64\(/);
   assert.match(listenerJava, /normalizeAudioMimeType\(/);
   assert.match(listenerJava, /normalizeVideoMimeType\(/);
-  assert.match(listenerJava, /canvas\.drawColor\(Color\.WHITE\)/);
+  assert.match(resolverJava, /canvas\.drawColor\(Color\.WHITE\)/);
 
   // 3. AutoReplyBrain supports voice-note spoken language matching, sticker/GIF understanding, detailed explanations, and follow-up cache
   assert.match(brainJava, /RECENT_SENDER_MEDIA/);
@@ -32,7 +33,7 @@ test('WhatsApp media understanding supports voice notes, photos, stickers, and G
   assert.match(brainJava, /spoken language in the attached voice note/i);
   assert.match(brainJava, /DETAILED VISUAL EXPLANATION/);
   assert.match(brainJava, /GEMINI\.generateReplyWithMedia\(/);
-  assert.match(brainJava, /if \(!hasAttachedImage && !hasMediaUrlResult && \(wc < minWords \|\| wc > maxWords\)\)/);
+  assert.match(brainJava, /if \(!hasAttachedImage && !isAudioMedia && !hasMediaUrlResult && !"ideas"\.equals\(smartIntent\) && \(wc < minWords \|\| wc > maxWords\)\)/);
 
   // 4. Fallback behavior when media is unreadable stays identical to before
   assert.match(brainJava, /boolean bareMediaPlaceholder = !hasAttachedImage && GeminiAccess\.isMediaNotificationPlaceholder\(effectiveIncomingText\);/);

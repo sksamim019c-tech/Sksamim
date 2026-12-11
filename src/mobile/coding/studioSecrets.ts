@@ -1,4 +1,71 @@
-import { getMobileBridge } from '../mobileTypes';
+import {
+  getMobileBridge,
+  type ProviderApiKeyId,
+  type ProviderApiKeyState,
+  type ProviderApiKeyStatesMap,
+} from '../mobileTypes';
+
+export const GEMINI_API_KEY_URL = 'https://aistudio.google.com/app/apikey';
+
+export interface ProviderApiKeyCatalogEntry {
+  id: ProviderApiKeyId;
+  name: string;
+  description: string;
+  getKeyUrl: string;
+  stepsHint: string;
+  placeholder: string;
+}
+
+export const PROVIDER_API_KEYS_CATALOG: ProviderApiKeyCatalogEntry[] = [
+  {
+    id: 'google_places',
+    name: 'Google Places API key',
+    description: 'Search real nearby restaurants, cafes & shops with ratings and Maps links.',
+    getKeyUrl: 'https://console.cloud.google.com/apis/credentials',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'AIza...',
+  },
+  {
+    id: 'youtube_data',
+    name: 'YouTube Data API v3 key',
+    description: 'Fetch exact verified YouTube video links cleanly when a contact asks.',
+    getKeyUrl: 'https://console.cloud.google.com/apis/credentials',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'AIza...',
+  },
+  {
+    id: 'foursquare',
+    name: 'Foursquare Places API key',
+    description: 'Backup real places search & ratings when Google Places key is absent.',
+    getKeyUrl: 'https://foursquare.com/developers',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'fsq3... or Service API key',
+  },
+  {
+    id: 'unsplash',
+    name: 'Unsplash Access Key',
+    description: 'Fetch live high-resolution commercial photos in Coding Studio.',
+    getKeyUrl: 'https://unsplash.com/developers',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'Paste Unsplash Access Key...',
+  },
+  {
+    id: 'pexels',
+    name: 'Pexels API key',
+    description: 'High-quality stock photography shared by Coding Studio & image enrichment.',
+    getKeyUrl: 'https://www.pexels.com/api/',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'Paste Pexels API key...',
+  },
+  {
+    id: 'pixabay',
+    name: 'Pixabay API key',
+    description: 'Royalty-free photo search backup for Coding Studio generated web apps.',
+    getKeyUrl: 'https://pixabay.com/api/docs/',
+    stepsHint: '1. Sign in  2. Create key  3. Copy it',
+    placeholder: 'Paste Pixabay API key...',
+  },
+];
 
 export interface StudioApiKeyRequirement {
   service: string;
@@ -10,6 +77,27 @@ export interface StudioApiKeyRequirement {
 }
 
 const KNOWN_SERVICE_SPECS: Record<string, Omit<StudioApiKeyRequirement, 'reason'>> = {
+  google_places: {
+    service: 'google_places',
+    label: 'Google Places API key',
+    headerName: 'X-Goog-Api-Key',
+    headerPrefix: '',
+    placeholder: 'AIza...',
+  },
+  youtube_data: {
+    service: 'youtube_data',
+    label: 'YouTube Data API v3 key',
+    headerName: 'X-Goog-Api-Key',
+    headerPrefix: '',
+    placeholder: 'AIza...',
+  },
+  foursquare: {
+    service: 'foursquare',
+    label: 'Foursquare Places API key',
+    headerName: 'Authorization',
+    headerPrefix: 'Bearer ',
+    placeholder: 'fsq3... or Service API key',
+  },
   unsplash: {
     service: 'unsplash',
     label: 'Unsplash Access Key',
@@ -69,7 +157,36 @@ const KNOWN_SERVICE_SPECS: Record<string, Omit<StudioApiKeyRequirement, 'reason'
 };
 
 const SESSION_VAULT_KEY = 'darkmask.studio.secrets.v1';
+const PROVIDER_META_KEY = 'darkmask.provider.keymeta.v1';
 const memorySecretMap = new Map<string, string>();
+
+export function extractMaskedLast4(secretValue: string): string {
+  const clean = String(secretValue || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return clean;
+  return clean.slice(-4);
+}
+
+function emptyProviderKeyState(): ProviderApiKeyState {
+  return {
+    configured: false,
+    last4: '',
+    needed: false,
+    testStatus: '',
+    testReason: '',
+  };
+}
+
+export function createEmptyProviderKeysMap(): ProviderApiKeyStatesMap {
+  return {
+    google_places: emptyProviderKeyState(),
+    youtube_data: emptyProviderKeyState(),
+    foursquare: emptyProviderKeyState(),
+    unsplash: emptyProviderKeyState(),
+    pexels: emptyProviderKeyState(),
+    pixabay: emptyProviderKeyState(),
+  };
+}
 
 export function normalizeSecretServiceName(raw: string): string {
   const clean = String(raw || '')
@@ -102,6 +219,31 @@ function writeBrowserSessionVault(map: Record<string, string>): void {
   }
 }
 
+let memoryProviderMeta: Partial<ProviderApiKeyStatesMap> = {};
+
+function readPreviewProviderMeta(): Partial<ProviderApiKeyStatesMap> {
+  if (typeof window === 'undefined' || !window.localStorage) return memoryProviderMeta;
+  try {
+    const raw = window.localStorage.getItem(PROVIDER_META_KEY);
+    if (!raw) return memoryProviderMeta;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : memoryProviderMeta;
+  } catch {
+    return memoryProviderMeta;
+  }
+}
+
+function writePreviewProviderMeta(map: ProviderApiKeyStatesMap): void {
+  memoryProviderMeta = { ...map };
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    // Only non-secret UI status metadata (never raw API keys!) is persisted in browser storage.
+    window.localStorage.setItem(PROVIDER_META_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage failure */
+  }
+}
+
 export function getKnownServiceSpec(serviceRaw: string): Omit<StudioApiKeyRequirement, 'reason'> {
   const service = normalizeSecretServiceName(serviceRaw);
   if (KNOWN_SERVICE_SPECS[service]) {
@@ -116,6 +258,47 @@ export function getKnownServiceSpec(serviceRaw: string): Omit<StudioApiKeyRequir
   };
 }
 
+export function getProviderApiKeysStateMap(): ProviderApiKeyStatesMap {
+  const base = createEmptyProviderKeysMap();
+  const bridge = getMobileBridge();
+  if (bridge?.getProviderApiKeysState) {
+    try {
+      const parsed = JSON.parse(bridge.getProviderApiKeysState() || '{}');
+      for (const entry of PROVIDER_API_KEYS_CATALOG) {
+        const rec = parsed?.[entry.id];
+        if (rec && typeof rec === 'object') {
+          base[entry.id] = {
+            configured: Boolean(rec.configured),
+            last4: typeof rec.last4 === 'string' ? rec.last4 : '',
+            needed: Boolean(rec.needed),
+            testStatus: rec.testStatus === 'working' || rec.testStatus === 'invalid' ? rec.testStatus : '',
+            testReason: typeof rec.testReason === 'string' ? rec.testReason : '',
+          };
+        }
+      }
+      return base;
+    } catch {
+      return base;
+    }
+  }
+
+  const vault = readBrowserSessionVault();
+  const meta = readPreviewProviderMeta();
+  for (const entry of PROVIDER_API_KEYS_CATALOG) {
+    const rawKey = memorySecretMap.get(entry.id) || vault[entry.id] || '';
+    const savedMeta = meta[entry.id];
+    const configured = rawKey.length > 0;
+    base[entry.id] = {
+      configured,
+      last4: configured ? extractMaskedLast4(rawKey) : '',
+      needed: Boolean(savedMeta?.needed) && !configured,
+      testStatus: configured && (savedMeta?.testStatus === 'working' || savedMeta?.testStatus === 'invalid') ? savedMeta.testStatus : '',
+      testReason: configured && typeof savedMeta?.testReason === 'string' ? savedMeta.testReason : '',
+    };
+  }
+  return base;
+}
+
 /**
  * Encrypts & stores a third-party project API key in Android Keystore via native
  * KeyVault (or transient session vault in browser preview). Never logs plaintext.
@@ -123,7 +306,7 @@ export function getKnownServiceSpec(serviceRaw: string): Omit<StudioApiKeyRequir
 export async function saveStudioApiKey(
   serviceRaw: string,
   secretValue: string,
-): Promise<{ ok: boolean; storage: 'android-keystore' | 'session'; message: string }> {
+): Promise<{ ok: boolean; storage: 'android-keystore' | 'session'; message: string; state?: ProviderApiKeyStatesMap }> {
   const service = normalizeSecretServiceName(serviceRaw);
   const trimmed = String(secretValue || '').trim();
   if (!trimmed || trimmed.length > 2048) {
@@ -131,6 +314,22 @@ export async function saveStudioApiKey(
   }
 
   const bridge = getMobileBridge();
+  if (bridge?.saveProviderApiKey) {
+    const saved = bridge.saveProviderApiKey(service, trimmed);
+    if (saved) {
+      return {
+        ok: true,
+        storage: 'android-keystore',
+        message: `${getKnownServiceSpec(service).label} encrypted in Android Keystore.`,
+        state: getProviderApiKeysStateMap(),
+      };
+    }
+    return {
+      ok: false,
+      storage: 'android-keystore',
+      message: 'Could not encrypt API key inside Android Keystore.',
+    };
+  }
   if (bridge?.saveStudioSecret) {
     const saved = bridge.saveStudioSecret(service, trimmed);
     if (saved) {
@@ -138,6 +337,7 @@ export async function saveStudioApiKey(
         ok: true,
         storage: 'android-keystore',
         message: `${getKnownServiceSpec(service).label} encrypted in Android Keystore.`,
+        state: getProviderApiKeysStateMap(),
       };
     }
     return {
@@ -151,10 +351,24 @@ export async function saveStudioApiKey(
   const vault = readBrowserSessionVault();
   vault[service] = trimmed;
   writeBrowserSessionVault(vault);
+
+  const metaMap = getProviderApiKeysStateMap();
+  if (service in metaMap) {
+    const id = service as ProviderApiKeyId;
+    metaMap[id] = {
+      configured: true,
+      last4: extractMaskedLast4(trimmed),
+      needed: false,
+      testStatus: '',
+      testReason: '',
+    };
+    writePreviewProviderMeta(metaMap);
+  }
   return {
     ok: true,
     storage: 'session',
     message: `${getKnownServiceSpec(service).label} saved in encrypted session memory.`,
+    state: metaMap,
   };
 }
 
@@ -184,14 +398,80 @@ export function listStoredStudioSecretServices(): string[] {
   return Array.from(set);
 }
 
-export function deleteStudioApiKey(serviceRaw: string): void {
+export function deleteStudioApiKey(serviceRaw: string): ProviderApiKeyStatesMap {
   const service = normalizeSecretServiceName(serviceRaw);
   const bridge = getMobileBridge();
-  bridge?.deleteStudioSecret?.(service);
+  if (bridge?.deleteProviderApiKey) {
+    bridge.deleteProviderApiKey(service);
+  } else {
+    bridge?.deleteStudioSecret?.(service);
+  }
   memorySecretMap.delete(service);
   const vault = readBrowserSessionVault();
   delete vault[service];
   writeBrowserSessionVault(vault);
+  const metaMap = getProviderApiKeysStateMap();
+  if (service in metaMap) {
+    metaMap[service as ProviderApiKeyId] = emptyProviderKeyState();
+    writePreviewProviderMeta(metaMap);
+  }
+  return metaMap;
+}
+
+export function markProviderKeyNeededUnified(service: ProviderApiKeyId, needed: boolean): ProviderApiKeyStatesMap {
+  const bridge = getMobileBridge();
+  if (bridge?.markProviderKeyNeeded) {
+    bridge.markProviderKeyNeeded(service, needed);
+    return getProviderApiKeysStateMap();
+  }
+  const metaMap = getProviderApiKeysStateMap();
+  metaMap[service] = {
+    ...metaMap[service],
+    needed: Boolean(needed) && !metaMap[service].configured,
+  };
+  writePreviewProviderMeta(metaMap);
+  return metaMap;
+}
+
+export async function testProviderKeyPreview(
+  service: ProviderApiKeyId,
+  candidateKey: string,
+): Promise<{ ok: boolean; status: 'working' | 'invalid'; reason: string; state: ProviderApiKeyStatesMap }> {
+  const raw = String(candidateKey || '').trim() || readTransientSessionKeyForProxy(service);
+  if (!raw) {
+    const metaMap = getProviderApiKeysStateMap();
+    metaMap[service] = { ...metaMap[service], testStatus: 'invalid', testReason: 'Key not set' };
+    writePreviewProviderMeta(metaMap);
+    return { ok: false, status: 'invalid', reason: 'Key not set', state: metaMap };
+  }
+  try {
+    const resp = await fetch('/api/studio/provider-key-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ service, key: raw }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    const ok = Boolean(data?.ok);
+    const reason = typeof data?.reason === 'string' ? data.reason : ok ? '' : 'Invalid API key';
+    if (ok && candidateKey.trim()) {
+      await saveStudioApiKey(service, candidateKey.trim());
+    }
+    const metaMap = getProviderApiKeysStateMap();
+    metaMap[service] = {
+      ...metaMap[service],
+      needed: false,
+      testStatus: ok ? 'working' : 'invalid',
+      testReason: reason,
+    };
+    writePreviewProviderMeta(metaMap);
+    return { ok, status: ok ? 'working' : 'invalid', reason, state: metaMap };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Network error';
+    const metaMap = getProviderApiKeysStateMap();
+    metaMap[service] = { ...metaMap[service], testStatus: 'invalid', testReason: reason };
+    writePreviewProviderMeta(metaMap);
+    return { ok: false, status: 'invalid', reason, state: metaMap };
+  }
 }
 
 export function readTransientSessionKeyForProxy(serviceRaw: string): string {

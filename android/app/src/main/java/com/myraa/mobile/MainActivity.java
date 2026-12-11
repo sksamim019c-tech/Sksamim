@@ -6,6 +6,8 @@ import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -689,6 +691,7 @@ public class MainActivity extends Activity {
       "voiceSpeed", Math.round(getConfiguredVoiceSpeed() * 100.0) / 100.0,
       "incomingVoiceRecognition", prefs.getBoolean("incomingVoiceRecognition", true),
       "keyConfigured", prefs.contains("keyCipher"),
+      "keyLast4", KeyVault.getPrimaryGeminiLast4(prefs),
       "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(prefs.getString("model", "gemini-3.5-flash")),
       "providerErrorCode", prefs.getString("providerErrorCode", ""),
       "ttsAvailable", ttsReady,
@@ -939,7 +942,7 @@ public class MainActivity extends Activity {
         settingsGeneration.incrementAndGet();
         HttpsURLConnection connection = settingsConnection;
         if (connection != null) connection.disconnect();
-        prefs.edit().remove("keyCipher").remove("keyIv").remove("keyVerifiedAt").remove("verifiedModel").remove("providerErrorCode").commit();
+        prefs.edit().remove("keyCipher").remove("keyIv").remove("keyLast4").remove("keyVerifiedAt").remove("verifiedModel").remove("providerErrorCode").commit();
       }
       emit(json("type", "settings", "status", "cleared", "state", state(), "message", "Saved API key removed."));
     }
@@ -970,9 +973,22 @@ public class MainActivity extends Activity {
             && !host.equals("whatsapp.com") && !host.equals("www.whatsapp.com")
             && !host.equals("chat.whatsapp.com") && !host.equals("wa.me")
             && !host.equals("aistudio.google.com")
+            && !host.equals("console.cloud.google.com")
+            && !host.equals("foursquare.com") && !host.equals("www.foursquare.com")
+            && !host.equals("unsplash.com") && !host.equals("www.unsplash.com")
+            && !host.equals("pexels.com") && !host.equals("www.pexels.com")
+            && !host.equals("pixabay.com") && !host.equals("www.pixabay.com")
             && !googleMapsAllowed) return;
         runOnUiThread(() -> {
-          try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
+          try {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Bundle customTabExtras = new Bundle();
+            customTabExtras.putBinder("android.support.customtabs.extra.SESSION", null);
+            viewIntent.putExtras(customTabExtras);
+            startActivity(viewIntent);
+          } catch (Exception ignored) {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception unused) {}
+          }
         });
       } catch (Exception ignored) {}
     }
@@ -1561,6 +1577,7 @@ public class MainActivity extends Activity {
       try {
         if (service == null || secretValue == null || secretValue.trim().isEmpty()) return false;
         KeyVault.writeNamedSecret(prefs, service, secretValue);
+        emitProviderKeysStateEvent();
         return true;
       } catch (Exception ignored) {
         return false;
@@ -1590,10 +1607,97 @@ public class MainActivity extends Activity {
 
     @JavascriptInterface public boolean deleteStudioSecret(final String service) {
       try {
-        return KeyVault.deleteNamedSecret(prefs, service);
+        boolean ok = KeyVault.deleteNamedSecret(prefs, service);
+        emitProviderKeysStateEvent();
+        return ok;
       } catch (Exception ignored) {
         return false;
       }
+    }
+
+    @JavascriptInterface public String getProviderApiKeysState() {
+      return buildProviderKeysStateJson().toString();
+    }
+
+    @JavascriptInterface public boolean saveProviderApiKey(final String service, final String secretValue) {
+      return saveStudioSecret(service, secretValue);
+    }
+
+    @JavascriptInterface public boolean deleteProviderApiKey(final String service) {
+      return deleteStudioSecret(service);
+    }
+
+    @JavascriptInterface public void markProviderKeyNeeded(final String service, final boolean needed) {
+      KeyVault.setServiceNeeded(prefs, service, needed);
+      emitProviderKeysStateEvent();
+    }
+
+    @JavascriptInterface public String readClipboardText() {
+      final String[] holder = new String[] { "" };
+      final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+      runOnUiThread(() -> {
+        try {
+          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+          if (cm != null && cm.hasPrimaryClip()) {
+            ClipData clip = cm.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) {
+              CharSequence cs = clip.getItemAt(0).coerceToText(MainActivity.this);
+              if (cs != null) holder[0] = cs.toString().trim();
+            }
+          }
+        } catch (Exception ignored) {
+        } finally {
+          latch.countDown();
+        }
+      });
+      try { latch.await(800L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+      return holder[0];
+    }
+
+    @JavascriptInterface public void testProviderApiKey(final String requestId, final String serviceRaw, final String candidateKeyRaw) {
+      final String service = KeyVault.sanitizeSecretName(serviceRaw);
+      final String reqId = requestId == null ? "" : requestId.trim();
+      settingsNetwork.execute(() -> {
+        String key = candidateKeyRaw == null ? "" : candidateKeyRaw.trim();
+        if (key.isEmpty()) {
+          try {
+            key = KeyVault.readNamedSecret(prefs, service);
+          } catch (Exception ignored) {
+            key = "";
+          }
+        }
+        if (key.isEmpty()) {
+          KeyVault.setServiceTestStatus(prefs, service, "invalid", "Key not set");
+          emit(json(
+            "type", "provider-key-test",
+            "id", reqId,
+            "service", service,
+            "ok", false,
+            "status", "invalid",
+            "reason", "Key not set",
+            "keysState", buildProviderKeysStateJson()
+          ));
+          return;
+        }
+        String[] result = verifyProviderKeyLive(service, key);
+        boolean ok = "working".equals(result[0]);
+        KeyVault.setServiceTestStatus(prefs, service, ok ? "working" : "invalid", result[1]);
+        if (ok && candidateKeyRaw != null && !candidateKeyRaw.trim().isEmpty()) {
+          try {
+            KeyVault.writeNamedSecret(prefs, service, candidateKeyRaw.trim());
+            KeyVault.setServiceTestStatus(prefs, service, "working", "");
+          } catch (Exception ignored) {}
+        }
+        emit(json(
+          "type", "provider-key-test",
+          "id", reqId,
+          "service", service,
+          "ok", ok,
+          "status", ok ? "working" : "invalid",
+          "reason", result[1],
+          "keysState", buildProviderKeysStateJson()
+        ));
+      });
     }
 
     @JavascriptInterface public String studioProxyFetch(final String payloadJson) {
@@ -3490,6 +3594,7 @@ public class MainActivity extends Activity {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:" + allowBackgroundLive + "}}))", null);
       emit(json("type", "state", "state", state()));
       emit(json("type", "whatsapp-autoreply-state", "data", whatsAppAutoReplyStateJson(), "state", state()));
+      emitProviderKeysStateEvent();
     }
     maybeRestartWakeWord();
   }
@@ -3532,5 +3637,168 @@ public class MainActivity extends Activity {
     if (tts != null) { tts.shutdown(); }
     if (web != null) { web.removeJavascriptInterface("MyraaNative"); web.destroy(); web = null; }
     super.onDestroy();
+  }
+
+  private JSONObject buildProviderKeysStateJson() {
+    JSONObject out = new JSONObject();
+    String[] services = new String[] {
+      KeyVault.SERVICE_GOOGLE_PLACES,
+      KeyVault.SERVICE_YOUTUBE_DATA,
+      KeyVault.SERVICE_FOURSQUARE,
+      KeyVault.SERVICE_UNSPLASH,
+      KeyVault.SERVICE_PEXELS,
+      KeyVault.SERVICE_PIXABAY
+    };
+    for (int i = 0; i < services.length; i++) {
+      String svc = services[i];
+      boolean configured = KeyVault.hasNamedSecret(prefs, svc);
+      String last4 = configured ? KeyVault.getNamedSecretLast4(prefs, svc) : "";
+      boolean needed = KeyVault.isServiceNeeded(prefs, svc);
+      String testStatus = KeyVault.getServiceTestStatus(prefs, svc);
+      String testReason = KeyVault.getServiceTestReason(prefs, svc);
+      try {
+        out.put(svc, json(
+          "configured", configured,
+          "last4", last4,
+          "needed", needed,
+          "testStatus", testStatus,
+          "testReason", testReason
+        ));
+      } catch (Exception ignored) {}
+    }
+    return out;
+  }
+
+  private void emitProviderKeysStateEvent() {
+    emit(json("type", "provider-keys-state", "keysState", buildProviderKeysStateJson()));
+  }
+
+  private String[] verifyProviderKeyLive(String service, String key) {
+    HttpsURLConnection conn = null;
+    try {
+      if (KeyVault.SERVICE_GOOGLE_PLACES.equals(service)) {
+        URL url = new URL("https://places.googleapis.com/v1/places:searchText");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("X-Goog-Api-Key", key);
+        conn.setRequestProperty("X-Goog-FieldMask", "places.displayName");
+        try (OutputStream os = conn.getOutputStream()) {
+          os.write("{\"textQuery\":\"coffee\",\"maxResultCount\":1}".getBytes(StandardCharsets.UTF_8));
+        }
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_YOUTUBE_DATA.equals(service)) {
+        URL url = new URL("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&q=music&key=" + java.net.URLEncoder.encode(key, "UTF-8"));
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_FOURSQUARE.equals(service)) {
+        // Test modern Foursquare Service Key endpoint first; fall back to v3 key format if needed.
+        URL url = new URL("https://places-api.foursquare.com/places/search?query=coffee&limit=1");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Authorization", key.startsWith("Bearer ") ? key : ("Bearer " + key));
+        conn.setRequestProperty("X-Places-Api-Version", "2025-06-17");
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        conn.disconnect();
+        URL legacyUrl = new URL("https://api.foursquare.com/v3/places/search?query=coffee&limit=1");
+        conn = (HttpsURLConnection) legacyUrl.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Authorization", key);
+        int legacyStatus = conn.getResponseCode();
+        if (legacyStatus >= 200 && legacyStatus < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(legacyStatus, msg) };
+      }
+      if (KeyVault.SERVICE_UNSPLASH.equals(service)) {
+        URL url = new URL("https://api.unsplash.com/search/photos?query=nature&per_page=1");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        conn.setRequestProperty("Authorization", "Client-ID " + key);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_PEXELS.equals(service)) {
+        URL url = new URL("https://api.pexels.com/v1/search?query=nature&per_page=1");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        conn.setRequestProperty("Authorization", key);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_PIXABAY.equals(service)) {
+        URL url = new URL("https://pixabay.com/api/?key=" + java.net.URLEncoder.encode(key, "UTF-8") + "&q=nature&per_page=3");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      return new String[] { "invalid", "Unsupported provider" };
+    } catch (Exception ex) {
+      String msg = ex.getMessage() == null ? "Network error" : ex.getMessage();
+      return new String[] { "invalid", msg.length() > 64 ? msg.substring(0, 64) : msg };
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+  }
+
+  private static String summarizeHttpError(int status, String rawBody) {
+    String clean = "";
+    try {
+      JSONObject obj = new JSONObject(rawBody);
+      JSONObject err = obj.optJSONObject("error");
+      if (err != null) clean = err.optString("message", "").trim();
+      if (clean.isEmpty()) clean = obj.optString("message", "").trim();
+      if (clean.isEmpty()) clean = obj.optString("errors", "").trim();
+    } catch (Exception ignored) {}
+    if (clean.isEmpty()) clean = rawBody == null ? "" : rawBody.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+    if (clean.isEmpty()) return "HTTP " + status;
+    if (clean.length() > 60) clean = clean.substring(0, 60) + "…";
+    return status + " " + clean;
   }
 }

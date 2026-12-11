@@ -513,7 +513,125 @@ public final class GeminiAccess {
           .put("data", mediaBase64.trim())));
       patched.put(new JSONObject().put("role", "user").put("parts", parts));
     }
-    return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, true, observer);
+    return generateReply(key, candidateModels, systemInstruction, patched, maxOutputTokens, enableGoogleSearch, false, observer);
+  }
+
+  public static final class VoiceNoteAnalysis {
+    public final String transcript;
+    public final String language;
+    public final String intent;
+    public final String query;
+    public VoiceNoteAnalysis(String transcript, String language, String intent, String query) {
+      this.transcript = transcript == null ? "" : transcript.trim();
+      this.language = language == null ? "" : language.trim();
+      this.intent = intent == null ? "chat" : intent.trim();
+      this.query = query == null ? "" : query.trim();
+    }
+  }
+
+  /** Transcribe a short (1-2s) or long (up to 5m) WhatsApp voice note and classify any embedded request intent, retrying transient errors up to 2 times. */
+  public VoiceNoteAnalysis transcribeAndClassifyVoiceNote(
+      String key,
+      List<String> candidateModels,
+      String audioBase64,
+      String audioMimeType) throws Exception {
+    if (audioBase64 == null || audioBase64.trim().isEmpty()) {
+      throw new Failure("AUDIO_EMPTY", 400, "Voice note audio data was empty.");
+    }
+    String cleanMime = (audioMimeType == null || audioMimeType.trim().isEmpty())
+      ? "audio/ogg"
+      : audioMimeType.trim().toLowerCase(Locale.ROOT);
+    int semi = cleanMime.indexOf(';');
+    if (semi > 0) cleanMime = cleanMime.substring(0, semi).trim();
+    if (!cleanMime.startsWith("audio/")) cleanMime = "audio/ogg";
+
+    String sysPrompt =
+      "Transcribe the attached WhatsApp voice note accurately in its exact spoken language and script (even if very short 1-2 seconds like 'hmm', 'haan', 'hello', 'ok', or several minutes long). "
+      + "Return ONLY compact JSON on one line with keys: "
+      + "\"transcript\" (exact spoken words), "
+      + "\"language\" (one of: en, hi, hi_script, bn, bn_script, ar, other), "
+      + "\"intent\" (one of: chat, places, video, song, website, ideas, search, private_info_request), "
+      + "\"query\" (clean place/video/song/website search query if intent is places/video/song/website/search, else empty). "
+      + "Set intent=\"places\" when asking for a restaurant, cafe, hotel, food spot, hospital, shop, location, or directions (NOT user's home/live location). "
+      + "Set intent=\"private_info_request\" if asking for OTP, password, PIN, bank/UPI/card details, phone number, private files, or the user's own home/live location. "
+      + "If audio is completely silent, corrupted, or unintelligible, return {\"transcript\":\"[UNINTELLIGIBLE]\",\"language\":\"\",\"intent\":\"chat\",\"query\":\"\"}.";
+
+    Exception lastErr = null;
+    for (int retry = 0; retry < 3; retry++) {
+      try {
+        JSONArray parts = new JSONArray()
+          .put(new JSONObject().put("text", "Transcribe and classify this voice note into JSON."))
+          .put(new JSONObject().put("inlineData", new JSONObject()
+            .put("mimeType", cleanMime)
+            .put("data", audioBase64.trim())));
+        JSONArray contents = new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts));
+        String raw = generateReply(key, candidateModels, sysPrompt, contents, 600, false, false, null);
+        String cleaned = raw == null ? "" : raw.trim()
+          .replaceFirst("^```(?:json)?\\s*", "")
+          .replaceFirst("\\s*```$", "")
+          .trim();
+        int braceStart = cleaned.indexOf('{');
+        int braceEnd = cleaned.lastIndexOf('}');
+        if (braceStart >= 0 && braceEnd > braceStart) {
+          JSONObject obj = new JSONObject(cleaned.substring(braceStart, braceEnd + 1));
+          String tr = obj.optString("transcript", "").trim();
+          String lang = obj.optString("language", "").trim();
+          String intent = obj.optString("intent", "chat").trim();
+          String query = obj.optString("query", "").trim();
+          if (!tr.isEmpty() && !"[UNINTELLIGIBLE]".equalsIgnoreCase(tr)) {
+            return new VoiceNoteAnalysis(tr, lang, intent, query);
+          }
+          lastErr = new Failure("TRANSCRIPTION_FAILED", 200, "transcription failed");
+        } else if (!cleaned.isEmpty() && !cleaned.contains("[UNINTELLIGIBLE]")) {
+          return new VoiceNoteAnalysis(cleaned, "", detectSmartIntent(cleaned), "");
+        } else {
+          lastErr = new Failure("TRANSCRIPTION_FAILED", 200, "transcription failed");
+        }
+      } catch (Exception ex) {
+        lastErr = ex;
+        String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
+        if (msg.contains("api key") || msg.contains("401") || msg.contains("403")) throw ex;
+      }
+      if (retry < 2) {
+        try { Thread.sleep(retry == 0 ? 350L : 800L); } catch (InterruptedException ignored) {}
+      }
+    }
+    throw lastErr != null ? lastErr : new Failure("TRANSCRIPTION_FAILED", 200, "transcription failed");
+  }
+
+  /** Summarize ultra-long incoming text (>4000 chars) in chunks while keeping every question, name, and detail intact. */
+  public String summarizeLongTextPreservingPoints(
+      String key,
+      List<String> candidateModels,
+      String longText) {
+    if (longText == null) return "";
+    String trimmed = longText.trim();
+    if (trimmed.length() <= 3800) return trimmed;
+    List<String> summaries = new ArrayList<>();
+    int chunkSize = 3200;
+    for (int start = 0; start < trimmed.length() && summaries.size() < 4; start += chunkSize) {
+      int end = Math.min(trimmed.length(), start + chunkSize);
+      String chunk = trimmed.substring(start, end);
+      try {
+        JSONArray contents = new JSONArray().put(new JSONObject()
+          .put("role", "user")
+          .put("parts", new JSONArray().put(new JSONObject().put("text", "Part " + (summaries.size() + 1) + ":\n" + chunk))));
+        String sys = "Extract every point, question, request, name, date, and number from this WhatsApp message chunk concisely in plain text so nothing is lost when replying.";
+        String sum = generateReply(key, candidateModels, sys, contents, 420, false, false, null);
+        if (sum != null && !sum.trim().isEmpty()) {
+          summaries.add(sum.trim());
+        }
+      } catch (Exception ignored) {
+        summaries.add(chunk.length() > 900 ? chunk.substring(0, 900) : chunk);
+      }
+    }
+    if (summaries.isEmpty()) return trimmed.substring(0, 3800);
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < summaries.size(); i++) {
+      if (i > 0) out.append("\n");
+      out.append(summaries.get(i));
+    }
+    return out.toString();
   }
 
   /** Analyze one or more base64 images with a prompt using multimodal Gemini generateContent. */
@@ -828,7 +946,13 @@ public final class GeminiAccess {
     String lower = text.toLowerCase(Locale.ROOT);
     if (detectRequestedLanguageOverride(lower) != null) return "translate";
     if (lower.matches(".*\\b(code|coding|bug|debug|error|exception|stack\\s*trace|typescript|javascript|python|java|kotlin|react|node\\.?js|sql|database|api|endpoint|server|docker|linux|git|regex|algorithm|latency|compile|build\\s+failed|fix\\s+this|http\\s*[45]\\d\\d|json|html|css)\\b.*")) return "technical";
-    if (lower.matches(".*\\b(business|client|proposal|pitch|invoice|quotation|quote|contract|agreement|meeting|agenda|revenue|profit|pricing|startup|investor|stakeholder|marketing|sales|b2b|roi|kpi|deadline|quarterly|deck|official\\s+mail|formal\\s+reply|professional)\\b.*")) return "business";
+    if (lower.matches(".*\\b(business|client|proposal|pitch|invoice|quotation|quote|contract|agreement|meeting|agenda|revenue|profit|pricing|startup|investor|stakeholder|marketing|sales|b2b|roi|kpi|deadline|quarterly|deck|official\\s+mail|formal\\s+reply|professional)\\b.*")
+        && !lower.matches(".*\\b(ideas?|tips|suggest)\\b.*")) return "business";
+
+    boolean asksOwnerPersonalLoc = lower.matches(".*\\b(your\\s+(?:live\\s+)?location|your\\s+(?:home|house)\\s+address|apna\\s+location|tumhara\\s+ghar|ghar\\s+ka\\s+address|tmr\\s+bari|kahan\\s+ho\\s+abhi|where\\s+are\\s+you\\s+right\\s+now)\\b.*");
+    boolean asksPublicVenue = lower.matches(".*\\b(restaurant|restaurants|hotel|hotels|cafe|coffee\\s+shop|dhaba|biryani|pizza|burger|food\\s+spot|khana|khabar\\s+jaiga|hospital|clinic|pharmacy|medical|doctor|mall|park|mandir|temple|masjid|mosque|gym|salon|cinema|theatre|resort|pg|hostel|petrol\\s+pump|atm|place\\s+to\\s+(?:eat|visit|stay)|best\\s+places?|nearby|near\\s+me|directions|google\\s+maps?|maps\\s+link)\\b.*")
+      || (lower.contains("location") && !asksOwnerPersonalLoc && !lower.matches(".*\\b(live\\s+location|current\\s+location|share\\s+location)\\b.*"));
+    if (!asksOwnerPersonalLoc && asksPublicVenue) return "places";
 
     boolean hasMediaRequestVerb = lower.matches(".*\\b(send|share|bhej|bhejo|bhej\\s+do|pathao|dao|dena|de\\s+do|do|dikhao|dekhao|play|chalao|lagao|sunao|shunte|shunbo|listen|watch|find|search|suggest|recommend|link|links|url|chahiye|mann\\s+hai|man\\s+hai|chai|ekta|ek|playlist)\\b.*");
     boolean isMediaCommentOrReaction = lower.matches(".*\\b(kaisa\\s+laga|kaisi\\s+lagi|kaisa\\s+tha|kaisi\\s+thi|kemon\\s+chilo|kemon\\s+laglo|dekha\\s+kya|dekh\\s+liya|suna\\s+kya|sun\\s+liya|sent\\s+a|forwarded\\s+a|us\\s+video|that\\s+video|this\\s+video|is\\s+video)\\b.*")
@@ -838,6 +962,7 @@ public final class GeminiAccess {
     if (!isMediaCommentOrReaction && (lower.matches(".*\\b(youtube\\s+link|yt\\s+link)\\b.*") || (hasMediaRequestVerb && lower.matches(".*\\b(video|videos|clip|clips|trailer|highlights|shorts|vlog|tutorial)\\b.*")))) return "video";
     if (lower.matches(".*\\b(website\\s+link|official\\s+link|web\\s+link|link\\s+bhejo|link\\s+bhej|link\\s+dao|link\\s+de|link\\s+do|site\\s+batao|website\\s+batao)\\b.*")
         || (hasMediaRequestVerb && lower.matches(".*\\b(website|site|url)\\b.*"))) return "website";
+    if (lower.matches(".*\\b(idea|ideas|startup\\s+ideas?|business\\s+ideas?|tips|ways\\s+to|suggest\\s+some|brainstorm)\\b.*")) return "ideas";
     if (lower.matches(".*\\b(joke|jokes|funny|hasao|hasi|majak|mazaak|comedy|hasir|mojar|roast|shayari|meme)\\b.*")) return "funny";
     if (lower.matches(".*\\b(search|google|weather|mausam|news|live\\s+score|cricket\\s+score|price\\s+of|who\\s+is|what\\s+is)\\b.*")) return "search";
     return "chat";

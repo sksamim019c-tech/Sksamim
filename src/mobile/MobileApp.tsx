@@ -103,6 +103,13 @@ import {
   extractCodingStudioIntent,
 } from './coding/codingModeRouter';
 import {
+  extractMaskedLast4,
+  getProviderApiKeysStateMap,
+  saveStudioApiKey,
+  deleteStudioApiKey,
+  testProviderKeyPreview,
+} from './coding/studioSecrets';
+import {
   MOBILE_MODELS,
   getMobileBridge,
   loadExtendedSettings,
@@ -118,6 +125,8 @@ import {
   type MobileThemeAccent,
   type NativeState,
   type PermissionStatus,
+  type ProviderApiKeyId,
+  type ProviderApiKeyStatesMap,
   type WhatsAppAutoReplyLogItem,
   type WhatsAppAutoReplyState,
 } from './mobileTypes';
@@ -497,6 +506,8 @@ export default function MobileApp() {
   const [availableModels, setAvailableModels] = useState<Set<string> | null>(null);
   const [modelTestResult, setModelTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [availabilityMessage, setAvailabilityMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [providerKeysState, setProviderKeysState] = useState<ProviderApiKeyStatesMap>(() => getProviderApiKeysStateMap());
+  const [testingProviderKey, setTestingProviderKey] = useState<ProviderApiKeyId | null>(null);
 
   const [memories, setMemories] = useState<Memory[]>(() => loadInitialMemories());
   const [pendingApproval, setPendingApproval] = useState<PendingMobileApproval | null>(null);
@@ -1165,6 +1176,25 @@ export default function MobileApp() {
         return;
       }
 
+      if (event.type === 'provider-keys-state') {
+        if (event.keysState && typeof event.keysState === 'object') {
+          setProviderKeysState({ ...getProviderApiKeysStateMap(), ...event.keysState });
+        } else {
+          setProviderKeysState(getProviderApiKeysStateMap());
+        }
+        return;
+      }
+
+      if (event.type === 'provider-key-test') {
+        setTestingProviderKey(null);
+        if (event.keysState && typeof event.keysState === 'object') {
+          setProviderKeysState({ ...getProviderApiKeysStateMap(), ...event.keysState });
+        } else {
+          setProviderKeysState(getProviderApiKeysStateMap());
+        }
+        return;
+      }
+
       if (event.type === 'state' && event.state) {
         const nextState: NativeState = { ...DEFAULT_STATE_FALLBACK, ...event.state };
         setNativeState(nextState);
@@ -1172,6 +1202,7 @@ export default function MobileApp() {
         setAutoReplyState(loadAutoReplyState(bridge));
         setBackgroundStatus(loadBackgroundStatus(bridge));
         setPermissionStatus(loadPermissionStatus(bridge));
+        setProviderKeysState(getProviderApiKeysStateMap());
         return;
       }
 
@@ -1580,6 +1611,10 @@ export default function MobileApp() {
             typeof payload.key === 'string' && payload.key.trim()
               ? true
               : nativeStateRef.current.keyConfigured,
+          keyLast4:
+            typeof payload.key === 'string' && payload.key.trim()
+              ? extractMaskedLast4(payload.key)
+              : nativeStateRef.current.keyLast4,
         };
         setNativeState(next);
         savePreviewNativeState(next);
@@ -1611,12 +1646,51 @@ export default function MobileApp() {
       bridge.clearKey();
       setNativeState(loadNativeState());
     } else {
-      const next = { ...nativeStateRef.current, keyConfigured: false, keyVerified: false };
+      const next = { ...nativeStateRef.current, keyConfigured: false, keyVerified: false, keyLast4: '' };
       setNativeState(next);
       savePreviewNativeState(next);
     }
     setAvailableModels(null);
   }, [bridge]);
+
+  const handleSaveProviderKey = useCallback(
+    async (service: ProviderApiKeyId, key: string): Promise<boolean> => {
+      const res = await saveStudioApiKey(service, key);
+      if (res.state) {
+        setProviderKeysState(res.state);
+      } else {
+        setProviderKeysState(getProviderApiKeysStateMap());
+      }
+      return res.ok;
+    },
+    [],
+  );
+
+  const handleDeleteProviderKey = useCallback((service: ProviderApiKeyId) => {
+    const next = deleteStudioApiKey(service);
+    setProviderKeysState(next);
+  }, []);
+
+  const handleTestProviderKey = useCallback(
+    async (service: ProviderApiKeyId, candidateKey: string) => {
+      setTestingProviderKey(service);
+      if (bridge?.testProviderApiKey) {
+        const reqId = `pkt_${Date.now()}`;
+        bridge.testProviderApiKey(reqId, service, candidateKey.trim());
+        window.setTimeout(() => {
+          setTestingProviderKey((prev) => (prev === service ? null : prev));
+        }, 12000);
+        return;
+      }
+      try {
+        const res = await testProviderKeyPreview(service, candidateKey);
+        setProviderKeysState(res.state);
+      } finally {
+        setTestingProviderKey(null);
+      }
+    },
+    [bridge],
+  );
 
   const handleClearHistory = useCallback(() => {
     if (!window.confirm('Clear conversation history on this device?')) return;
@@ -4584,6 +4658,11 @@ export default function MobileApp() {
           }}
           onSendDailyDigest={handleSendDailyDigestNow}
           onExportBackup={handleExportAiMaxBackup}
+          providerKeysState={providerKeysState}
+          testingProviderKey={testingProviderKey}
+          onSaveProviderKey={handleSaveProviderKey}
+          onDeleteProviderKey={handleDeleteProviderKey}
+          onTestProviderKey={handleTestProviderKey}
         />
 
         <WhatsAppHubModal

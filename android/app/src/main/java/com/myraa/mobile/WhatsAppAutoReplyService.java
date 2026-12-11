@@ -62,6 +62,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final List<String> contextTexts;
     final String imageBase64;
     final String imageMimeType;
+    final AutoReplyBrain.PhotoLogMetadata photoMeta;
+    final String mediaErrorReason;
+    final String mediaDedupKey;
     IncomingPayload(
         String text,
         long timestamp,
@@ -69,7 +72,10 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         List<String> contextRoles,
         List<String> contextTexts,
         String imageBase64,
-        String imageMimeType) {
+        String imageMimeType,
+        AutoReplyBrain.PhotoLogMetadata photoMeta,
+        String mediaErrorReason,
+        String mediaDedupKey) {
       this.text = text;
       this.timestamp = timestamp;
       this.fromSelf = fromSelf;
@@ -77,6 +83,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       this.contextTexts = contextTexts != null ? contextTexts : Collections.<String>emptyList();
       this.imageBase64 = imageBase64;
       this.imageMimeType = imageMimeType;
+      this.photoMeta = photoMeta;
+      this.mediaErrorReason = mediaErrorReason == null ? "" : mediaErrorReason;
+      this.mediaDedupKey = mediaDedupKey == null ? "" : mediaDedupKey;
     }
   }
 
@@ -273,7 +282,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       if (state == null) continue;
 
       try {
-        String replyText = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, null, null);
+        String replyText = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, null, null, null, null);
         if (autoSend && sendInlineReply(replyAction, activeSbn != null ? activeSbn.getKey() : sbnKey, replyText)) {
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "sent", "Auto-sent on retry attempt #" + attempts + ".");
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", replyText, "Auto-sent on retry #" + attempts + ".");
@@ -284,7 +293,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         AutoReplyBrain.releaseInFlight(state);
       } catch (Exception err) {
         AutoReplyBrain.rollbackAndReleaseInFlight(state);
-        String msg = err.getMessage() == null ? "Retry generation failed." : err.getMessage();
+        String msg = formatExactFailureReason(err, false);
         if (attempts < 3) {
           AutoReplyBrain.enqueueRetryItem(prefs, pkg, sbnKey, sender, incomingText, msgTimestamp, isGroup, incomingId, msg);
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", "Attempt #" + attempts + " failed (" + msg + "); queued for retry.");
@@ -400,6 +409,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       ? payload.text
       : (hasImage ? "[Photo attached in chat]" : "");
     if (effectiveIncoming.isEmpty()) return;
+    if (AutoReplyBrain.isDeletedMessagePlaceholder(effectiveIncoming)) {
+      if (!fromBacklog) {
+        AutoReplyBrain.recordSkipEvent(this, prefs, senderDisplay, effectiveIncoming, "message deleted");
+      }
+      return;
+    }
     if (AutoReplyBrain.isSystemStatusMessage(senderDisplay, effectiveIncoming)) return;
 
     final String senderKey = pkg + "|" + senderDisplay.toLowerCase(Locale.ROOT);
@@ -420,44 +435,31 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       if (!payload.contextRoles.isEmpty()) {
         AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
       }
-      final String pendingId = captureActive
-        ? AutoReplyBrain.upsertIncomingMessage(
-            this,
-            prefs,
-            null,
-            pkg,
-            senderDisplay,
-            isGroup,
-            effectiveIncoming,
-            hasImage,
-            "pending",
-            null,
-            "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
-          )
-        : AutoReplyBrain.upsertIncomingMessage(
-            this,
-            prefs,
-            null,
-            pkg,
-            senderDisplay,
-            isGroup,
-            effectiveIncoming,
-            hasImage,
-            "pending",
-            null,
-            "CC Draft Mode active — preparing draft for WhatsApp compose box."
-          );
-      final AutoReplyBrain.ChatState ccState = AutoReplyBrain.acquireIncomingSlot(
-        prefs, tagKey, senderKey, effectiveIncoming, payload.timestamp, false);
-      if (ccState == null) return;
+      final String pendingId = AutoReplyBrain.upsertIncomingMessage(
+        this,
+        prefs,
+        null,
+        pkg,
+        senderDisplay,
+        isGroup,
+        effectiveIncoming,
+        hasImage,
+        "pending",
+        null,
+        captureActive
+          ? "CC mode active — open chat in WhatsApp to draft into compose box."
+          : "CC mode active — preparing draft for WhatsApp compose box."
+      );
       final long ccMsgTimestamp = payload.timestamp;
-      try {
-        executor.execute(() -> processCcDraftInBackground(
+      final String ccMediaDedup = payload.mediaDedupKey;
+      AutoReplyBrain.submitChatTask(senderKey, () -> {
+        final AutoReplyBrain.ChatState ccState = AutoReplyBrain.acquireIncomingSlot(
+          prefs, tagKey, senderKey, effectiveIncoming, ccMsgTimestamp, false, ccMediaDedup);
+        if (ccState == null) return;
+        processCcDraftInBackground(
           prefs, ccState, pendingId, pkg, senderKey, senderDisplay, effectiveIncoming,
-          ccMsgTimestamp, payload.imageBase64, payload.imageMimeType, isGroup));
-      } catch (Throwable submitError) {
-        AutoReplyBrain.rollbackAndReleaseInFlight(ccState);
-      }
+          ccMsgTimestamp, payload.imageBase64, payload.imageMimeType, payload.photoMeta, isGroup);
+      });
       return;
     }
 
@@ -495,21 +497,21 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       return;
     }
 
-    final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(prefs, tagKey, senderKey, effectiveIncoming, payload.timestamp, false);
-    if (state == null) return;
-
     final String sbnKey = sbn.getKey();
     final String finalSkipReason = skipReason;
     final long msgTimestamp = payload.timestamp;
+    final String mediaDedupKey = payload.mediaDedupKey;
 
-    try {
-      executor.execute(() -> processIncomingMessage(
+    AutoReplyBrain.submitChatTask(senderKey, () -> {
+      final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(
+        prefs, tagKey, senderKey, effectiveIncoming, msgTimestamp, false, mediaDedupKey);
+      if (state == null) return;
+      processIncomingMessage(
         prefs, state, pkg, sbnKey, senderDisplay, effectiveIncoming, msgTimestamp,
         payload.contextRoles, payload.contextTexts, payload.imageBase64, payload.imageMimeType,
-        isGroup, hasImage, replyAction, autoSend, textEligibleForChat, finalSkipReason));
-    } catch (Throwable submitError) {
-      AutoReplyBrain.rollbackAndReleaseInFlight(state);
-    }
+        payload.photoMeta, payload.mediaErrorReason,
+        isGroup, hasImage, replyAction, autoSend, textEligibleForChat, finalSkipReason);
+    });
   }
 
   private void processIncomingMessage(
@@ -524,6 +526,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       List<String> contextTexts,
       String imageBase64,
       String imageMimeType,
+      AutoReplyBrain.PhotoLogMetadata photoMeta,
+      String mediaErrorReason,
       boolean isGroup,
       boolean hasImage,
       Notification.Action replyAction,
@@ -531,6 +535,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       boolean textEligible,
       String skipReason) {
     boolean completed = false;
+    boolean isAudio = imageMimeType != null && imageMimeType.toLowerCase(Locale.ROOT).startsWith("audio/");
     try {
       if (contextRoles != null && !contextRoles.isEmpty()) {
         AutoReplyBrain.syncExternalContextTurns(prefs, sender, isGroup, contextRoles, contextTexts);
@@ -564,21 +569,72 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         return;
       }
 
+      if (AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
+        AutoReplyBrain.recordSkipEvent(this, prefs, sender, incomingText, "CC mode");
+        AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "skipped", "", "CC mode");
+        completed = true;
+        return;
+      }
+
       boolean draftOnlyForContact = AutoReplyBrain.isChatDraftOnly(this, prefs, sender);
-      boolean shouldAutoSend = autoSend && !draftOnlyForContact;
+      final boolean shouldAutoSend = autoSend && !draftOnlyForContact;
+
+      if ("too long".equals(mediaErrorReason)) {
+        String prompt = AutoReplyBrain.buildVoiceResendPrompt(state.lastDetectedLang);
+        if (shouldAutoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
+          sendInlineReply(replyAction, sbnKey, prompt);
+        }
+        AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, prompt, "failed", "too long");
+        AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", prompt, "too long");
+        completed = true;
+        return;
+      }
+
+      final boolean[] holdSent = new boolean[] { false };
+      AutoReplyBrain.HoldReplyCallback holdCallback = (shouldAutoSend && replyAction != null)
+        ? new AutoReplyBrain.HoldReplyCallback() {
+            @Override
+            public void onHold(String holdText) {
+              if (!holdSent[0] && holdText != null && !holdText.trim().isEmpty()) {
+                holdSent[0] = true;
+                sendInlineReply(replyAction, null, holdText.trim());
+              }
+            }
+          }
+        : null;
 
       try {
-        String replyText = AutoReplyBrain.generateSmartReply(this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
+        String replyText = AutoReplyBrain.generateSmartReply(
+          this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType, photoMeta, holdCallback);
         AutoReplyBrain.removeFromRetryQueue(prefs, sender, incomingText);
+
+        // If message was deleted before sending, abort immediately and log "message deleted".
+        StatusBarNotification latestActive = findActiveNotificationByKeyOrSender(sbnKey, sender);
+        if (latestActive != null && latestActive.getNotification() != null && latestActive.getNotification().extras != null) {
+          IncomingPayload latestPayload = extractIncomingPayload(this, latestActive.getNotification().extras, latestActive.getNotification().when, sender);
+          if (latestPayload != null && AutoReplyBrain.isDeletedMessagePlaceholder(latestPayload.text)) {
+            AutoReplyBrain.recordSkipEvent(this, prefs, sender, incomingText, "message deleted");
+            AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "skipped", "", "message deleted");
+            completed = true;
+            return;
+          }
+        }
+
+        String photoNote = photoMeta != null ? photoMeta.formatLogNote() : "";
         if (shouldAutoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
-          long typingDelay = AutoReplyBrain.computeTypingDelayMs(replyText);
-          try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
+          if (!holdSent[0]) {
+            long typingDelay = AutoReplyBrain.computeTypingDelayMs(replyText);
+            try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
+          }
           if (sendInlineReply(replyAction, sbnKey, replyText)) {
-            AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "sent", "Auto-sent via WhatsApp notification reply.");
-            AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", replyText, "Auto-sent text via WhatsApp notification.");
+            String note = photoNote.isEmpty() ? "Auto-sent via WhatsApp notification reply." : photoNote;
+            AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "sent", note);
+            AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", replyText, note);
           } else {
-            storePendingDraftAndNotify(prefs, incomingId, replyAction, sbnKey, pkg, sender, incomingText, replyText,
-              "WhatsApp inline reply expired; tap Approve & Send or open chat.");
+            String note = photoNote.isEmpty()
+              ? "WhatsApp inline reply expired; tap Approve & Send or open chat."
+              : (photoNote + " — WhatsApp inline reply expired; tap Approve & Send.");
+            storePendingDraftAndNotify(prefs, incomingId, replyAction, sbnKey, pkg, sender, incomingText, replyText, note);
           }
         } else {
           String reason = draftOnlyForContact
@@ -586,6 +642,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
             : (autoSend
               ? "WhatsApp did not expose an inline reply action; reply prepared for review."
               : "Auto-send is off; draft prepared for 1-tap approval.");
+          if (!photoNote.isEmpty()) reason = photoNote + " — " + reason;
           storePendingDraftAndNotify(prefs, incomingId, replyAction, sbnKey, pkg, sender, incomingText, replyText, reason);
         }
         if (AutoReplyBrain.isDailyDigestEnabled(prefs)) {
@@ -593,10 +650,19 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         }
         completed = true;
       } catch (Exception textError) {
-        String msg = textError.getMessage() == null ? "Could not generate WhatsApp auto-reply." : textError.getMessage();
-        AutoReplyBrain.enqueueRetryItem(prefs, pkg, sbnKey, sender, incomingText, msgTimestamp, isGroup, incomingId, msg);
-        AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", msg + " (queued for automatic retry)");
-        AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", msg + " — retrying automatically");
+        String exactMsg = formatExactFailureReason(textError, isAudio);
+        boolean isTranscriptionFail = exactMsg.startsWith("transcription failed");
+        if (isTranscriptionFail && isAudio && shouldAutoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
+          String resendPrompt = AutoReplyBrain.buildVoiceResendPrompt(state.lastDetectedLang);
+          sendInlineReply(replyAction, sbnKey, resendPrompt);
+          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, resendPrompt, "failed", exactMsg);
+          AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", resendPrompt, exactMsg);
+          completed = true;
+        } else {
+          AutoReplyBrain.enqueueRetryItem(prefs, pkg, sbnKey, sender, incomingText, msgTimestamp, isGroup, incomingId, exactMsg);
+          AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", exactMsg + " (queued for automatic retry)");
+          AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", exactMsg + " — retrying automatically");
+        }
       }
     } finally {
       if (completed) {
@@ -618,27 +684,32 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       long msgTimestamp,
       String imageBase64,
       String imageMimeType,
+      AutoReplyBrain.PhotoLogMetadata photoMeta,
       boolean isGroup) {
     boolean completed = false;
+    boolean isAudio = imageMimeType != null && imageMimeType.toLowerCase(Locale.ROOT).startsWith("audio/");
     try {
       if (!AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
         return;
       }
       String replyText = AutoReplyBrain.generateSmartReply(
-        this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType);
+        this, prefs, state, sender, incomingText, isGroup, imageBase64, imageMimeType, photoMeta, null);
       if (!AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
         return;
       }
       // CC NEVER auto-sends in background; save draft so opening the chat fills the WhatsApp box immediately.
       AutoReplyBrain.savePendingCcDraft(this, prefs, senderKey, sender, incomingText, replyText, incomingId);
-      String note = "CC Draft saved — open chat in WhatsApp to auto-fill compose box.";
+      String photoNote = photoMeta != null ? photoMeta.formatLogNote() : "";
+      String note = photoNote.isEmpty()
+        ? "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
+        : ("CC Draft Mode active (" + photoNote + ") — open chat in WhatsApp to draft into compose box.");
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "prepared", note);
       AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", replyText, note);
       completed = true;
     } catch (Exception ccError) {
-      String msg = ccError.getMessage() == null ? "Could not prepare CC draft." : ccError.getMessage();
-      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", "CC draft generation failed: " + msg);
-      AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", "CC draft failed: " + msg);
+      String msg = formatExactFailureReason(ccError, isAudio);
+      AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, "", "failed", "CC mode draft failed: " + msg);
+      AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "failed", "", "CC mode draft failed: " + msg);
     } finally {
       if (completed) {
         AutoReplyBrain.releaseInFlight(state);
@@ -646,6 +717,28 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         AutoReplyBrain.rollbackAndReleaseInFlight(state);
       }
     }
+  }
+
+  private static String formatExactFailureReason(Exception err, boolean isAudio) {
+    if (err instanceof GeminiAccess.Failure) {
+      GeminiAccess.Failure f = (GeminiAccess.Failure) err;
+      String raw = f.getMessage() == null ? "" : f.getMessage();
+      if ("TRANSCRIPTION_FAILED".equals(f.code) || (isAudio && raw.toLowerCase(Locale.ROOT).contains("transcrib"))) {
+        return "transcription failed" + (raw.isEmpty() ? "" : ": " + raw);
+      }
+      if ("TIMEOUT".equals(f.code) || f.code.contains("TIMEOUT") || raw.toLowerCase(Locale.ROOT).contains("timed out")) {
+        return "timeout" + (raw.isEmpty() ? "" : ": " + raw);
+      }
+      if ("KEY_MISSING".equals(f.code)) {
+        return raw.toLowerCase(Locale.ROOT).contains("key missing") ? raw : "key missing: gemini";
+      }
+      return raw.isEmpty() ? f.code : raw;
+    }
+    String raw = err == null || err.getMessage() == null ? "Could not generate WhatsApp auto-reply." : err.getMessage();
+    String lower = raw.toLowerCase(Locale.ROOT);
+    if (lower.contains("timed out") || lower.contains("timeout")) return "timeout: " + raw;
+    if (isAudio && (lower.contains("transcrib") || lower.contains("audio"))) return "transcription failed: " + raw;
+    return raw;
   }
 
   private void storePendingDraftAndNotify(
@@ -769,6 +862,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     String selfName = readCharSeq(extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)).toLowerCase(Locale.ROOT);
     String imageBase64 = null;
     String imageMimeType = "image/jpeg";
+    AutoReplyBrain.PhotoLogMetadata photoMeta = null;
+    String mediaErrorReason = "";
+    String mediaDedupKey = "";
 
     Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
     if (messages != null && messages.length > 0) {
@@ -843,35 +939,54 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
             detectedMediaFallback = "[Photo attached in chat]";
           }
 
+          long itemTs = msgBundle.getLong("time", latestTime > 0 ? latestTime : fallbackWhen);
           if (imageBase64 == null && mediaUri != null) {
             if (dataUriType.startsWith("audio/")) {
-              String b64 = encodeStreamUriToBase64(context, mediaUri, 4 * 1024 * 1024);
-              if (b64 != null) {
-                imageBase64 = b64;
-                imageMimeType = normalizeAudioMimeType(dataUriType);
+              String[] audioRes = WhatsAppMediaResolver.readAudioUriWithWait(context, mediaUri, dataUriType);
+              if (audioRes != null) {
+                if ("too long".equals(audioRes[2])) {
+                  mediaErrorReason = "too long";
+                } else if (audioRes[0] != null && !audioRes[0].isEmpty()) {
+                  imageBase64 = audioRes[0];
+                  imageMimeType = audioRes[1];
+                  mediaDedupKey = buildMediaDedupKey("aud", imageBase64);
+                }
               }
             } else if (dataUriType.startsWith("video/")) {
-              String b64 = encodeStreamUriToBase64(context, mediaUri, 2 * 1024 * 1024);
+              String b64 = encodeStreamUriToBase64(context, mediaUri, 3 * 1024 * 1024);
               if (b64 != null) {
                 imageBase64 = b64;
                 imageMimeType = normalizeVideoMimeType(dataUriType);
+                mediaDedupKey = buildMediaDedupKey("vid", imageBase64);
               } else {
                 String frameB64 = extractVideoFrameBase64(context, mediaUri);
                 if (frameB64 != null) {
                   imageBase64 = frameB64;
                   imageMimeType = "image/jpeg";
+                  mediaDedupKey = buildMediaDedupKey("vidframe", imageBase64);
                 }
               }
             } else if (dataUriType.isEmpty() || dataUriType.startsWith("image/")) {
-              String b64 = decodeBitmapUriToBase64(context, mediaUri);
-              if (b64 != null) {
-                imageBase64 = b64;
-                imageMimeType = "image/jpeg";
-              } else if (dataUriType.equals("image/webp") || dataUriType.equals("image/png") || dataUriType.equals("image/jpeg")) {
-                String rawImgB64 = encodeStreamUriToBase64(context, mediaUri, 420 * 1024);
+              WhatsAppMediaResolver.ResolvedMedia resolvedPhoto =
+                WhatsAppMediaResolver.resolvePhoto(context, mediaUri, extras, itemTs, dataUriType);
+              if (resolvedPhoto != null && resolvedPhoto.hasData()) {
+                imageBase64 = resolvedPhoto.base64;
+                imageMimeType = resolvedPhoto.mimeType;
+                photoMeta = new AutoReplyBrain.PhotoLogMetadata(
+                  resolvedPhoto.origWidth,
+                  resolvedPhoto.origHeight,
+                  resolvedPhoto.sentWidth,
+                  resolvedPhoto.sentHeight,
+                  resolvedPhoto.fullImage,
+                  resolvedPhoto.source
+                );
+                mediaDedupKey = buildMediaDedupKey("img", imageBase64);
+              } else if ("image/webp".equals(dataUriType) || "image/png".equals(dataUriType) || "image/jpeg".equals(dataUriType)) {
+                String rawImgB64 = encodeStreamUriToBase64(context, mediaUri, 3500 * 1024);
                 if (rawImgB64 != null) {
                   imageBase64 = rawImgB64;
                   imageMimeType = dataUriType;
+                  mediaDedupKey = buildMediaDedupKey("img", imageBase64);
                 }
               }
             }
@@ -887,48 +1002,102 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           if (t > 0) latestTime = t;
         }
         if (imageBase64 == null) {
-          imageBase64 = extractBitmapExtraBase64(extras);
+          WhatsAppMediaResolver.ResolvedMedia fallbackPhoto =
+            WhatsAppMediaResolver.resolvePhoto(context, null, extras, latestTime > 0 ? latestTime : fallbackWhen, "");
+          if (fallbackPhoto != null && fallbackPhoto.hasData()) {
+            imageBase64 = fallbackPhoto.base64;
+            imageMimeType = fallbackPhoto.mimeType;
+            photoMeta = new AutoReplyBrain.PhotoLogMetadata(
+              fallbackPhoto.origWidth,
+              fallbackPhoto.origHeight,
+              fallbackPhoto.sentWidth,
+              fallbackPhoto.sentHeight,
+              fallbackPhoto.fullImage,
+              fallbackPhoto.source
+            );
+            mediaDedupKey = buildMediaDedupKey("img", imageBase64);
+          }
         }
         if (imageBase64 == null && extras != null && context != null) {
           String[] audioFallback = extractAudioExtraBase64(context, extras);
           if (audioFallback != null) {
-            imageBase64 = audioFallback[0];
-            imageMimeType = audioFallback[1];
+            if (audioFallback.length > 2 && "too long".equals(audioFallback[2])) {
+              mediaErrorReason = "too long";
+            } else {
+              imageBase64 = audioFallback[0];
+              imageMimeType = audioFallback[1];
+              mediaDedupKey = buildMediaDedupKey("aud", imageBase64);
+            }
           }
         }
-        if (merged.length() > 0 || imageBase64 != null || !detectedMediaFallback.isEmpty()) {
+        if (merged.length() > 0 || imageBase64 != null || !detectedMediaFallback.isEmpty() || !mediaErrorReason.isEmpty()) {
           String finalText = merged.length() > 0
             ? merged.toString()
             : (!detectedMediaFallback.isEmpty() ? detectedMediaFallback : (imageMimeType.startsWith("audio/") ? "🎤 Voice message" : "[Photo attached in chat]"));
-          return new IncomingPayload(finalText, latestTime > 0 ? latestTime : fallbackWhen, false, contextRoles, contextTexts, imageBase64, imageMimeType);
+          return new IncomingPayload(
+            finalText,
+            latestTime > 0 ? latestTime : fallbackWhen,
+            false,
+            contextRoles,
+            contextTexts,
+            imageBase64,
+            imageMimeType,
+            photoMeta,
+            mediaErrorReason,
+            mediaDedupKey
+          );
         }
       } else {
         Parcelable last = messages[messages.length - 1];
         if (last instanceof Bundle) {
           String text = readCharSeq(((Bundle) last).getCharSequence("text"));
           if (!text.isEmpty()) {
-            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true, contextRoles, contextTexts, null, null);
+            return new IncomingPayload(text, latestTime > 0 ? latestTime : fallbackWhen, true, contextRoles, contextTexts, null, null, null, "", "");
           }
         }
       }
     }
-    imageBase64 = extractBitmapExtraBase64(extras);
+    WhatsAppMediaResolver.ResolvedMedia topPhoto =
+      WhatsAppMediaResolver.resolvePhoto(context, null, extras, fallbackWhen, "");
+    if (topPhoto != null && topPhoto.hasData()) {
+      imageBase64 = topPhoto.base64;
+      imageMimeType = topPhoto.mimeType;
+      photoMeta = new AutoReplyBrain.PhotoLogMetadata(
+        topPhoto.origWidth,
+        topPhoto.origHeight,
+        topPhoto.sentWidth,
+        topPhoto.sentHeight,
+        topPhoto.fullImage,
+        topPhoto.source
+      );
+      mediaDedupKey = buildMediaDedupKey("img", imageBase64);
+    }
     if (imageBase64 == null && extras != null && context != null) {
       String[] audioFallback = extractAudioExtraBase64(context, extras);
       if (audioFallback != null) {
-        imageBase64 = audioFallback[0];
-        imageMimeType = audioFallback[1];
+        if (audioFallback.length > 2 && "too long".equals(audioFallback[2])) {
+          mediaErrorReason = "too long";
+        } else {
+          imageBase64 = audioFallback[0];
+          imageMimeType = audioFallback[1];
+          mediaDedupKey = buildMediaDedupKey("aud", imageBase64);
+        }
       }
     }
     String bigText = readCharSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
-    if (!bigText.isEmpty() || imageBase64 != null) {
+    if (!bigText.isEmpty() || imageBase64 != null || !mediaErrorReason.isEmpty()) {
       String defaultMediaText = imageMimeType.startsWith("audio/") ? "🎤 Voice message" : "[Photo attached in chat]";
       String textVal = !bigText.isEmpty() ? bigText : defaultMediaText;
-      return new IncomingPayload(textVal, fallbackWhen, false, null, null, imageBase64, imageMimeType);
+      return new IncomingPayload(textVal, fallbackWhen, false, null, null, imageBase64, imageMimeType, photoMeta, mediaErrorReason, mediaDedupKey);
     }
     String plain = readCharSeq(extras.getCharSequence(Notification.EXTRA_TEXT));
-    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null, null, null);
+    if (!plain.isEmpty()) return new IncomingPayload(plain, fallbackWhen, false, null, null, null, null, null, "", "");
     return null;
+  }
+
+  private static String buildMediaDedupKey(String prefix, String b64) {
+    if (b64 == null || b64.isEmpty()) return "";
+    return prefix + ":" + b64.length() + ":" + b64.substring(0, Math.min(64, b64.length())).hashCode();
   }
 
   private static String[] extractAudioExtraBase64(Context context, Bundle extras) {
@@ -936,11 +1105,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     try {
       Parcelable audioUriObj = extras.getParcelable(Notification.EXTRA_AUDIO_CONTENTS_URI);
       if (audioUriObj instanceof Uri) {
-        String b64 = encodeStreamUriToBase64(context, (Uri) audioUriObj, 4 * 1024 * 1024);
-        if (b64 != null) {
-          String audioType = context.getContentResolver().getType((Uri) audioUriObj);
-          return new String[] { b64, normalizeAudioMimeType(audioType) };
-        }
+        return WhatsAppMediaResolver.readAudioUriWithWait(context, (Uri) audioUriObj, "");
       }
     } catch (Exception ignored) {}
     return null;
@@ -990,75 +1155,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     try {
       retriever.setDataSource(context, uri);
       Bitmap frame = retriever.getFrameAtTime(0L);
-      return encodeScaledBitmapToBase64(frame);
+      WhatsAppMediaResolver.ResolvedMedia resolved = WhatsAppMediaResolver.encodeBitmap(frame, "video_frame", false);
+      return resolved != null && resolved.hasData() ? resolved.base64 : null;
     } catch (Exception ignored) {
       return null;
     } finally {
       try { retriever.release(); } catch (Exception ignored) {}
-    }
-  }
-
-  private static String extractBitmapExtraBase64(Bundle extras) {
-    if (extras == null) return null;
-    try {
-      Parcelable pic = extras.getParcelable(Notification.EXTRA_PICTURE);
-      if (pic instanceof Bitmap) {
-        return encodeScaledBitmapToBase64((Bitmap) pic);
-      }
-    } catch (Exception ignored) {}
-    return null;
-  }
-
-  private static String decodeBitmapUriToBase64(Context context, Uri uri) {
-    if (context == null || uri == null) return null;
-    try (InputStream is = context.getContentResolver().openInputStream(uri)) {
-      if (is == null) return null;
-      Bitmap bmp = BitmapFactory.decodeStream(is);
-      return encodeScaledBitmapToBase64(bmp);
-    } catch (Exception ignored) {
-      return null;
-    }
-  }
-
-  private static String encodeScaledBitmapToBase64(Bitmap bmp) {
-    if (bmp == null || bmp.isRecycled()) return null;
-    int w = bmp.getWidth();
-    int h = bmp.getHeight();
-    if (w <= 0 || h <= 0) return null;
-    final int maxDim = 768;
-    Bitmap target = bmp;
-    boolean createdScaled = false;
-    Bitmap flattened = null;
-    try {
-      if (w > maxDim || h > maxDim) {
-        float scale = Math.min((float) maxDim / (float) w, (float) maxDim / (float) h);
-        int nw = Math.max(1, Math.round(w * scale));
-        int nh = Math.max(1, Math.round(h * scale));
-        target = Bitmap.createScaledBitmap(bmp, nw, nh, true);
-        createdScaled = target != bmp;
-      }
-      Bitmap toCompress = target;
-      if (target.hasAlpha()) {
-        flattened = Bitmap.createBitmap(target.getWidth(), target.getHeight(), Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(flattened);
-        canvas.drawColor(Color.WHITE);
-        canvas.drawBitmap(target, 0f, 0f, null);
-        toCompress = flattened;
-      }
-      ByteArrayOutputStream baos = new ByteArrayOutputStream();
-      toCompress.compress(Bitmap.CompressFormat.JPEG, 82, baos);
-      byte[] bytes = baos.toByteArray();
-      if (bytes.length == 0 || bytes.length > 420 * 1024) return null;
-      return Base64.encodeToString(bytes, Base64.NO_WRAP);
-    } catch (Exception ignored) {
-      return null;
-    } finally {
-      if (flattened != null && !flattened.isRecycled()) {
-        flattened.recycle();
-      }
-      if (createdScaled && target != null && !target.isRecycled()) {
-        target.recycle();
-      }
     }
   }
 

@@ -28,6 +28,7 @@ import {
 import {
   getKnownServiceSpec,
   hasStudioApiKey,
+  performProxiedStudioApiRequest,
   readTransientSessionKeyForProxy,
   type StudioApiKeyRequirement,
 } from './studioSecrets';
@@ -1108,36 +1109,99 @@ export async function runAutonomousMediaEnrichment(params: {
   }
 
   try {
+    const bridge = (typeof window !== 'undefined' ? (window as unknown as { MyraaNative?: { markProviderKeyNeeded?: (s: string, b: boolean) => void; studioProxyFetch?: (json: string) => string } }).MyraaNative : undefined);
     const providerKeys: Record<string, string> = {};
     for (const svc of ['unsplash', 'pexels', 'pixabay'] as const) {
       const localKey = readTransientSessionKeyForProxy(svc);
       if (localKey) providerKeys[svc] = localKey;
     }
 
-    const resp = await fetch('/api/studio/media-search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        queries,
-        providerKeys,
-      }),
-    });
-    const payload = await resp.json().catch(() => ({}));
-    if (!resp.ok || !Array.isArray(payload?.items) || payload.items.length === 0) {
-      if (payload?.needsApiKey && !hasStudioApiKey('unsplash') && !hasStudioApiKey('pexels')) {
-        const spec = getKnownServiceSpec('unsplash');
-        return {
-          project: params.project,
-          addedCount: 0,
-          needsApiKey: {
-            ...spec,
-            reason:
-              payload.error ||
-              'Enter an Unsplash Access Key once to fetch live stock photos (saved encrypted in Keystore).',
-          },
-        };
+    let items: Array<{
+      query?: string;
+      title?: string;
+      alt?: string;
+      source?: string;
+      creator?: string;
+      license?: string;
+      sourceUrl?: string;
+      dataUrl?: string;
+      category?: string;
+      suggestedPrice?: string;
+    }> = [];
+
+    // When running bundled inside Android APK with Keystore keys, fetch Unsplash/Pexels metadata via native Keystore proxy first.
+    if (bridge?.studioProxyFetch && (hasStudioApiKey('unsplash') || hasStudioApiKey('pexels'))) {
+      for (const q of queries.slice(0, 6)) {
+        let imgUrl = '';
+        let title = q;
+        let creator = 'Contributor';
+        let source = 'Stock';
+        let license = 'Free commercial use';
+        let sourceUrl = '';
+        if (hasStudioApiKey('unsplash')) {
+          const r = await performProxiedStudioApiRequest({
+            url: `https://api.unsplash.com/search/photos?query=${encodeURIComponent(q)}&per_page=1&orientation=squarish`,
+            service: 'unsplash',
+          });
+          const hit = (r.data as any)?.results?.[0];
+          if (r.ok && hit?.urls?.small) {
+            imgUrl = String(hit.urls.small);
+            title = String(hit.alt_description || q);
+            creator = String(hit.user?.name || 'Unsplash Contributor');
+            source = 'Unsplash';
+            license = 'Unsplash License (Free commercial use)';
+            sourceUrl = String(hit.links?.html || 'https://unsplash.com');
+          }
+        }
+        if (!imgUrl && hasStudioApiKey('pexels')) {
+          const r = await performProxiedStudioApiRequest({
+            url: `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=1`,
+            service: 'pexels',
+          });
+          const hit = (r.data as any)?.photos?.[0];
+          if (r.ok && hit?.src?.medium) {
+            imgUrl = String(hit.src.medium);
+            title = String(hit.alt || q);
+            creator = String(hit.photographer || 'Pexels Contributor');
+            source = 'Pexels';
+            license = 'Pexels License (Free commercial use)';
+            sourceUrl = String(hit.url || 'https://www.pexels.com');
+          }
+        }
+        if (imgUrl) {
+          items.push({ query: q, title, alt: `${q} photo`, source, creator, license, sourceUrl, dataUrl: imgUrl });
+        }
       }
-      return { project: params.project, addedCount: 0 };
+    }
+
+    if (items.length === 0) {
+      const resp = await fetch('/api/studio/media-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          queries,
+          providerKeys,
+        }),
+      });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok || !Array.isArray(payload?.items) || payload.items.length === 0) {
+        if (payload?.needsApiKey && !hasStudioApiKey('unsplash') && !hasStudioApiKey('pexels') && !hasStudioApiKey('pixabay')) {
+          bridge?.markProviderKeyNeeded?.('unsplash', true);
+          const spec = getKnownServiceSpec('unsplash');
+          return {
+            project: params.project,
+            addedCount: 0,
+            needsApiKey: {
+              ...spec,
+              reason:
+                payload.error ||
+                'Enter an Unsplash Access Key once to fetch live stock photos (saved encrypted in Keystore).',
+            },
+          };
+        }
+        return { project: params.project, addedCount: 0 };
+      }
+      items = payload.items;
     }
 
     let nextNodes = [...params.project.nodes];
@@ -1146,7 +1210,7 @@ export async function runAutonomousMediaEnrichment(params: {
     const catalogAdditions: ProductCatalogItem[] = [];
     let count = 0;
 
-    for (const item of payload.items) {
+    for (const item of items) {
       if (!item?.dataUrl) continue;
       const queryLabel = String(item.query || item.title || `product-${count + 1}`);
       const variant = await convertImageToResponsiveWebp(
