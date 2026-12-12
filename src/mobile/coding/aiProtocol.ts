@@ -496,6 +496,7 @@ export interface OfficeToolExecutionHooks {
   setProject: (next: StudioProject, opSummary?: { operation: string; detail: string; status?: 'ok' | 'error' }) => void;
   createAndSelectProject: (name: string, template: ProjectTemplateId) => StudioProject;
   getRuntimeLogs?: () => string[];
+  runCommandWithGuard?: (command: string) => Promise<{ ok: boolean; cancelled?: boolean; output: string }>;
 }
 
 export async function executeOfficeWorkspaceAction(
@@ -634,6 +635,14 @@ export async function executeOfficeWorkspaceAction(
 
     if (operation === 'run_command' || operation === 'build_project') {
       const cmd = operation === 'build_project' ? 'build' : String(args?.command || 'check');
+      if (hooks.runCommandWithGuard) {
+        const guarded = await hooks.runCommandWithGuard(cmd);
+        return {
+          ok: guarded.ok,
+          cancelled: Boolean(guarded.cancelled),
+          output: guarded.output,
+        };
+      }
       const res = await runTerminalCommand(cmd, project, '', []);
       if (res.nextProject) {
         hooks.setProject(res.nextProject, {

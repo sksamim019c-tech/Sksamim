@@ -309,3 +309,80 @@ export function buildPendingDiffProposal(
     rawReplyText: replyText,
   };
 }
+
+/**
+ * Determines whether a prompt genuinely requires searching the web or external documentation
+ * rather than simple local UI/code tweaks like "make the button bigger".
+ */
+export function needsWebOrDocSearch(rawPrompt: string): boolean {
+  const clean = String(rawPrompt || '').trim();
+  if (!clean || clean.length < 6) return false;
+  const lower = clean.toLowerCase();
+
+  // Explicit web/doc/library/API/URL signals
+  if (/https?:\/\//i.test(clean)) return true;
+  if (
+    /\b(?:docs?|documentation|reference|sdk|api|endpoint|webhook|oauth|stripe|firebase|supabase|weather|maps|youtube|github|npm\s+package|pip\s+package|library|framework|latest\s+version|search\s+web|look\s+up|fetch\s+from)\b/i.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface RiskyCommandAssessment {
+  risky: boolean;
+  reason: string;
+}
+
+/**
+ * Evaluates whether a terminal command deletes files, alters system state/permissions,
+ * uninstalls packages, or touches paths outside the active workspace.
+ */
+export function isRiskyTerminalCommand(rawCommand: string): RiskyCommandAssessment {
+  const cmd = String(rawCommand || '').trim();
+  if (!cmd) return { risky: false, reason: '' };
+  const lower = cmd.toLowerCase();
+
+  if (/(?:^|\s|;|&|\|)(?:rm|rmdir|unlink|shred|del|erase)\b/i.test(lower)) {
+    return { risky: true, reason: 'Deletes files or directories from storage' };
+  }
+  if (/(?:^|\s|;|&|\|)(?:chmod|chown|chgrp|mkfs|dd|fdisk|parted|format|mount|umount|reboot|shutdown|poweroff|halt|su|sudo)\b/i.test(lower)) {
+    return { risky: true, reason: 'Modifies system permissions, mounts, or privileged device state' };
+  }
+  if (/(?:^|\s|;|&|\|)(?:pkg\s+(?:remove|uninstall|purge)|apt(?:-get)?\s+(?:remove|purge)|pip3?\s+uninstall|npm\s+(?:uninstall|rm)|kill(?:all)?|pkill)\b/i.test(lower)) {
+    return { risky: true, reason: 'Uninstalls packages or terminates running processes' };
+  }
+  if (/(?:^|\s|;|&|\|)(?:am\s+force-stop|pm\s+(?:uninstall|disable|clear))\b/i.test(lower)) {
+    return { risky: true, reason: 'Modifies or stops installed Android packages' };
+  }
+  if (/(?:^|\s|;|&|\|)mv\s+[^\n]*(?:\s+\/|\.\.\/\.\.)/i.test(lower) || />\s*\/(?:etc|system|data|usr|bin)\b/i.test(lower)) {
+    return { risky: true, reason: 'Writes or moves files outside the project workspace' };
+  }
+  return { risky: false, reason: '' };
+}
+
+/**
+ * Computes how many characters to advance for the current animation frame while keeping
+ * live typing speed cleanly between 60 and 200 chars/sec (fast-jumps in Eco mode).
+ */
+export function computeAdaptiveTypingChars(
+  remainingChars: number,
+  dtSec: number,
+  ecoMode: boolean,
+): number {
+  if (remainingChars <= 0) return 0;
+  if (ecoMode) {
+    return Math.min(remainingChars, Math.max(48, Math.ceil(remainingChars / 2)));
+  }
+  const clampedDt = Math.min(0.08, Math.max(0.008, dtSec));
+  const targetCps =
+    remainingChars > 800
+      ? 200
+      : remainingChars > 140
+        ? Math.round(75 + ((remainingChars - 140) / 660) * 125)
+        : 72;
+  return Math.min(remainingChars, Math.max(1, targetCps * clampedDt));
+}
+

@@ -68,8 +68,18 @@ export interface OfficeOperationLog {
   status: 'ok' | 'error';
 }
 
-export type AgentStepPhase = 'planning' | 'writing' | 'running' | 'testing' | 'fixing' | 'summary';
+export type AgentStepPhase = 'searching' | 'planning' | 'writing' | 'running' | 'testing' | 'fixing' | 'summary';
 export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped';
+
+export interface AgentTerminalCardItem {
+  id: string;
+  command: string;
+  status: 'awaiting_approval' | 'running' | 'success' | 'error' | 'cancelled';
+  exitCode?: number;
+  output: string;
+  at: number;
+  riskReason?: string;
+}
 
 export interface AgentStepItem {
   id: string;

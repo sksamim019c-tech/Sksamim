@@ -618,16 +618,35 @@ html.dark, html.dark body, html.dark #root {
   animation: agent-step-pulse 1.5s ease-in-out infinite;
 }
 
+@keyframes agent-edit-highlight-2s {
+  0% {
+    opacity: 0.95;
+  }
+  70% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.agent-edit-highlight-2s {
+  will-change: opacity;
+  animation: agent-edit-highlight-2s 2s ease-out forwards;
+}
+
 [data-agent-paused="true"] .agent-scan-sweep,
 [data-agent-paused="true"] .agent-orb-swirl,
 [data-agent-paused="true"] .agent-orb-done-burst,
 [data-agent-paused="true"] .agent-line-flash-overlay,
+[data-agent-paused="true"] .agent-edit-highlight-2s,
 [data-agent-paused="true"] .agent-step-chip-active,
 [data-agent-paused="true"] .cyber-progress-indeterminate,
 [data-agent-eco="true"] .agent-scan-sweep,
 [data-agent-eco="true"] .agent-orb-swirl,
 [data-agent-eco="true"] .agent-orb-done-burst,
 [data-agent-eco="true"] .agent-line-flash-overlay,
+[data-agent-eco="true"] .agent-edit-highlight-2s,
 [data-agent-eco="true"] .agent-step-chip-active,
 [data-agent-eco="true"] .cyber-progress-indeterminate,
 [data-agent-eco="true"] .animate-pulse,
@@ -640,6 +659,7 @@ html.dark, html.dark body, html.dark #root {
 @media (prefers-reduced-motion: reduce) {
   .agent-scan-sweep,
   .agent-line-flash-overlay,
+  .agent-edit-highlight-2s,
   .agent-orb-swirl,
   .agent-orb-done-burst,
   .agent-step-chip-active {

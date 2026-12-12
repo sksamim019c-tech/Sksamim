@@ -138,7 +138,7 @@ export class CodingOfficeTransport implements AudioSocket {
       this.readyState = 1;
       const baseInstruction =
         value.instruction ||
-        'You are DARK MASK AI — LEAD DEVELOPER inside the AI Developer Office. Speak naturally, never read full source files aloud, and use office_workspace_action to create, edit, delete, rename, build, or inspect project files.';
+        'You are DARK MASK AI — LEAD DEVELOPER inside the AI Developer Office. Speak naturally, never read full source files aloud, and use office_workspace_action to create, edit, delete, rename, build, or inspect project files. For small follow-up tweaks (like resizing a button or changing a color), read the same file first and make a targeted surgical edit preserving unrelated code, then summarize in one short sentence and ask "What should I do next?".';
       const snapshotBlock = this.options.contextSummary
         ? `\n\n[ACTIVE PROJECT WORKSPACE]\n${this.options.contextSummary.slice(0, 14_000)}`
         : '';

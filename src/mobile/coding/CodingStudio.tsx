@@ -78,7 +78,10 @@ import { validatePatchSafety } from './codeChecks';
 import {
   buildConciseVoiceStartReply,
   buildPendingDiffProposal,
+  computeAdaptiveTypingChars,
   detectCodingModeToggle,
+  isRiskyTerminalCommand,
+  needsWebOrDocSearch,
   sanitizeVoiceControlCommand,
 } from './codingModeRouter';
 import { CodeEditorPane, type StreamingEditorFile } from './CodeEditorPane';
@@ -148,6 +151,7 @@ import type {
   AgentStepItem,
   AgentStepPhase,
   AgentStepStatus,
+  AgentTerminalCardItem,
   AgentThemeId,
   CodeDiagnostic,
   CodingMessage,
@@ -195,6 +199,7 @@ interface CodingStudioProps {
   onToggleCodingMode?: (enabled: boolean) => void;
   initialPrompt?: { id: string; text: string; source: 'text' | 'voice' } | null;
   onConsumeInitialPrompt?: () => void;
+  autoStartCallNonce?: number;
 }
 
 const MAX_AUTO_FIX_ATTEMPTS = 3;
@@ -301,6 +306,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   onToggleCodingMode,
   initialPrompt = null,
   onConsumeInitialPrompt,
+  autoStartCallNonce = 0,
 }) => {
   const bridge = useMemo(() => getMobileBridge(), []);
   const [studioState, setStudioState] = useState<CodingStudioPersistedState>(() =>
@@ -479,6 +485,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const [streamingCompletedPaths, setStreamingCompletedPaths] = useState<string[]>([]);
   const [agentStatusLine, setAgentStatusLine] = useState('Done');
   const [agentHasActivity, setAgentHasActivity] = useState(false);
+  const [agentSearchingWeb, setAgentSearchingWeb] = useState(false);
+  const [agentTerminalCards, setAgentTerminalCards] = useState<AgentTerminalCardItem[]>([]);
+  const pendingTerminalApprovalsRef = useRef<Map<string, (approved: boolean) => void>>(new Map());
   const [agentFileBeforeEditMap, setAgentFileBeforeEditMap] = useState<Record<string, string>>({});
   const [agentTestState, setAgentTestState] = useState<AgentTestRunState>({ status: 'idle' });
   const [previewRefreshNonce, setPreviewRefreshNonce] = useState(0);
@@ -494,15 +503,21 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const autoFixAttemptCountRef = useRef(0);
   const isAutoFixTurnRef = useRef(false);
   const lastConsumedPromptIdRef = useRef<string | null>(null);
+  const lastAutoStartCallNonceRef = useRef(0);
+  const liveCallUserTurnRef = useRef('');
+  const lastLiveModeToggleAtRef = useRef(0);
   const latestStreamTextRef = useRef('');
   const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingTargetRef = useRef<{ path: string; language: StreamingEditorFile['language']; fullContent: string } | null>(null);
   const typingDisplayedLenRef = useRef(0);
   const typingPathRef = useRef('');
   const typingRafRef = useRef<number | null>(null);
+  const typingLastTsRef = useRef(0);
+  const typingCarryRef = useRef(0);
   const typingVoiceHoldRef = useRef(false);
   const typingClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const executeRawTerminalCommandRef = useRef<((cmd: string, targetSessionId?: string) => Promise<boolean>) | null>(null);
+  const runAgentTerminalWithGuardRef = useRef<((cmd: string, targetSessionId?: string) => Promise<{ ok: boolean; cancelled?: boolean; output: string }>) | null>(null);
   const lastStableProjectIssuesRef = useRef(0);
   const lastAutoFixedConsoleSigRef = useRef('');
   const pendingRuntimeErrorsRef = useRef<string[]>([]);
@@ -1109,6 +1124,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       return created;
     },
     getRuntimeLogs: () => runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
+    runCommandWithGuard: (command: string) =>
+      runAgentTerminalWithGuardRef.current
+        ? runAgentTerminalWithGuardRef.current(command)
+        : Promise.resolve({ ok: false, output: 'Terminal runner not initialized.' }),
   };
 
   // Stop any Coding Studio speech playback cleanly
@@ -1243,6 +1262,44 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       },
       onTranscription: (role, text) => {
         appendCallTranscriptChunk(role, text);
+        if (role === 'user') {
+          liveCallUserTurnRef.current = `${liveCallUserTurnRef.current} ${text}`.trim().slice(-240);
+          const candidate = liveCallUserTurnRef.current;
+          const toggleHit =
+            detectCodingModeToggle(candidate) ||
+            (/\b(coding\s+mode\s+(?:on|off|chalu(?:\s+karo|\s+kardo)?|band(?:\s+karo|\s+kardo)?)|studio\s+kholo)\b/i.test(
+              candidate,
+            )
+              ? detectCodingModeToggle(
+                  candidate.match(
+                    /\b(coding\s+mode\s+(?:on|off|chalu(?:\s+karo|\s+kardo)?|band(?:\s+karo|\s+kardo)?)|studio\s+kholo)\b/i,
+                  )![0],
+                )
+              : null);
+          const now = Date.now();
+          if (toggleHit && now - lastLiveModeToggleAtRef.current > 1800) {
+            lastLiveModeToggleAtRef.current = now;
+            liveCallUserTurnRef.current = '';
+            onToggleCodingMode?.(toggleHit.enabled);
+            if (toggleHit.enabled) {
+              setActiveSection('ide');
+              setMaximizedPane('none');
+              setMobilePane('agent');
+            }
+            showToast(toggleHit.confirmationText);
+          }
+          const themeHit = parseAgentThemeCommand(text);
+          if (themeHit) {
+            setAgentThemeId(themeHit.id);
+            saveAgentThemeId(themeHit.id);
+            setStudioState((prev) => ({
+              ...prev,
+              settings: { ...prev.settings, agentTheme: themeHit.id },
+            }));
+          }
+        } else {
+          liveCallUserTurnRef.current = '';
+        }
       },
       onToolCall: async (_name, args, callback) => {
         const result = await executeOfficeWorkspaceAction(args || {}, officeToolHooksRef.current);
@@ -1296,6 +1353,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
     typingTargetRef.current = null;
     typingDisplayedLenRef.current = 0;
     typingPathRef.current = '';
+    typingLastTsRef.current = 0;
+    typingCarryRef.current = 0;
     typingVoiceHoldRef.current = false;
     latestStreamTextRef.current = '';
     setStreamingEditorFile(null);
@@ -1311,6 +1370,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       if (typingPathRef.current !== targetPath) {
         typingPathRef.current = targetPath;
         typingDisplayedLenRef.current = 0;
+        typingLastTsRef.current = 0;
+        typingCarryRef.current = 0;
       } else if (fullContent.length < typingDisplayedLenRef.current) {
         typingDisplayedLenRef.current = Math.max(0, fullContent.length);
       }
@@ -1329,10 +1390,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
       if (typingRafRef.current !== null) return;
 
-      const stepFrame = () => {
+      const stepFrame = (nowTs?: number) => {
         const target = typingTargetRef.current;
         if (!target) {
           typingRafRef.current = null;
+          typingLastTsRef.current = 0;
+          typingCarryRef.current = 0;
           return;
         }
         const totalLen = target.fullContent.length;
@@ -1340,6 +1403,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         const remaining = totalLen - curLen;
         if (remaining <= 0) {
           typingRafRef.current = null;
+          typingLastTsRef.current = 0;
+          typingCarryRef.current = 0;
           setStreamingEditorFile({
             path: target.path,
             language: target.language,
@@ -1356,31 +1421,45 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           return;
         }
 
-        const step = ecoMode
-          ? Math.max(48, Math.ceil(remaining / 2))
-          : Math.max(3, Math.min(28, Math.ceil(remaining / 8)));
-        const nextLen = Math.min(totalLen, curLen + step);
-        typingDisplayedLenRef.current = nextLen;
-        const slice = target.fullContent.slice(0, nextLen);
-        setStreamingEditorFile({
-          path: target.path,
-          language: target.language,
-          content: slice,
-          lineCount: slice.split('\n').length,
-        });
+        const now = typeof nowTs === 'number'
+          ? nowTs
+          : (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        const dtSec = typingLastTsRef.current > 0
+          ? Math.max(0.008, Math.min(0.08, (now - typingLastTsRef.current) / 1000))
+          : 1 / 60;
+        typingLastTsRef.current = now;
 
-        if (nextLen < totalLen) {
-          typingRafRef.current = requestAnimationFrame(stepFrame);
-        } else {
-          typingRafRef.current = null;
-          if (typingVoiceHoldRef.current) {
-            typingVoiceHoldRef.current = false;
-            typingClearTimerRef.current = setTimeout(() => {
-              typingClearTimerRef.current = null;
-              setStreamingEditorFile(null);
-            }, 320);
+        const rawAdvance = computeAdaptiveTypingChars(remaining, dtSec, ecoMode);
+        typingCarryRef.current += rawAdvance;
+        const step = Math.floor(typingCarryRef.current);
+        if (step >= 1) {
+          typingCarryRef.current -= step;
+          const nextLen = Math.min(totalLen, curLen + step);
+          typingDisplayedLenRef.current = nextLen;
+          const slice = target.fullContent.slice(0, nextLen);
+          setStreamingEditorFile({
+            path: target.path,
+            language: target.language,
+            content: slice,
+            lineCount: slice.split('\n').length,
+          });
+
+          if (nextLen >= totalLen) {
+            typingRafRef.current = null;
+            typingLastTsRef.current = 0;
+            typingCarryRef.current = 0;
+            if (typingVoiceHoldRef.current) {
+              typingVoiceHoldRef.current = false;
+              typingClearTimerRef.current = setTimeout(() => {
+                typingClearTimerRef.current = null;
+                setStreamingEditorFile(null);
+              }, 320);
+            }
+            return;
           }
         }
+
+        typingRafRef.current = requestAnimationFrame(stepFrame);
       };
 
       typingRafRef.current = requestAnimationFrame(stepFrame);
@@ -1464,6 +1543,22 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       }, 36);
     },
     [flushStreamToEditor],
+  );
+
+  const announceAutoFixComplete = useCallback(
+    (fixedPaths: string[]) => {
+      const targetFile = fixedPaths[0] || 'your app';
+      const fixSpeech = `Fixed the error in ${targetFile}. What should I do next?`;
+      appendCallTranscriptChunk('model', fixSpeech, callState === 'disconnected');
+      if (audioSessionRef.current && callState !== 'disconnected') {
+        audioSessionRef.current.sendText(
+          `Tell the user in 1 short sentence what was fixed in ${targetFile}, then ask "What should I do next?"`,
+        );
+      } else {
+        speakCodingAnswer(fixSpeech);
+      }
+    },
+    [appendCallTranscriptChunk, callState, speakCodingAnswer],
   );
 
   const applyAiResponseAndVerify = useCallback(
@@ -1668,6 +1763,9 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
               advanceAgentStep('summary', 'Done', 'done', 'Verified with tests passing');
               triggerLightHaptic();
               showToast(`Updated ${ops.patches.length || 1} file(s) & tests passed.`);
+              if (isAutoFixPass) {
+                announceAutoFixComplete(safeOps.patches.map((p) => p.path));
+              }
               return;
             }
             if (autoFixAttemptCountRef.current < MAX_AUTO_FIX_ATTEMPTS) {
@@ -1738,12 +1836,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
               ? `Updated ${ops.patches.length || 1} file(s) live in Preview.`
               : `Updated ${ops.patches.length || 1} file(s).`,
           );
+          if (isAutoFixPass) {
+            announceAutoFixComplete(safeOps.patches.map((p) => p.path));
+          }
         }
       }
 
       return ops;
     },
-    [advanceAgentStep, appendStudioLog, recordUndoSnapshot, showToast, triggerLightHaptic, updateProject],
+    [advanceAgentStep, announceAutoFixComplete, appendStudioLog, recordUndoSnapshot, showToast, triggerLightHaptic, updateProject],
   );
 
   const handleNewTermuxSession = useCallback(() => {
@@ -2056,6 +2157,35 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       setAiBusy(true);
       setStreamingReply('');
       clearStreamingStreamState();
+
+      // Trigger Searching only when the prompt genuinely requires web or documentation lookup
+      const needsSearch = !isAutoFixPass && needsWebOrDocSearch(prompt);
+      if (needsSearch) {
+        setAgentSearchingWeb(true);
+        setAgentStatusLine('Searching web & documentation...');
+        advanceAgentStep('searching', 'Searching web & documentation...', 'running', prompt.slice(0, 72));
+        try {
+          const research = await Promise.race([
+            requestDeepResearchOrReview({
+              mode: 'research',
+              query: prompt,
+              project: workingProject,
+            }),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1400)),
+          ]);
+          if (research && 'summary' in research && research.summary) {
+            enrichedPrompt = `${enrichedPrompt}\n\n[WEB & DOC RESEARCH]\n${research.summary.slice(0, 1400)}`;
+          }
+        } catch {
+          /* continue cleanly even if search is unavailable offline */
+        } finally {
+          setAgentSearchingWeb(false);
+          advanceAgentStep('searching', 'Searching web & documentation...', 'done');
+        }
+      } else {
+        setAgentSearchingWeb(false);
+      }
+
       setAgentStatusLine(isAutoFixPass ? 'Fixing' : 'Planning');
       if (source === 'voice') {
         setVoicePhase('generating');
@@ -2152,6 +2282,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           at: Date.now(),
           proposedFiles: ops.patches.length ? ops.patches : undefined,
         });
+        const cmdMatches = Array.from(res.text.matchAll(/^\s*RUN_COMMAND:\s*(.+)$/gim)).slice(0, 3);
+        if (cmdMatches.length > 0 && runAgentTerminalWithGuardRef.current) {
+          for (const m of cmdMatches) {
+            const cmdLine = (m[1] || '').trim();
+            if (cmdLine) {
+              await runAgentTerminalWithGuardRef.current(cmdLine);
+            }
+          }
+        }
         if (source === 'voice') {
           appendCallTranscriptChunk('model', buildSpokenCodingSummary(res.text), false);
         }
@@ -2165,6 +2304,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         if (activeReqIdRef.current !== reqId) return;
         activeReqIdRef.current = null;
         clearStreamingStreamState();
+        setAgentSearchingWeb(false);
         setAiBusy(false);
         setStreamingReply('');
         setAgentStatusLine('Done');
@@ -2209,6 +2349,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
     onConsumeInitialPrompt?.();
     void sendPromptRef.current(initialPrompt.text, initialPrompt.source);
   }, [initialPrompt, onConsumeInitialPrompt]);
+
+  useEffect(() => {
+    if (!autoStartCallNonce || lastAutoStartCallNonceRef.current === autoStartCallNonce) return;
+    lastAutoStartCallNonceRef.current = autoStartCallNonce;
+    setActiveSection('ide');
+    setMaximizedPane('none');
+    setMobilePane('agent');
+    if (callState === 'disconnected') {
+      void startOfficeVoiceCall();
+    }
+  }, [autoStartCallNonce, callState, startOfficeVoiceCall]);
 
   // Voice Input Starter (supports Native Android SpeechRecognizer, Web Speech API, & Audio Transcribe fallback)
   const stopBrowserMic = useCallback(() => {
@@ -2609,6 +2760,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           at: Date.now(),
           proposedFiles: ops.patches.length ? ops.patches : undefined,
         });
+        const nativeCmdMatches = Array.from(text.matchAll(/^\s*RUN_COMMAND:\s*(.+)$/gim)).slice(0, 3);
+        if (nativeCmdMatches.length > 0 && runAgentTerminalWithGuardRef.current) {
+          void (async () => {
+            for (const m of nativeCmdMatches) {
+              const cmdLine = (m[1] || '').trim();
+              if (cmdLine) {
+                await runAgentTerminalWithGuardRef.current?.(cmdLine);
+              }
+            }
+          })();
+        }
         const meta = lastSubmittedPromptRef.current;
         if (
           !isAutoFixTurnRef.current &&
@@ -3269,6 +3431,117 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   );
 
   executeRawTerminalCommandRef.current = executeRawTerminalCommand;
+
+  const handleApproveAgentTerminalCard = useCallback((cardId: string) => {
+    const resolver = pendingTerminalApprovalsRef.current.get(cardId);
+    if (resolver) {
+      pendingTerminalApprovalsRef.current.delete(cardId);
+      resolver(true);
+    }
+  }, []);
+
+  const handleCancelAgentTerminalCard = useCallback((cardId: string) => {
+    const resolver = pendingTerminalApprovalsRef.current.get(cardId);
+    if (resolver) {
+      pendingTerminalApprovalsRef.current.delete(cardId);
+      resolver(false);
+    }
+    setAgentTerminalCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, status: 'cancelled', output: 'Cancelled by user before execution.' }
+          : c,
+      ),
+    );
+  }, []);
+
+  const runAgentTerminalWithGuard = useCallback(
+    async (
+      rawCommand: string,
+      targetSessionId?: string,
+    ): Promise<{ ok: boolean; cancelled?: boolean; output: string }> => {
+      const cmd = rawCommand.trim();
+      if (!cmd) return { ok: false, output: 'Empty command.' };
+      const cardId = `tcard_${makeNodeId()}`;
+      const risk = isRiskyTerminalCommand(cmd);
+      setAgentHasActivity(true);
+
+      if (risk.risky) {
+        setAgentStatusLine('Awaiting command approval');
+        setAgentTerminalCards((prev) => [
+          ...prev.slice(-14),
+          {
+            id: cardId,
+            command: cmd,
+            status: 'awaiting_approval',
+            output: '',
+            at: Date.now(),
+            riskReason: risk.reason,
+          },
+        ]);
+        const approved = await new Promise<boolean>((resolve) => {
+          pendingTerminalApprovalsRef.current.set(cardId, resolve);
+        });
+        if (!approved) {
+          setAgentStatusLine('Done');
+          return { ok: false, cancelled: true, output: 'Command cancelled by user.' };
+        }
+      }
+
+      setAgentStatusLine('Running command');
+      advanceAgentStep('running', `Running ${cmd.slice(0, 32)}`, 'running', cmd);
+      setAgentTerminalCards((prev) => {
+        const exists = prev.some((c) => c.id === cardId);
+        const nextCard: AgentTerminalCardItem = {
+          id: cardId,
+          command: cmd,
+          status: 'running',
+          output: 'Executing in workspace terminal...',
+          at: Date.now(),
+          riskReason: risk.risky ? risk.reason : undefined,
+        };
+        return exists
+          ? prev.map((c) => (c.id === cardId ? nextCard : c))
+          : [...prev.slice(-14), nextCard];
+      });
+
+      const sessionId = targetSessionId || activeTermuxIdRef.current;
+      const beforeEntries =
+        termuxSessionsRef.current.find((s) => s.id === sessionId)?.entries.length || 0;
+      const ok = await executeRawTerminalCommand(cmd, sessionId);
+      const afterSession = termuxSessionsRef.current.find((s) => s.id === sessionId);
+      const addedEntries = (afterSession?.entries || []).slice(beforeEntries);
+      const collectedText = addedEntries
+        .filter((e) => e.kind !== 'input')
+        .map((e) => e.text)
+        .join('\n')
+        .trim();
+      const exitCode =
+        addedEntries.find((e) => typeof e.exitCode === 'number')?.exitCode ?? (ok ? 0 : 1);
+      const finalOutput = (
+        collectedText || (ok ? 'Command completed with exit code 0.' : 'Command failed.')
+      ).slice(0, 3500);
+
+      setAgentTerminalCards((prev) =>
+        prev.map((c) =>
+          c.id === cardId
+            ? {
+                ...c,
+                status: ok ? 'success' : 'error',
+                exitCode,
+                output: finalOutput,
+              }
+            : c,
+        ),
+      );
+      advanceAgentStep('running', `Ran ${cmd.slice(0, 32)}`, ok ? 'done' : 'error');
+      setAgentStatusLine(ok ? 'Done' : 'Command failed');
+      return { ok, output: finalOutput };
+    },
+    [advanceAgentStep, executeRawTerminalCommand],
+  );
+
+  runAgentTerminalWithGuardRef.current = runAgentTerminalWithGuard;
 
   const handleRunTerminalCommand = useCallback(
     async (cmd: string, targetSessionId?: string) => {
@@ -4037,6 +4310,23 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const handleSendCallNote = (text: string) => {
     const cleaned = text.trim();
     if (!cleaned) return;
+    if (cleaned.startsWith('$ ') && cleaned.length > 2) {
+      void runAgentTerminalWithGuard(cleaned.slice(2).trim());
+      return;
+    }
+    const modeCmd = detectCodingModeToggle(cleaned);
+    if (modeCmd) {
+      onToggleCodingMode?.(modeCmd.enabled);
+      if (modeCmd.enabled) {
+        setActiveSection('ide');
+        setMaximizedPane('none');
+        setMobilePane('agent');
+      }
+      appendCallTranscriptChunk('user', cleaned);
+      appendCallTranscriptChunk('model', modeCmd.confirmationText);
+      showToast(modeCmd.confirmationText);
+      return;
+    }
     const themeCmd = parseAgentThemeCommand(cleaned);
     if (themeCmd) {
       setAgentThemeId(themeCmd.id);
@@ -4627,11 +4917,35 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
   const agentPaneNode = (
     <AgentPane
+      project={activeProject}
       projectName={activeProject.name}
       projectTemplate={activeProject.template}
       hasActivity={agentHasActivity}
+      codingMode={codingMode}
+      onToggleCodingMode={(enabled) => onToggleCodingMode?.(enabled)}
+      selectedModel={studioState.settings.aiModel}
+      onSelectModel={(aiModel) =>
+        setStudioState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, aiModel },
+        }))
+      }
+      searchingWeb={agentSearchingWeb}
+      chatMessages={activeChat}
+      callTranscript={callTranscript}
+      terminalCards={agentTerminalCards}
+      onApproveTerminalCard={handleApproveAgentTerminalCard}
+      onCancelTerminalCard={handleCancelAgentTerminalCard}
       streamingFile={streamingEditorFile}
       activeFile={activeFile}
+      openFilePaths={activeProject.openPaths}
+      onSelectFileTab={(filePath) =>
+        updateProject(activeProject.id, (prev) => ({
+          ...prev,
+          openPaths: prev.openPaths.includes(filePath) ? prev.openPaths : [...prev.openPaths, filePath],
+          activePath: filePath,
+        }))
+      }
       previousFileContent={
         displayedAgentFilePath ? agentFileBeforeEditMap[displayedAgentFilePath] : undefined
       }
@@ -4641,6 +4955,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       testState={agentTestState}
       latestUserInstruction={latestUserInstruction}
       latestAgentSummary={latestAgentSummary}
+      canUndo={canUndo}
+      undoLabel={undoLabel}
+      onUndoWorkspace={() => void handleUndoWorkspace()}
+      previewRefreshNonce={previewRefreshNonce}
+      onPreviewConsoleEvent={handleConsoleEvent}
       agentThemeId={agentThemeId}
       ecoMode={ecoMode}
       voiceListening={voiceListening}
@@ -4690,6 +5009,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setMobilePane('preview');
       }}
       onSendInstruction={(prompt, source = 'text') => {
+        if (prompt.trim().startsWith('$ ') && prompt.trim().length > 2) {
+          void runAgentTerminalWithGuard(prompt.trim().slice(2).trim());
+          return;
+        }
         if (
           callState !== 'disconnected' &&
           audioSessionRef.current &&

@@ -77,8 +77,9 @@ test('2. Live Writing Canvas: idle state starter chips, virtualization, binary a
   assert.deepEqual(diff.removedPreview, ['<h1>Old</h1>']);
 
   // Pipeline steps & virtualized 300+ lines threshold
-  assert.deepEqual([...AGENT_PIPELINE_STEPS], ['Planning', 'Writing', 'Adding images', 'Testing', 'Fixing', 'Done']);
-  assert.equal(resolveActivePipelineStep('Running tests', true, { status: 'running' }), 'Testing');
+  assert.deepEqual([...AGENT_PIPELINE_STEPS], ['Searching', 'Planning', 'Writing', 'Running', 'Fixing', 'Done']);
+  assert.equal(resolveActivePipelineStep('Running tests', true, { status: 'running' }), 'Running');
+  assert.equal(resolveActivePipelineStep('Searching web & documentation...', true, { status: 'idle' }, true), 'Searching');
   assert.equal(resolveActivePipelineStep('Fixing bug', true, { status: 'fixing' }), 'Fixing');
   assert.equal(resolveActivePipelineStep('Writing index.html', true), 'Writing');
   assert.equal(resolveActivePipelineStep('Done', false), 'Done');

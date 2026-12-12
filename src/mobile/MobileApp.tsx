@@ -467,6 +467,7 @@ export default function MobileApp() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
   const [showCodingStudio, setShowCodingStudio] = useState(false);
+  const [autoStartCodingCallNonce, setAutoStartCodingCallNonce] = useState(0);
   const [codingMode, setCodingMode] = useState(false);
   const codingModeRef = useRef(false);
   codingModeRef.current = codingMode;
@@ -1811,6 +1812,7 @@ export default function MobileApp() {
                 }
                 liveTranscriptRef.current = { role, text: '' };
                 stopVoiceRef.current();
+                setAutoStartCodingCallNonce((n) => n + 1);
                 setShowCodingStudio(true);
                 return;
               }
@@ -1826,6 +1828,7 @@ export default function MobileApp() {
               setNoticeText('Coding mode on — opened Coding Studio.');
               liveTranscriptRef.current = { role, text: '' };
               stopVoiceRef.current();
+              setAutoStartCodingCallNonce((n) => n + 1);
               setShowCodingStudio(true);
               return;
             }
@@ -1891,6 +1894,7 @@ export default function MobileApp() {
                   });
                 }
                 stopVoiceRef.current();
+                setAutoStartCodingCallNonce((n) => n + 1);
                 setShowCodingStudio(true);
                 return;
               }
@@ -1908,6 +1912,7 @@ export default function MobileApp() {
               setNoticeText('Coding mode on — opened Coding Studio.');
               liveTranscriptRef.current = { role: current.role, text: '' };
               stopVoiceRef.current();
+              setAutoStartCodingCallNonce((n) => n + 1);
               setShowCodingStudio(true);
               return;
             }
@@ -2085,7 +2090,10 @@ export default function MobileApp() {
         appendMessageLog('model', modeToggle.confirmationText);
         setNoticeText(modeToggle.confirmationText);
         if (modeToggle.enabled) {
-          if (liveState !== 'disconnected') stopVoice();
+          if (liveState !== 'disconnected') {
+            stopVoice();
+            setAutoStartCodingCallNonce((n) => n + 1);
+          }
           if (voiceInputActive) {
             bridge?.stopVoiceInput?.();
             setVoiceInputActive(false);
@@ -4702,6 +4710,7 @@ export default function MobileApp() {
             }}
             initialPrompt={pendingCodingPrompt}
             onConsumeInitialPrompt={() => setPendingCodingPrompt(null)}
+            autoStartCallNonce={autoStartCodingCallNonce}
           />
         )}
 
