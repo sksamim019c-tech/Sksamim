@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -32,7 +33,38 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   private static final String WHATSAPP_BIZ_PKG = "com.whatsapp.w4b";
   private static final String OUTGOING_BASELINE_MARKER = "__OUTGOING_BOTTOM__";
 
+  private static final class PendingVideoSend {
+    final String pkg;
+    final String sender;
+    final File videoFile;
+    final String caption;
+    final String incomingText;
+    final String incomingId;
+    final String logNote;
+    final long armedAtMs;
+    volatile int retries;
+    PendingVideoSend(
+        String pkg,
+        String sender,
+        File videoFile,
+        String caption,
+        String incomingText,
+        String incomingId,
+        String logNote) {
+      this.pkg = pkg == null ? WHATSAPP_PKG : pkg;
+      this.sender = sender == null ? "" : sender;
+      this.videoFile = videoFile;
+      this.caption = caption == null ? "" : caption;
+      this.incomingText = incomingText == null ? "" : incomingText;
+      this.incomingId = incomingId == null ? "" : incomingId;
+      this.logNote = logNote == null ? "" : logNote;
+      this.armedAtMs = System.currentTimeMillis();
+      this.retries = 0;
+    }
+  }
+
   public static volatile boolean serviceConnected;
+  private static volatile PendingVideoSend PENDING_VIDEO_SEND = null;
 
   private final ExecutorService executor = Executors.newSingleThreadExecutor();
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -44,6 +76,53 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
   private final Runnable trailingScanRunnable = this::inspectActiveWindow;
   private volatile String activeChatKey = "";
   private volatile long lastEventCheckAt = 0L;
+
+  public static void armPendingVideoAutoSend(
+      Context context,
+      SharedPreferences prefs,
+      String pkg,
+      String sender,
+      File videoFile,
+      String caption,
+      String incomingText,
+      String incomingId,
+      String logNote) {
+    if (context == null || prefs == null || videoFile == null || !videoFile.exists()) return;
+    if (AutoReplyBrain.isCcDraftModeEnabled(prefs) || AutoReplyBrain.isChatDraftOnly(context, prefs, sender)) {
+      return;
+    }
+    PENDING_VIDEO_SEND = new PendingVideoSend(pkg, sender, videoFile, caption, incomingText, incomingId, logNote);
+  }
+
+  public static boolean launchWhatsAppVideoShareIntent(
+      Context context,
+      String pkg,
+      String sender,
+      File videoFile,
+      String caption) {
+    if (context == null || videoFile == null || !videoFile.exists()) return false;
+    try {
+      android.net.Uri contentUri = MediaShareProvider.buildContentUri(videoFile);
+      MediaShareProvider.grantReadPermissionToWhatsApp(context, contentUri);
+      String targetPkg = (pkg == null || pkg.trim().isEmpty()) ? WHATSAPP_PKG : pkg.trim();
+      Intent share = new Intent(Intent.ACTION_SEND);
+      share.setType("video/mp4");
+      share.setPackage(targetPkg);
+      share.putExtra(Intent.EXTRA_STREAM, contentUri);
+      if (caption != null && !caption.trim().isEmpty()) {
+        share.putExtra(Intent.EXTRA_TEXT, caption.trim());
+      }
+      String phoneDigits = AutoReplyBrain.resolveSenderPhoneDigits(context, sender);
+      if (phoneDigits != null && phoneDigits.length() >= 10) {
+        share.putExtra("jid", phoneDigits + "@s.whatsapp.net");
+      }
+      share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+      context.startActivity(share);
+      return true;
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
 
   private final BroadcastReceiver ccDraftReadyReceiver = new BroadcastReceiver() {
     @Override
@@ -141,6 +220,16 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         && !AutoReplyBrain.isAutoReplyPaused(prefs);
     if (!ccMode && !aiMaxDirectActive) {
       return;
+    }
+
+    PendingVideoSend pendingVid = PENDING_VIDEO_SEND;
+    if (pendingVid != null) {
+      if (ccMode || (System.currentTimeMillis() - pendingVid.armedAtMs) > 22000L) {
+        scheduleTempVideoDelete(pendingVid.videoFile, 500L);
+        PENDING_VIDEO_SEND = null;
+      } else if (handlePendingVideoPreviewSend(prefs, root, rootPkg, pendingVid)) {
+        return;
+      }
     }
 
     AccessibilityNodeInfo entryNode = findEntryField(root, rootPkg);
@@ -281,9 +370,9 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
     markTurnSignatureSeen(chatKey, turnSignature);
 
     String skipReason = "";
-    if (AutoReplyBrain.isChatManuallyPaused(prefs, chatTitle)) {
+    if (AutoReplyBrain.isChatManuallyPaused(this, prefs, chatTitle)) {
       skipReason = (ccMode ? "CC Draft Mode" : "AI Max") + " manually paused for " + chatTitle + ".";
-    } else if (!AutoReplyBrain.isConversationAllowed(prefs, chatTitle, "")) {
+    } else if (!AutoReplyBrain.isConversationAllowed(this, prefs, chatTitle, "")) {
       skipReason = "Skipped by conversation filter rules.";
     } else if (!ccMode && AutoReplyBrain.isUnknownContactBlocked(this, prefs, chatTitle)) {
       skipReason = "Skipped unknown number by contact rule.";
@@ -350,12 +439,33 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
           : null;
         final String reply = AutoReplyBrain.generateSmartReply(
           this, prefs, state, finalSender, finalIncoming, finalGroup, null, null, null, holdCallback);
+        final String extraStateNote = AutoReplyBrain.appendStateLogNotes("", state);
         AutoReplyBrain.removeFromRetryQueue(prefs, finalSender, finalIncoming);
+        final File videoFile = state.lastVideoFile;
+        if (videoFile != null && videoFile.exists() && autoSend && !draftOnly && !stillCc) {
+          armPendingVideoAutoSend(
+            this, prefs, finalPkg, finalSender, videoFile, reply, finalIncoming, finalIncomingId, extraStateNote);
+          if (launchWhatsAppVideoShareIntent(this, finalPkg, finalSender, videoFile, reply)) {
+            mainHandler.postDelayed(trailingScanRunnable, 450L);
+            completed = true;
+            return;
+          }
+          PENDING_VIDEO_SEND = null;
+          scheduleTempVideoDelete(videoFile, 300L);
+        } else if (videoFile != null && videoFile.exists()) {
+          scheduleTempVideoDelete(videoFile, 300L);
+        }
+        String finalTextOut = reply;
+        if (state.lastVideoFallbackUrl != null && !state.lastVideoFallbackUrl.isEmpty()
+            && !finalTextOut.contains("http")) {
+          finalTextOut = finalTextOut + " " + state.lastVideoFallbackUrl;
+        }
+        final String dispatchReplyText = finalTextOut;
         if (autoSend && !draftOnly && !stillCc && !holdSent[0]) {
-          long typingDelay = AutoReplyBrain.computeTypingDelayMs(reply);
+          long typingDelay = AutoReplyBrain.computeTypingDelayMs(dispatchReplyText);
           try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
         }
-        mainHandler.post(() -> dispatchDirectReply(prefs, finalIncomingId, finalPkg, finalChatKey, finalSender, finalIncoming, reply, autoSend, draftOnly, stillCc, false));
+        mainHandler.post(() -> dispatchDirectReply(prefs, finalIncomingId, finalPkg, finalChatKey, finalSender, finalIncoming, dispatchReplyText, autoSend, draftOnly, stillCc, false, extraStateNote));
         completed = true;
       } catch (Exception error) {
         unmarkTurnSignatureSeen(finalChatKey, turnSignature);
@@ -402,6 +512,22 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       boolean draftOnly,
       boolean ccMode,
       boolean isHoldLine) {
+    dispatchDirectReply(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, autoSend, draftOnly, ccMode, isHoldLine, "");
+  }
+
+  private void dispatchDirectReply(
+      SharedPreferences prefs,
+      String incomingId,
+      String expectedPkg,
+      String expectedChatKey,
+      String sender,
+      String incomingText,
+      String reply,
+      boolean autoSend,
+      boolean draftOnly,
+      boolean ccMode,
+      boolean isHoldLine,
+      String extraStateNote) {
     try {
       boolean liveCc = ccMode || AutoReplyBrain.isCcDraftModeEnabled(prefs);
       boolean effectivelyAutoSend = autoSend && !draftOnly && !liveCc;
@@ -517,12 +643,13 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
           : (draftOnly
             ? "Draft Mode active for this contact — reply typed into WhatsApp box for review."
             : "Auto-send is off; typed direct reply into open WhatsApp chat.");
+        if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
         return;
       }
 
-      attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, 0, isHoldLine);
+      attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, 0, isHoldLine, extraStateNote);
     } catch (Exception e) {
       if (isHoldLine) return;
       String note = "Direct chat send error.";
@@ -540,11 +667,13 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       String incomingText,
       String reply,
       int attempt,
-      boolean isHoldLine) {
+      boolean isHoldLine,
+      String extraStateNote) {
     final long[] delaysMs = new long[] { 25L, 70L, 140L, 240L, 400L };
     if (attempt >= delaysMs.length) {
       if (isHoldLine) return;
       String note = "Typed into WhatsApp chat; Send button unavailable.";
+      if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
       AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
       return;
@@ -555,6 +684,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         if (postRoot == null) {
           if (isHoldLine) return;
           String note = "Typed into WhatsApp chat; tap Send manually.";
+          if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
           return;
@@ -564,6 +694,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         if (!expectedPkg.equals(rootPkg)) {
           if (isHoldLine) return;
           String note = "Left WhatsApp chat before Send completed.";
+          if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
           return;
@@ -572,6 +703,7 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
         if (!expectedChatKey.equals(rootPkg + "|" + currentTitle.toLowerCase(Locale.ROOT))) {
           if (isHoldLine) return;
           String note = "Switched WhatsApp chat before Send completed.";
+          if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
           AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
           AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
           return;
@@ -583,16 +715,18 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
           if (clicked) {
             if (!isHoldLine) {
               String note = "Auto-sent directly inside open WhatsApp chat.";
+              if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
               AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "sent", note);
               AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", reply, note);
             }
             return;
           }
         }
-        attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, attempt + 1, isHoldLine);
+        attemptClickSendWithRetry(prefs, incomingId, expectedPkg, expectedChatKey, sender, incomingText, reply, attempt + 1, isHoldLine, extraStateNote);
       } catch (Exception ignored) {
         if (isHoldLine) return;
         String note = "Typed into WhatsApp chat; tap Send manually.";
+        if (extraStateNote != null && !extraStateNote.isEmpty()) note = note + " · " + extraStateNote;
         AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, reply, "prepared", note);
         AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", reply, note);
       }
@@ -824,6 +958,82 @@ public final class WhatsAppDirectReplyService extends AccessibilityService {
       }
     }
     return null;
+  }
+
+  private boolean handlePendingVideoPreviewSend(
+      SharedPreferences prefs,
+      AccessibilityNodeInfo root,
+      String rootPkg,
+      PendingVideoSend pending) {
+    if (root == null || pending == null) return false;
+    if (AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
+      PENDING_VIDEO_SEND = null;
+      scheduleTempVideoDelete(pending.videoFile, 400L);
+      return false;
+    }
+    // Never mistake an empty chat compose screen for the WhatsApp media preview/share screen.
+    AccessibilityNodeInfo existingChatList = findFirstByIds(root, rootPkg, "list");
+    AccessibilityNodeInfo captionBox = findFirstByIds(root, rootPkg, "caption");
+    AccessibilityNodeInfo sendBtn = findSendButton(root, rootPkg);
+    boolean looksLikeMediaPreview = captionBox != null || existingChatList == null || !existingChatList.isVisibleToUser();
+    if (!looksLikeMediaPreview) {
+      // Check if we are on the share picker where the recipient name appears clickable.
+      if (!pending.sender.isEmpty()) {
+        try {
+          List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(pending.sender);
+          if (matches != null && !matches.isEmpty()) {
+            AccessibilityNodeInfo rowTarget = findClickableSelfOrParent(matches.get(0));
+            if (rowTarget != null && rowTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+              mainHandler.postDelayed(trailingScanRunnable, 450L);
+              return true;
+            }
+          }
+        } catch (Exception ignored) {}
+      }
+      if (sendBtn != null && sendBtn.isVisibleToUser()) {
+        AccessibilityNodeInfo target = findClickableSelfOrParent(sendBtn);
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+          mainHandler.postDelayed(trailingScanRunnable, 450L);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (sendBtn != null) {
+      AccessibilityNodeInfo target = findClickableSelfOrParent(sendBtn);
+      if (target != null && target.isEnabled() && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        PENDING_VIDEO_SEND = null;
+        scheduleTempVideoDelete(pending.videoFile, 4500L);
+        String note = "Auto-sent MP4 clip to WhatsApp";
+        if (pending.logNote != null && !pending.logNote.isEmpty()) note = pending.logNote;
+        AutoReplyBrain.recordEvent(this, prefs, pending.sender, pending.incomingText, pending.caption, "sent", note);
+        AutoReplyBrain.updateIncomingTextResult(this, prefs, pending.incomingId, "sent", pending.caption, note);
+        return true;
+      }
+    }
+    if (pending.retries < 2) {
+      pending.retries++;
+      mainHandler.postDelayed(trailingScanRunnable, 450L);
+      return true;
+    }
+    PENDING_VIDEO_SEND = null;
+    scheduleTempVideoDelete(pending.videoFile, 1200L);
+    String note = (pending.logNote == null || pending.logNote.isEmpty())
+      ? "Prepared video share screen — tap Send manually."
+      : (pending.logNote + " — tap Send manually.");
+    AutoReplyBrain.recordEvent(this, prefs, pending.sender, pending.incomingText, pending.caption, "prepared", note);
+    AutoReplyBrain.updateIncomingTextResult(this, prefs, pending.incomingId, "prepared", pending.caption, note);
+    return true;
+  }
+
+  private void scheduleTempVideoDelete(final File file, long delayMs) {
+    if (file == null) return;
+    mainHandler.postDelayed(() -> {
+      try {
+        if (file.exists()) file.delete();
+      } catch (Exception ignored) {}
+    }, Math.max(100L, delayMs));
   }
 
   private static boolean hasSendContentDescription(AccessibilityNodeInfo node) {

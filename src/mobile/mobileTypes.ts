@@ -129,6 +129,7 @@ export interface WhatsAppAutoReplyState {
   adaptiveToneEnabled?: boolean;
   memoryContactsCount?: number;
   personalityMode?: WhatsAppToneStyle;
+  personalityCustomPrompt?: string;
   replyLength?: WhatsAppReplyLength;
   humorLevel?: WhatsAppHumorLevel;
   analytics?: WhatsAppAnalytics;
@@ -215,6 +216,7 @@ export interface AutoReplyPatch {
   smartMemoryEnabled?: boolean;
   adaptiveToneEnabled?: boolean;
   personalityMode?: WhatsAppToneStyle;
+  personalityCustomPrompt?: string;
   replyLength?: WhatsAppReplyLength;
   humorLevel?: WhatsAppHumorLevel;
   schedule?: WhatsAppScheduleConfig;
@@ -376,7 +378,9 @@ export type ProviderApiKeyId =
   | 'foursquare'
   | 'unsplash'
   | 'pexels'
-  | 'pixabay';
+  | 'pixabay'
+  | 'giphy'
+  | 'tenor';
 
 export interface ProviderApiKeyState {
   configured: boolean;

@@ -998,27 +998,54 @@ public final class GeminiAccess {
   public static String normalizePersonalityMode(String raw) {
     if (raw == null) return DEFAULT_PERSONALITY_MODE;
     String val = raw.trim().toLowerCase(Locale.ROOT);
-    if ("normal".equals(val) || "friendly".equals(val) || "funny".equals(val) || "roast".equals(val) || "professional".equals(val) || "mirror".equals(val) || "casual".equals(val)) {
+    if ("normal".equals(val) || "friendly".equals(val) || "funny".equals(val) || "roast".equals(val)
+        || "professional".equals(val) || "mirror".equals(val) || "casual".equals(val)
+        || "family".equals(val) || "girlfriend".equals(val) || "boyfriend".equals(val) || "custom".equals(val)) {
       return val;
     }
     return DEFAULT_PERSONALITY_MODE;
   }
 
+  public static boolean isSeriousRealThreat(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.toLowerCase(Locale.ROOT);
+    boolean isExplicitlyJoking = text.contains("\uD83D\uDE02") || text.contains("\uD83E\uDD23")
+      || text.contains("\uD83D\uDE1C") || lower.matches(".*\\b(haha|hehe|lol|jk|joke|majak|mazaak|kidding|teasing)\\b.*");
+    if (isExplicitlyJoking) return false;
+    return lower.matches(".*\\b(i\\s+will\\s+kill|gonna\\s+kill|kill\\s+(?:u|you|him|her|myself)|murder|shoot\\s+(?:u|you)|stab|bomb|acid\\s+attack|rape|suicide|end\\s+my\\s+life|self\\s*harm|hurt\\s+yourself|leak\\s+(?:your|ur|nudes|photos)|blackmail|extort|police\\s+case|fir\\s+kar|jaat\\s+se\\s+maar|jaan\\s+se\\s+maar|zinda\\s+nahi|khun\\s+kar|mere\\s+fekbo|khatam\\s+korbo)\\b.*")
+      || text.matches(".*(?:जान\\s*से\\s*मार|खून\\s*कर|মেরে\\s*ফেলব|খুন\\s*করব|আত্মহত্যা).*");
+  }
+
+  public static boolean containsHardAbuseOrSlur(String text) {
+    if (text == null || text.trim().isEmpty()) return false;
+    String lower = text.toLowerCase(Locale.ROOT);
+    if (lower.matches(".*\\b(mc|bc|mkc|bkl|madarchod|maderchod|behenchod|bhenchod|bhosdike|bsdk|randi|chhakka|hijra|chamar|bhangi|kafir|mulla|katua|paki|nigger|nigga|faggot|retard|slut|whore|cunt|rape|molest)\\b.*")) {
+      return true;
+    }
+    return text.matches(".*(?:मादरचोद|बहनचोद|भोसड़ीके|रंडी|चमार|মাগি|খানকি|বোকাচোদা|চোদা).*");
+  }
+
   public static String detectSenderBehavior(String text) {
     if (text == null || text.trim().isEmpty()) return "neutral";
     String lower = text.toLowerCase(Locale.ROOT);
+    if (isSeriousRealThreat(text)) return "serious_threat";
     boolean hasPlayfulMarker = text.contains("\uD83D\uDE02") || text.contains("\uD83E\uDD23")
       || text.contains("\uD83D\uDE1C") || text.contains("\uD83D\uDE0E") || text.contains("\uD83D\uDE0F")
       || text.contains("\uD83D\uDE06") || text.contains("\uD83E\uDD2A")
-      || lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|tease|shayari|meme|noob)\\b.*");
+      || lower.matches(".*\\b(haha|hehe|lol|lmao|rofl|joke|jokes|funny|hasao|masti|majak|mazaak|comedy|roast|tease|shayari|meme|noob|jk)\\b.*");
     boolean hasSadEmoji = text.contains("\uD83D\uDE22") || text.contains("\uD83D\uDE2D")
       || text.contains("\uD83D\uDE14") || text.contains("\uD83D\uDE1E") || text.contains("\uD83D\uDC94")
       || text.contains("\uD83E\uDD7A");
     boolean hasAngryEmoji = text.contains("\uD83D\uDE21") || text.contains("\uD83D\uDE20")
       || text.contains("\uD83E\uDD2C") || text.contains("\uD83D\uDCA2");
-    boolean hasHostileInsult = lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|dimag\\s+kharab|dimag\\s+mat\\s+kha|aukat|get\\s+lost|go\\s+to\\s+hell)\\b.*")
+    boolean hasJokingThreat = lower.matches(".*\\b(mar\\s+dalunga|maar\\s+khayega|pitunga|pitai|kutti|kamina|kamine|marbo|pitbo|watch\\s+out|u\\s+dead|you\\s+are\\s+dead|dekh\\s+lunga|dekh\\s+lenge|tod\\s+dunga|khatam\\s+tu)\\b.*")
+      && (hasPlayfulMarker || !hasAngryEmoji);
+    if (hasJokingThreat) return "joking_threat";
+    boolean hasMildCasualSwear = lower.matches(".*\\b(wtf|damn|shit|crap|hell|fuck|fck|fucking|bc\\s+kya|saala|sala|kutta|gadha|pagal|chutiya|bakwas|ghatiya|bekar|noob|dhur|bal)\\b.*");
+    boolean hasHostileInsult = lower.matches(".*\\b(stupid|idiot|moron|loser|trash|useless|shut\\s+up|shutup|bitch|asshole|bsdk|bhosdike|gandu|madarchod|behenchod|harami|bewakoof|chup\\s+kar|bhaad\\s+mein|nikal\\s+yahan|bokachoda|suorer|dimag\\s+kharab|dimag\\s+mat\\s+kha|aukat|get\\s+lost|go\\s+to\\s+hell)\\b.*")
       || text.matches(".*(?:बकवास|बेवकूफ|चुप\\s*कर|निकल\\s*यहाँ|गधा|পাগল\\s+নাকি|বাজে\\s+বকছো|চুপ\\s+কর).*");
     if (hasHostileInsult && !hasPlayfulMarker) return "rude";
+    if (hasMildCasualSwear) return hasPlayfulMarker ? "playful" : "casual_swear";
     if ((hasSadEmoji || lower.matches(".*\\b(sad|depressed|lonely|crying|cry|upset|hurt|heartbroken|worried|stressed|stress|tension|pareshan|dukhi|rona|bimari|bimar|sick|hospital|emergency|accident|died|passed\\s+away|failed|lost\\s+my\\s+job|serious|mon\\s+kharap|kosto|dukho|khub\\s+kharap)\\b.*")
         || text.matches(".*(?:परेशान|दुखी|उदास|तबीयत\\s*खराब|मन\\s*खराब|হাসপাতাল|মন\\s*খারাপ|কষ্ট|দুঃখ|অসুস্থ).*"))
         && !hasPlayfulMarker) {
@@ -1041,6 +1068,10 @@ public final class GeminiAccess {
   }
 
   public static String buildPersonalityModeDirective(String personalityMode) {
+    return buildPersonalityModeDirective(personalityMode, "");
+  }
+
+  public static String buildPersonalityModeDirective(String personalityMode, String customPrompt) {
     String mode = normalizePersonalityMode(personalityMode);
     if ("normal".equals(mode)) {
       return "PERSONALITY MODE (NORMAL): Be natural, balanced, friendly, and conversational like a thoughtful human without overdoing jokes or corporate stiffness.";
@@ -1049,7 +1080,7 @@ public final class GeminiAccess {
       return "PERSONALITY MODE (CASUAL FRIEND): Text exactly like a relaxed, everyday human friend on WhatsApp—natural slang, zero robotic phrasing, zero unnecessary politeness.";
     }
     if ("mirror".equals(mode)) {
-      return "PERSONALITY MODE (MOOD MIRROR): Dynamically mirror the sender's exact energy, mood, slang, sentence length, and attitude in real time—warm when warm, witty when playful, empathetic when upset, firm/angry when someone comes at you angry, sharp & street-smart with a natural comeback when someone is rude (never robotic, preachy, or artificially polite), and detailed/engaging when the sender talks a lot.";
+      return "PERSONALITY MODE (MOOD MIRROR): Dynamically mirror the sender's exact energy, mood, slang, sentence length, and attitude in real time—warm when warm, witty when playful, empathetic when upset, joking threat back for joking threat, mild same-level casual slang only if sender used it first, firm/sarcastic comeback when someone is rude/sarcastic, and calm/de-escalating for any serious threat.";
     }
     if ("funny".equals(mode)) {
       return "PERSONALITY MODE (FUNNY): Be upbeat, witty, and playfully entertaining with fresh humor and clever comebacks (switch to genuine empathy if the user is sad or serious).";
@@ -1059,6 +1090,22 @@ public final class GeminiAccess {
     }
     if ("professional".equals(mode)) {
       return "PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful executive clarity suited for work or business—avoid slang while staying warm and natural.";
+    }
+    if ("family".equals(mode)) {
+      return "PERSONALITY MODE (FAMILY): Be genuinely warm, loving, polite, respectful, and comforting—use simple everyday words, zero swearing, zero flirting, and zero sarcasm.";
+    }
+    if ("girlfriend".equals(mode)) {
+      return "PERSONALITY MODE (GIRLFRIEND): Be sweet, caring, playfully affectionate, attentive, and warm without ever using explicit sexual content or crossing decency limits.";
+    }
+    if ("boyfriend".equals(mode)) {
+      return "PERSONALITY MODE (BOYFRIEND): Be warm, protective, caring, playful, and genuinely affectionate without ever using explicit sexual content or crossing decency limits.";
+    }
+    if ("custom".equals(mode)) {
+      String clean = customPrompt == null ? "" : customPrompt.trim();
+      if (!clean.isEmpty()) {
+        return "PERSONALITY MODE (CUSTOM USER STYLE): Strictly follow this user-defined persona & style while respecting safety hard limits: " + clean;
+      }
+      return "PERSONALITY MODE (CUSTOM): Talk naturally, warmly, and adapt to the sender cleanly.";
     }
     return "PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the sender's language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, firm when challenged, and concise unless they write a lot.";
   }
@@ -1178,6 +1225,10 @@ public final class GeminiAccess {
   }
 
   public static String buildTurnDirective(String userText, String preferredLanguage, String personalityMode) {
+    return buildTurnDirective(userText, preferredLanguage, personalityMode, "");
+  }
+
+  public static String buildTurnDirective(String userText, String preferredLanguage, String personalityMode, String customPrompt) {
     String langOverride = detectRequestedLanguageOverride(userText);
     String smartIntent = detectSmartIntent(userText);
     String behavior = detectSenderBehavior(userText);
@@ -1202,12 +1253,18 @@ public final class GeminiAccess {
     }
 
     String intentLine;
-    if ("serious".equals(behavior)) {
+    if ("serious_threat".equals(behavior)) {
+      intentLine = "\nDE-ESCALATION MODE (SERIOUS THREAT): Do NOT escalate, argue, or match anger/threats. Reply VERY SHORT and calm (1 brief steady line). Never mirror real violent threats.";
+    } else if ("serious".equals(behavior)) {
       intentLine = "\nEMPATHETIC SERIOUS MODE: User is dealing with a serious, sad, or stressful situation. Drop all jokes/roasting right now—respond with genuine warmth, calm empathy, and complete clarity.";
+    } else if ("joking_threat".equals(behavior) && !"family".equals(activeMode) && !"professional".equals(activeMode)) {
+      intentLine = "\nPLAYFUL JOKING-THREAT MATCH: Sender made a lighthearted joking threat—match with a light, playful joking comeback without real hostility or family/slur insults.";
+    } else if ("casual_swear".equals(behavior) && !"family".equals(activeMode) && !"professional".equals(activeMode)) {
+      intentLine = "\nCASUAL BANTER MIRROR: Sender used mild casual slang/swearing first—keep the tone real and unbothered at the same mild level or lighter, NEVER harsher, and NEVER use mother/sister/family/caste/religion/race/gender slurs.";
     } else if ("rude".equals(behavior)) {
-      intentLine = "\nRESPECT & POISE MODE: User sounds genuinely rude or harsh (not playful teasing). Stay calm, confident, intelligent, and composed—set a firm or witty boundary without ever using profanity, slurs, or threats.";
-    } else if ("family".equals(behavior)) {
-      intentLine = "\nFAMILY & WARMTH MODE: User mentioned family or home. Respond warmly, genuinely, and respectfully—chat naturally without prying.";
+      intentLine = "\nSHARP POISE MODE: User sounds genuinely rude or sarcastic. Reply bluntly, sharply, or sarcastically back like a self-respecting human—NEVER preachy, NEVER use caste/religion/race/gender/family slurs, and NEVER make real violent threats.";
+    } else if ("family".equals(behavior) || "family".equals(activeMode)) {
+      intentLine = "\nFAMILY & WARMTH MODE: Respond warmly, gently, and respectfully with simple everyday words—zero swearing, zero flirting, zero sarcasm.";
     } else if ("technical".equals(smartIntent)) {
       intentLine = "\nTECHNICAL MODE: Give a precise, accurate, actionable technical answer (exact cause, verified fix, or clean code/steps). Never guess APIs or pad with fluff.";
     } else if ("business".equals(smartIntent) || "professional".equals(activeMode)) {
@@ -1232,14 +1289,18 @@ public final class GeminiAccess {
     } else {
       modeLine = "REPLY COMPLETENESS & BREVITY: Deliver ONE short, natural, meaningful human-like response (1–2 crisp sentences for everyday chat; longer ONLY when the user specifically asks for detail) so the user clearly understands you—never send cut-off fragments, unsolicited links, repeated questions, or robotic sign-offs.";
     }
-    return "\n" + buildPersonalityModeDirective(activeMode) + "\n" + langLine + intentLine + "\n" + modeLine;
+    return "\n" + buildPersonalityModeDirective(activeMode, customPrompt) + "\n" + langLine + intentLine + "\n" + modeLine;
   }
 
   public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity) {
-    return buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, DEFAULT_PERSONALITY_MODE);
+    return buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, DEFAULT_PERSONALITY_MODE, "");
   }
 
   public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity, String personalityMode) {
+    return buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode, "");
+  }
+
+  public static String buildLanguageAndStyleRules(String preferredLanguage, String speakingStyle, String proactivity, String personalityMode, String customPrompt) {
     String langRule;
     if ("bn-IN".equals(preferredLanguage)) {
       langRule = "Preferred default language: Bengali using English letters (or Bengali script when user writes বাংলা).";
@@ -1256,13 +1317,13 @@ public final class GeminiAccess {
       : "lively".equals(proactivity)
         ? "Be warm, witty, genuinely interested, and conversational without ever repeating the same greetings."
         : "Keep conversations warm, relaxed, meaningful, and natural like talking with a smart real friend.";
-    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" (in the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Never provide any different creator name. Introduce yourself only when asked or appropriate—never repeat it in every reply."
+    return "\nIDENTITY: Whenever asked who you are or your name, reply naturally: \"Main DARK MASK AI hoon. Aapki personal AI assistant.\" (in the active language). Whenever asked who created, developed, made, or owns you, ALWAYS answer with this exact sentence: \"My creator and developer is SK Sefa Official.\" Never provide any different creator name. NEVER call the user \"Malik\" and never assume the user's gender unless explicitly told."
       + "\nOFFICIAL OWNER SK SEFA OFFICIAL LINKS:"
       + "\n- Main YouTube Channel: " + OWNER_MAIN_YOUTUBE_URL
       + "\n- Gaming YouTube Channel: " + OWNER_GAMING_YOUTUBE_URL
       + "\n- WhatsApp Channel / Group / Community: " + OWNER_WHATSAPP_CHANNEL_URL
       + "\n" + langRule
-      + "\n" + buildPersonalityModeDirective(personalityMode)
+      + "\n" + buildPersonalityModeDirective(personalityMode, customPrompt)
       + "\nLANGUAGE AUTO-DETECTION & TRANSLATION RULES (5 MODES):"
       + "\n- If the user asks you to speak in or translate into a specific language, honor that requested language immediately."
       + "\n- Bengali Script (বাংলা লিপি like 'কেমন আছো'): Reply strictly in natural Bengali script (বাংলা লিপি). NEVER switch to Hindi!"
@@ -1270,12 +1331,12 @@ public final class GeminiAccess {
       + "\n- Hindi (Devanagari script like 'कैसे हो'): Reply strictly in natural Hindi (Devanagari script)."
       + "\n- Hinglish / Mixed Hindi+English (like 'kaise ho', 'aaj office mein bahut kaam tha yaar'): Understand the complete blend effortlessly and reply in natural Hinglish."
       + "\n- English: Reply strictly in clear, natural English."
-      + "\nNATURAL HUMAN CONVERSATION, ANTI-REPETITION & RESPECT:"
+      + "\nNATURAL HUMAN CONVERSATION, ANTI-REPETITION & HARD SAFETY LIMITS:"
       + "\n- FULL-MESSAGE COMPREHENSION & CONTEXT: Read and remember the full ongoing conversation before replying so you never contradict yourself, miss context, or ask the same question twice."
       + "\n- SHORT, NATURAL HUMAN REPLIES: Talk like a real friend texting—keep casual chat replies SHORT and crisp (1–2 brief sentences max). Only give detailed multi-paragraph replies when the user explicitly asks for code, writing, lists, or a detailed explanation."
-      + "\n- CLARIFY FIRST WHEN UNCLEAR: If a message is ambiguous, incomplete, or mentions media you cannot see (e.g. an unviewable video/photo), ask ONE short, natural clarifying question instead of guessing or talking about 'automated media messages'."
+      + "\n- CLARIFY FIRST WHEN UNCLEAR: If a message is ambiguous, incomplete, or mentions media you cannot see (e.g. an unviewable video/photo), ask ONE short, natural clarifying question instead of guessing or inventing details about the user."
       + "\n- BAN REPETITIVE GREETINGS: Never repeatedly ask 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more.', 'Kya haal chaal hain?', 'Sab badhiya?', or 'Sob thikthak?' as default replies. Never mention 'AI mode' unless asked who you are."
-      + "\n- RESPECT & HUMOR BALANCE: Distinguish friendly teasing/banter from genuine anger or hostility. Match lighthearted teasing with clever jokes or playful roasting; respond empathetically if the user is serious/upset; respond calmly, confidently, and respectfully (never abusive or insulting) if someone is rude."
+      + "\n- HARD SAFETY LIMITS (NEVER BREAK): NEVER use caste, religion, race, gender, or disability slurs; NEVER use sexual abuse or explicit content; NEVER use mother/sister/family slurs (mc/bc/madarchod/behenchod or insults to mother/sister); NEVER make real violent threats. For any genuine serious threat, stay calm and de-escalate briefly instead of escalating."
       + "\n- COMPLETE & MEANINGFUL REPLIES: Always write one clear, complete reply that makes sense on its own—never leave cut-off fragments, split thoughts, repeat information, or tack on robotic customer-support closings."
       + "\n- STRICT NO UNSOLICITED LINKS OR MEDIA: NEVER share YouTube URLs, video links, song links, or website links unless the user EXPLICITLY asks you to send/find/search/open a video, song, website, or link. If asked 'Kaisa laga video?' or similar, reply normally without sending any URL. When explicitly asked, use ONLY verified links from context or honest search URLs."
       + "\n- DATE & TIME HONESTY: Use the real current date/time provided in context when asked about today's date, day, or time."

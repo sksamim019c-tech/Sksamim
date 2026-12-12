@@ -133,7 +133,7 @@ test('Part C: Places/Maps fallback, YouTube Search + SafeSearch, >6s Hold line, 
   assert.match(geminiJava, /"ideas"/);
   assert.match(geminiJava, /"video"/);
   assert.match(brainJava, /PlaceAndMediaSearch\.searchVerifiedPlaces\(/);
-  assert.match(brainJava, /PlaceAndMediaSearch\.searchYouTubeWithOptionalApi\(/);
+  assert.match(brainJava, /PlaceAndMediaSearch\.(resolveVideoForReply|searchYouTubeWithOptionalApi)\(/);
 
   // 6-second hold message callback wired in AutoReplyBrain + Listener + DirectReply
   assert.match(brainJava, /HOLD_SCHEDULER/);
@@ -211,8 +211,8 @@ test('Part D: Settings API Keys UI, Keystore storage, MainActivity bridge, serve
   assert.match(aiProtocolTs, /performProxiedStudioApiRequest/);
   assert.match(serverTs, /app\.post\("\/api\/studio\/provider-key-test"/);
 
-  // Runtime catalog verification (6 services + official allowlisted URLs)
-  assert.equal(PROVIDER_API_KEYS_CATALOG.length, 6);
+  // Runtime catalog verification (8 services including giphy/tenor + official allowlisted URLs)
+  assert.equal(PROVIDER_API_KEYS_CATALOG.length, 8);
   assert.ok(isAllowedExternalUrl(GEMINI_API_KEY_URL));
   for (const item of PROVIDER_API_KEYS_CATALOG) {
     assert.ok(
@@ -224,7 +224,7 @@ test('Part D: Settings API Keys UI, Keystore storage, MainActivity bridge, serve
 
   // Runtime studioSecrets fallback map & non-secret metadata behavior
   const emptyMap = createEmptyProviderKeysMap();
-  assert.equal(Object.keys(emptyMap).length, 6);
+  assert.equal(Object.keys(emptyMap).length, 8);
   const saved = await saveStudioApiKey('google_places', 'AIzaSyTestExampleKey9876');
   assert.equal(saved.ok, true);
   let stateMap = getProviderApiKeysStateMap();

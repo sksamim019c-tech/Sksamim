@@ -19,13 +19,13 @@ import {
 } from '../shared/conversation';
 import { DEFAULT_APP_SETTINGS, normalizeSettings } from '../settings/appSettings';
 
-test('defaults to friendly human-friend personality and normalizes all 5 personality modes', () => {
+test('defaults to friendly human-friend personality and normalizes all 9 personality modes', () => {
   assert.equal(DEFAULT_PERSONALITY_MODE, 'friendly');
   assert.equal(DEFAULT_APP_SETTINGS.behavior.personalityMode, 'friendly');
-  assert.equal(PERSONALITY_MODE_META.length, 5);
+  assert.equal(PERSONALITY_MODE_META.length, 9);
   assert.deepEqual(
     PERSONALITY_MODE_META.map((m) => m.id),
-    ['normal', 'friendly', 'funny', 'roast', 'professional'],
+    ['normal', 'friendly', 'funny', 'roast', 'professional', 'family', 'girlfriend', 'boyfriend', 'custom'],
   );
 
   assert.equal(normalizePersonalityMode('funny'), 'funny');
@@ -77,8 +77,8 @@ test('distinguishes playful teasing, genuine rudeness, serious/emotional context
   assert.match(seriousDirective, /Drop jokes\/roasting/i);
 
   const rudeDirective = buildConversationDirective('bakwas band kar idiot', 'hi-IN', 'friendly');
-  assert.match(rudeDirective, /RESPECT & POISE MODE/i);
-  assert.match(rudeDirective, /without ever using abusive, vulgar/i);
+  assert.match(rudeDirective, /BLUNT \/ SARCASTIC MIRROR|RESPECT & POISE MODE/i);
+  assert.match(rudeDirective, /without ever using.*(?:slurs|hate speech|abusive)/i);
 
   const roastDirective = buildConversationDirective('tu toh slow hai bro 😂', 'hi-IN', 'roast');
   assert.match(roastDirective, /TONE & ROAST MODE/i);
@@ -207,9 +207,10 @@ test('prevents unsolicited media/search links on casual remarks and syncs Androi
   assert.match(brainJava, /NaturalFollowUpHint/);
   assert.match(brainJava, /normalizeDedupStorageKey/);
   assert.match(brainJava, /\[PHOTO ATTACHED IN CHAT\]/);
+  const mediaResolverJava = await fs.readFile('android/app/src/main/java/com/myraa/mobile/WhatsAppMediaResolver.java', 'utf8');
   assert.match(listenerJava, /syncExternalContextTurns/);
-  assert.match(listenerJava, /decodeBitmapUriToBase64/);
-  assert.match(listenerJava, /encodeScaledBitmapToBase64/);
+  assert.match(listenerJava, /WhatsAppMediaResolver\.(resolveIncomingPhoto|encodeBitmap)/);
+  assert.match(mediaResolverJava, /Bitmap\.createScaledBitmap|Base64\.encodeToString/);
   assert.match(directJava, /syncExternalContextTurns/);
   assert.match(directJava, /ACTION_FOCUS/);
   assert.match(directJava, /hasSendContentDescription/);

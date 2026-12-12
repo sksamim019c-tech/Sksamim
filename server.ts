@@ -2,7 +2,7 @@ import express from "express";
 import http from "http";
 import path from "path";
 import { WebSocketServer } from "ws";
-import { GoogleGenAI, Modality, Type, LiveServerMessage, StartSensitivity, EndSensitivity } from "@google/genai";
+import { GoogleGenAI, Modality, Type, LiveServerMessage, StartSensitivity, EndSensitivity, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
 import * as fs from "fs";
 import { randomUUID } from "node:crypto";
@@ -1369,12 +1369,20 @@ async function startServer() {
         });
       }
       const rawModel = String(req.body?.model || "auto").trim();
+      const contextBlock = String(req.body?.context || "").trim().slice(0, 45_000);
+      const isSmallQuickEdit =
+        (!rawModel || rawModel === "auto") &&
+        prompt.length <= 260 &&
+        Boolean(contextBlock) &&
+        !/\b(?:build\s+(?:a|an|full|complete|new)|create\s+(?:a|an|full|complete|new)|make\s+(?:a|an|new)\s+(?:website|app|store|dashboard|game)|from\s+scratch|scaffold|entire\s+app)\b/i.test(
+          prompt,
+        );
       const candidateModels =
         rawModel && rawModel !== "auto" && /^[A-Za-z0-9._-]{1,100}$/.test(rawModel)
           ? [rawModel, "gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"]
-          : ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"];
-
-      const contextBlock = String(req.body?.context || "").trim().slice(0, 45_000);
+          : isSmallQuickEdit
+            ? ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"]
+            : ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-flash"];
       const historyItems = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
       const contents: any[] = historyItems
         .filter((h: any) => h && typeof h.text === "string" && h.text.trim())
@@ -1431,7 +1439,7 @@ async function startServer() {
         "Workspace mutation directives:",
         "- Create/overwrite files:\nFILE: path/to/file.ext\n```lang\n...complete runnable code...\n```",
         "- Delete: DELETE_FILE: path/to/file.ext | Rename: RENAME_FILE: old.ext -> new.ext | Install: INSTALL_PACKAGE: pkg",
-        "End with a concise 2-line summary of what was built.",
+        "End completed build/edit turns cleanly with a concise localized completion line matching the user's language (e.g. 'Done. What should I do next?' in English, 'Ho gaya. Ab aage kya karun?' in Hinglish, 'हो गया। अब आगे क्या करूँ?' in Hindi, or Bengali equivalent) followed by 2-3 specific, project-tailored next-step suggestions.",
       ].join("\n");
 
       const ai = new GoogleGenAI({
@@ -1444,22 +1452,31 @@ async function startServer() {
         res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache");
         res.setHeader("X-Accel-Buffering", "no");
+        res.flushHeaders?.();
 
+        const reqStartedAt = Date.now();
+        let firstChunkAt = 0;
         let streamedAny = false;
         for (const model of candidateModels) {
           try {
+            const supportsThinkingLevel =
+              isSmallQuickEdit && (model.includes("hydrogen") || model.includes("3."));
             const stream = await ai.models.generateContentStream({
               model,
               contents,
               config: {
                 systemInstruction,
                 maxOutputTokens: 8192,
+                ...(supportsThinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               },
             });
             let fullText = "";
             for await (const chunk of stream) {
               const part = typeof chunk?.text === "string" ? chunk.text : "";
               if (!part) continue;
+              if (!firstChunkAt) {
+                firstChunkAt = Date.now();
+              }
               streamedAny = true;
               fullText += part;
               if (!res.writableEnded) {
@@ -1468,8 +1485,9 @@ async function startServer() {
             }
             const cleanText = fullText.trim();
             if (cleanText) {
+              const ttfcMs = firstChunkAt ? firstChunkAt - reqStartedAt : Date.now() - reqStartedAt;
               if (!res.writableEnded) {
-                res.write(`${JSON.stringify({ type: "done", text: cleanText, model })}\n`);
+                res.write(`${JSON.stringify({ type: "done", text: cleanText, model, ttfcMs })}\n`);
                 res.end();
               }
               return;
@@ -2246,6 +2264,22 @@ async function startServer() {
       if (service === "pixabay") {
         const r = await fetch(
           `https://pixabay.com/api/?key=${encodeURIComponent(key)}&q=nature&per_page=3`,
+        );
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "giphy") {
+        const r = await fetch(
+          `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(key)}&limit=1&rating=pg`,
+        );
+        if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
+        return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });
+      }
+
+      if (service === "tenor") {
+        const r = await fetch(
+          `https://tenor.googleapis.com/v2/search?q=funny&key=${encodeURIComponent(key)}&limit=1&contentfilter=high`,
         );
         if (r.ok) return res.json({ ok: true, status: "working", reason: "" });
         return res.json({ ok: false, status: "invalid", reason: await summarizeUpstreamError(r) });

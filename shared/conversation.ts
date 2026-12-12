@@ -8,7 +8,16 @@ export const SUBSCRIPTION_PROMPT_QUESTION =
 export const SUBSCRIPTION_DECLINED_REPLY =
   "Okay! Please subscribe to our Owner SK Sefa Official's YouTube channel and join the WhatsApp channel. Alright, I'm opening the links for you. Please join.";
 
-export type PersonalityMode = 'normal' | 'friendly' | 'funny' | 'roast' | 'professional';
+export type PersonalityMode =
+  | 'normal'
+  | 'friendly'
+  | 'funny'
+  | 'roast'
+  | 'professional'
+  | 'family'
+  | 'girlfriend'
+  | 'boyfriend'
+  | 'custom';
 export const DEFAULT_PERSONALITY_MODE: PersonalityMode = 'friendly';
 
 export const PERSONALITY_MODE_META: ReadonlyArray<{
@@ -21,14 +30,49 @@ export const PERSONALITY_MODE_META: ReadonlyArray<{
   { id: 'funny', label: 'Funny', description: 'Playful humor, witty jokes, light-hearted comebacks.' },
   { id: 'roast', label: 'Roast', description: 'Friendly playful roasting and sharp, respectful comebacks.' },
   { id: 'professional', label: 'Professional', description: 'Polished, structured, executive clarity for work.' },
+  { id: 'family', label: 'Family', description: 'Warm, respectful, simple everyday words for parents & relatives.' },
+  { id: 'girlfriend', label: 'Girlfriend', description: 'Sweet, caring, affectionate, playfully teasing (safe & loving).' },
+  { id: 'boyfriend', label: 'Boyfriend', description: 'Sweet, caring, protective, playfully affectionate (safe & loving).' },
+  { id: 'custom', label: 'Custom', description: 'Follow your own custom style description.' },
 ];
 
 export function normalizePersonalityMode(raw: unknown): PersonalityMode {
   const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (val === 'normal' || val === 'friendly' || val === 'funny' || val === 'roast' || val === 'professional') {
+  if (
+    val === 'normal' ||
+    val === 'friendly' ||
+    val === 'funny' ||
+    val === 'roast' ||
+    val === 'professional' ||
+    val === 'family' ||
+    val === 'girlfriend' ||
+    val === 'boyfriend' ||
+    val === 'custom'
+  ) {
     return val;
   }
   return DEFAULT_PERSONALITY_MODE;
+}
+
+export function extractNormalizedPhoneLast10(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D+/g, '');
+  if (digits.length < 7) return '';
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+export function doesChatTargetMatchRule(candidate: string, ruleTarget: string): boolean {
+  const cNorm = (candidate || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const rNorm = (ruleTarget || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cNorm || !rNorm) return false;
+  if (cNorm === rNorm) return true;
+  const cPhone = extractNormalizedPhoneLast10(candidate);
+  const rPhone = extractNormalizedPhoneLast10(ruleTarget);
+  if (cPhone && rPhone && cPhone === rPhone) return true;
+  if (rNorm.length >= 2 && (cNorm.includes(rNorm) || rNorm.includes(cNorm))) return true;
+  return false;
 }
 
 export const MYRAA_PERSONALITY = `You are DARK MASK AI (also warmly known as MYRAA), a natural, intelligent, warm, and genuinely human-like conversational AI friend.
@@ -71,7 +115,17 @@ YOUTUBE LINKS, WRITING & HONESTY:
 
 export type DetectedLanguage = 'bn_script' | 'bn' | 'hi_script' | 'hi' | 'en';
 export type SmartIntent = 'video' | 'song' | 'search' | 'funny' | 'business' | 'technical' | 'translate' | 'chat';
-export type SenderBehavior = 'playful' | 'rude' | 'angry' | 'respectful' | 'serious' | 'family' | 'neutral';
+export type SenderBehavior =
+  | 'playful'
+  | 'joking_threat'
+  | 'casual_swear'
+  | 'rude'
+  | 'angry'
+  | 'respectful'
+  | 'serious'
+  | 'serious_threat'
+  | 'family'
+  | 'neutral';
 
 const BN_SCRIPT_RE = /[\u0980-\u09FF]/;
 const HI_SCRIPT_RE = /[\u0900-\u097F]/;
@@ -152,10 +206,53 @@ export function detectSmartIntent(text: string): SmartIntent {
   return 'chat';
 }
 
+export function isSeriousRealThreat(text: string): boolean {
+  const input = (text || '').trim();
+  if (!input) return false;
+  const lower = input.toLowerCase();
+  const hasPlayfulMarker =
+    /[😂🤣😜😝😆😏😉🤪]/u.test(input) ||
+    /\b(?:haha|hehe|lol|lmao|rofl|joke|just\s+kidding|jk|majak|mazaak)\b/i.test(lower);
+  if (hasPlayfulMarker && !/\b(?:kill|murder|shoot|stab|bomb|acid|kidnap|rape|suicide|blackmail)\b/i.test(lower)) {
+    return false;
+  }
+  if (
+    /\b(?:i\s+will\s+(?:kill|murder|shoot|stab|destroy|ruin|hurt|beat|end)\s+(?:you|u|your\s+family)|going\s+to\s+(?:kill|murder|shoot|stab)\s+you|murder\s+you|bomb\s+your|throw\s+acid|acid\s+attack|kidnap|suicide|kill\s+myself|end\s+my\s+life|leak\s+(?:your|ur)\s+(?:private|nude|video|photos?)|blackmail|extort|police\s+case|jaan\s+se\s+maar|goli\s+maar|zinda\s+nahi\s+chodunga|khatam\s+kar\s+dunga|mere\s+felbo|khun\s+kore\s+debo|chaku\s+maar|utha\s+lunga)\b/i.test(
+      lower,
+    ) ||
+    /(?:जान\s*से\s*मार|गोली\s*मार|खत्म\s*कर\s*दूंगा|ज़िंदा\s*नहीं\s*छोड़ूंगा|মেরে\s*ফেলব|খুন\s*করে\s*দেব|প্রাণে\s*মেরে)/.test(
+      input,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function containsHardAbuseOrSlur(text: string): boolean {
+  const input = (text || '').trim();
+  if (!input) return false;
+  const lower = input.toLowerCase();
+  // Zero tolerance for mother/sister/family slurs (mc/bc/madarchod/behenchod), sexual abuse, caste/religion/race/gender/disability slurs, or real violent threats
+  if (
+    /\b(?:mc|bc|madarchod|maderchod|madar\s*chod|behenchod|bhenchod|behen\s*chod|bhen\s*chod|betichod|maachod|maa\s+ki\s+chut|behen\s+ki\s+chut|teri\s+maa|teri\s+behen|tor\s+ma|tor\s+bon|chinal|randi|raand|rape|molest|slut|whore|cunt|nigger|nigga|chamar|bhangi|kafir|katua|mulla|jihadi|retard|retarded)\b/i.test(
+      lower,
+    ) ||
+    /(?:मादरचोद|बहनचोद|भेनचोद|रंडी|छिनाल|चमार|भंगी|तेरी\s*माँ|तेरी\s*बहन|খানকি|মাগী|চোদা|তোর\s*মা|তোর\s*বোন)/.test(
+      input,
+    )
+  ) {
+    return true;
+  }
+  return isSeriousRealThreat(input);
+}
+
 export function detectSenderBehavior(text: string): SenderBehavior {
   const input = (text || '').trim();
   if (!input) return 'neutral';
   const lower = input.toLowerCase();
+
+  if (isSeriousRealThreat(input)) return 'serious_threat';
 
   // Distinguish lighthearted emojis/teasing markers from genuine hostility
   const hasPlayfulMarker =
@@ -165,11 +262,26 @@ export function detectSenderBehavior(text: string): SenderBehavior {
   const hasSadEmoji = /[😢😭😔😞💔🥺]/u.test(input);
   const hasAngryEmoji = /[😡😠🤬💢]/u.test(input);
 
+  if (
+    hasPlayfulMarker &&
+    /\b(?:maar|marunga|marbo|peet|pitai|koot|tujhe\s+dekh|dekh\s+lunga|dekhe\s+nebo|beat\s+you|kill\s+you|punch|slap|thappad|ghusa|chor)\b/i.test(
+      lower,
+    )
+  ) {
+    return 'joking_threat';
+  }
+
+  const hasCasualSwear =
+    /\b(?:fuck|fucking|wtf|damn|bullshit|crap|hell|asshole|bsdk|bhosdike|chutiya|gandu|saala|sala|kamina|kutta|bokachoda|suorer|harami)\b/i.test(
+      lower,
+    );
+
   const hasHostileInsult =
-    /\b(?:stupid|idiot|moron|loser|trash|useless|shut\s+up|shutup|fuck|fucking|bitch|asshole|bsdk|bhosdike|chutiya|gandu|madarchod|behenchod|harami|kutta|kamina|gadha|bewakoof|bakwas|ghatiya|bekar|chup\s+kar|bhaad\s+mein|nikal\s+yahan|bokachoda|suorer|dimag\s+kharab|dimag\s+mat\s+kha|aukat|get\s+lost|go\s+to\s+hell)\b/i.test(
+    /\b(?:stupid|idiot|moron|loser|trash|useless|shut\s+up|shutup|bitch|gadha|bewakoof|bakwas|ghatiya|bekar|chup\s+kar|bhaad\s+mein|nikal\s+yahan|dimag\s+kharab|dimag\s+mat\s+kha|aukat|get\s+lost|go\s+to\s+hell)\b/i.test(
       lower,
     ) || /(?:बकवास|बेवकूफ|चुप\s*कर|निकल\s*यहाँ|गधा|পাগল\s+নাকি|বাজে\s+বকছো|চুপ\s+কর)/.test(input);
 
+  if (hasCasualSwear && !hasSadEmoji) return 'casual_swear';
   if (hasHostileInsult && !hasPlayfulMarker) return 'rude';
 
   // Serious emotional/health/crisis signals override jokes immediately
@@ -484,7 +596,7 @@ export function mergeTranscriptionChunk(current: string, incoming: string): stri
   return prev + nextRaw;
 }
 
-export function buildPersonalityModeDirective(mode: PersonalityMode): string {
+export function buildPersonalityModeDirective(mode: PersonalityMode, customPrompt = ''): string {
   switch (mode) {
     case 'normal':
       return 'PERSONALITY MODE (NORMAL): Be natural, clear, friendly, and conversational like a thoughtful human without overdoing jokes or corporate formality.';
@@ -494,6 +606,18 @@ export function buildPersonalityModeDirective(mode: PersonalityMode): string {
       return 'PERSONALITY MODE (ROAST): Enjoy light-hearted playful roasting and clever witty comebacks when bantering—stay warm, fun, and respectful underneath, never cross into slurs, threats, or real cruelty, and switch to empathy if the user is genuinely sad or serious.';
     case 'professional':
       return 'PERSONALITY MODE (PROFESSIONAL): Communicate with polished, structured, respectful, executive clarity suited to client, work, or formal goals—avoid slang while staying human and approachable.';
+    case 'family':
+      return 'PERSONALITY MODE (FAMILY): Use warm, respectful, caring, simple everyday words suited for parents and family elders—zero casual swearing, zero roasting, zero joke-threats.';
+    case 'girlfriend':
+      return 'PERSONALITY MODE (GIRLFRIEND): Reply in a sweet, caring, attentive, lovingly playful girlfriend vibe—affectionate and warm without ever being sexually explicit or vulgar.';
+    case 'boyfriend':
+      return 'PERSONALITY MODE (BOYFRIEND): Reply in a sweet, caring, supportive, playfully affectionate boyfriend vibe—warm and protective without ever being sexually explicit or vulgar.';
+    case 'custom': {
+      const custom = (customPrompt || '').trim();
+      return custom
+        ? `PERSONALITY MODE (CUSTOM STYLE): Strictly adopt this user-defined personality style while obeying safety limits: ${custom}`
+        : 'PERSONALITY MODE (CUSTOM STYLE): Be natural, warm, and conversational while matching the user cleanly.';
+    }
     case 'friendly':
     default:
       return 'PERSONALITY MODE (FRIENDLY + MATCH REPLY): Talk like a close human friend while accurately matching the user’s language, script, texting style, mood, jokes, and emojis—warm, caring, playful when they joke, calm when upset, and crisp (1–2 natural lines).';
@@ -504,6 +628,7 @@ export function buildConversationDirective(
   userText: string,
   preferredLanguage = 'hi-IN',
   personalityMode: PersonalityMode = DEFAULT_PERSONALITY_MODE,
+  customPrompt = '',
 ): string {
   const override = detectRequestedLanguageOverride(userText);
   const detected = detectConversationLanguage(userText, preferredLanguage);
@@ -525,18 +650,27 @@ export function buildConversationDirective(
             : 'ACTIVE TURN LANGUAGE (HINGLISH / MIXED HINDI+ENGLISH): Reply strictly in natural Hinglish matching the user’s natural Hindi+English mix. NEVER switch to Bengali or Devanagari.';
 
   let intentDirective: string;
-  if (behavior === 'serious') {
+  if (behavior === 'serious_threat') {
+    intentDirective =
+      '\nSERIOUS THREAT DE-ESCALATION: Sender made a genuine threat. Do NOT escalate, do NOT threaten back—reply calmly in 1 short line or stay calm and brief.';
+  } else if (behavior === 'serious') {
     intentDirective =
       '\nEMPATHETIC SERIOUS MODE: The user is dealing with something serious, stressful, or emotional. Drop jokes/roasting right now—respond with genuine warmth, calm support, and respectful complete clarity.';
+  } else if (behavior === 'joking_threat' && activeMode !== 'family' && activeMode !== 'professional') {
+    intentDirective =
+      '\nJOKING THREAT MIRROR: Sender made a clearly playful joking threat—send a light, funny joking comeback at the same playful level without real hostility or violence.';
+  } else if (behavior === 'casual_swear' && activeMode !== 'family' && activeMode !== 'professional') {
+    intentDirective =
+      '\nCASUAL SLANG MIRROR: Sender used casual friendly/mild swearing—you may match ONLY the same mild casual level if appropriate, NEVER escalate or stronger, ZERO mother/sister slurs (no mc/bc), ZERO caste/religion/race/gender/disability slurs, ZERO sexual abuse.';
   } else if (behavior === 'angry') {
     intentDirective =
       '\nCALM DE-ESCALATION MODE: The user seems angry or irritated. Stay calm, warm, and patient—respond smoothly in 1–2 short human lines without arguing or triggering conflict.';
   } else if (behavior === 'rude') {
     intentDirective =
-      '\nRESPECT & POISE MODE: The user sounds genuinely harsh or rude (not playful teasing). Stay calm, confident, intelligent, and composed—set a smart boundary or witty comeback without ever using abusive, vulgar, or threatening language.';
-  } else if (behavior === 'family') {
+      '\nBLUNT / SARCASTIC MIRROR: The user is rude or sarcastic. Reply concisely, bluntly, or with sharp wit—without ever using mother/sister slurs, hate speech, or real violent threats.';
+  } else if (behavior === 'family' || activeMode === 'family') {
     intentDirective =
-      '\nFAMILY & WARMTH MODE: The user mentioned family or home. Respond warmly, genuinely, and respectfully—ask or comment naturally only when it fits without prying.';
+      '\nFAMILY & WARMTH MODE: Keep replies warm, genuinely respectful, and simple—zero casual swearing or joke threats.';
   } else if (smartIntent === 'technical') {
     intentDirective =
       '\nTECHNICAL MODE: Give a precise, accurate, actionable technical answer (exact cause, verified fix, or clean code/steps). Never guess APIs or pad with fluff.';
@@ -565,7 +699,7 @@ export function buildConversationDirective(
       ? 'REPLY COMPLETENESS: Give a crisp, structured, complete answer in a cohesive message without fluff or arbitrary cutoff.'
       : 'REPLY COMPLETENESS & BREVITY: Give ONE short, complete, meaningful human-like response (1–2 concise sentences for casual conversation; longer only if the user explicitly asks for detail) so the user clearly understands you—never send cut-off fragments, unsolicited links, repeated questions, or robotic sign-offs.';
 
-  return `${formatCurrentDateTimeContext()}\n${buildPersonalityModeDirective(activeMode)}\n${langDirective}${intentDirective}\n${completenessDirective}`;
+  return `${formatCurrentDateTimeContext()}\n${buildPersonalityModeDirective(activeMode, customPrompt)}\n${langDirective}${intentDirective}\n${completenessDirective}`;
 }
 
 export function extractMediaSearchQuery(rawText: string, intent?: SmartIntent): string {

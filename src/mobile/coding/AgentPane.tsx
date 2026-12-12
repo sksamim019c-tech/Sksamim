@@ -25,6 +25,7 @@ import type { LiveState } from '../../lib/audio';
 import {
   AGENT_THEMES,
   buildAgentStarterSuggestions,
+  getAgentCssVariables,
   getAgentTheme,
   type AgentThemeSpec,
 } from './agentThemes';
@@ -126,6 +127,26 @@ export function computeLineDiffMarks(
     removedCount: prevLines.filter((l) => l.trim() && !currSet.has(l.trim())).length,
     removedPreview,
   };
+}
+
+/**
+ * Returns the 1-based line number of the first changed/added line when editing an existing file,
+ * so the viewport can jump directly to the edited region instead of blindly scrolling to the bottom.
+ */
+export function findChangedFocusLine(
+  previousContent: string | undefined,
+  currentContent: string,
+): number | null {
+  if (previousContent === undefined || previousContent === null) return null;
+  const prevLines = previousContent.split('\n');
+  const currLines = String(currentContent || '').split('\n');
+  const maxLen = Math.max(prevLines.length, currLines.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if ((prevLines[i] ?? '') !== (currLines[i] ?? '')) {
+      return Math.min(currLines.length, i + 1);
+    }
+  }
+  return null;
 }
 
 export function resolveActivePipelineStep(
@@ -410,6 +431,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [linkComposerOpen, setLinkComposerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [previewThemeId, setPreviewThemeId] = useState<AgentThemeId | null>(null);
   const [linkUrlInput, setLinkUrlInput] = useState('');
   const [linkMode, setLinkMode] = useState<'button' | 'reference'>('button');
   const [apiKeyDraft, setApiKeyDraft] = useState('');
@@ -419,6 +441,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [viewportHeightPx, setViewportHeightPx] = useState(420);
   const [fileSwitchBanner, setFileSwitchBanner] = useState<string | null>(null);
   const [flashLineStartIdx, setFlashLineStartIdx] = useState<number>(0);
+  const [forceShowProfileStep, setForceShowProfileStep] = useState(false);
 
   // Page Visibility + prefers-reduced-motion pause gates for GPU animations
   const [docHidden, setDocHidden] = useState(() =>
@@ -552,14 +575,35 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     () => computeLineDiffMarks(previousFileContent, codeLines),
     [codeLines, previousFileContent],
   );
+  const focusLineNumber = useMemo(
+    () => findChangedFocusLine(previousFileContent, displayedCode),
+    [displayedCode, previousFileContent],
+  );
+  const addedLineCount = useMemo(
+    () => diffInfo.lineMarks.filter((m) => m === 'added').length,
+    [diffInfo.lineMarks],
+  );
+  const isSmallTargetedEdit = Boolean(
+    previousFileContent &&
+      focusLineNumber !== null &&
+      codeLines.length > 24 &&
+      addedLineCount > 0 &&
+      addedLineCount <= Math.max(12, Math.floor(codeLines.length * 0.35)),
+  );
 
-  // Auto-follow scroll to bottom as code streams
+  // Smart auto-follow scroll: track active writing tail or jump straight to targeted edit line
   useEffect(() => {
     const el = codeViewportRef.current;
     if (!el || !autoFollowScroll || !showActiveCode) return;
-    el.scrollTop = el.scrollHeight;
-    setScrollTopPx(el.scrollTop);
-  }, [totalLines, displayedPath, autoFollowScroll, showActiveCode]);
+    if (isSmallTargetedEdit && focusLineNumber && !isStreamingCode) {
+      const targetTop = Math.max(0, (focusLineNumber - 4) * VIRTUAL_LINE_HEIGHT_PX);
+      el.scrollTop = targetTop;
+      setScrollTopPx(el.scrollTop);
+    } else {
+      el.scrollTop = el.scrollHeight;
+      setScrollTopPx(el.scrollTop);
+    }
+  }, [totalLines, displayedPath, autoFollowScroll, showActiveCode, isSmallTargetedEdit, focusLineNumber, isStreamingCode]);
 
   const handleCodeScroll = () => {
     const el = codeViewportRef.current;
@@ -731,12 +775,18 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       ? 1 + Math.min(0.28, Math.max(0.05, voiceLevel * 0.3))
       : 1;
 
+  const rootCssVars = useMemo(
+    () => getAgentCssVariables(theme) as React.CSSProperties,
+    [theme],
+  );
+
   return (
     <div
       aria-label="AI Agent Code Workspace"
       data-agent-theme={theme.id}
       data-agent-paused={animationsPaused ? 'true' : 'false'}
       data-agent-eco={ecoMode ? 'true' : 'false'}
+      style={rootCssVars}
       className={`relative flex h-full min-h-0 flex-col font-sans ${theme.bgSurface} ${theme.textPrimary}`}
     >
       {/* Glass Header: Animated AI Orb · Clickable Filename · Live Lines · Preview Chip · Palette Chip */}
@@ -800,7 +850,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             <button
               type="button"
               onClick={onStopSpeaking}
-              className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 cursor-pointer"
+              className="rounded-2xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-medium text-amber-300 cursor-pointer"
             >
               Mute AI
             </button>
@@ -809,97 +859,146 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             type="button"
             onClick={onOpenPreview}
             title="Open live website Preview"
-            className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium cursor-pointer ${theme.chipActiveClass}`}
+            className={`inline-flex h-7 items-center gap-1 rounded-2xl border px-2.5 text-[11px] font-medium cursor-pointer ${theme.chipActiveClass}`}
           >
             <Eye size={12} />
             <span>Preview</span>
           </button>
           <button
             type="button"
-            onClick={() => setPaletteOpen((v) => !v)}
+            onClick={() => {
+              setPreviewThemeId(theme.id);
+              setPaletteOpen((v) => !v);
+            }}
             aria-label="Choose Agent theme"
             aria-expanded={paletteOpen}
             title="Agent theme palette"
-            className={`inline-flex h-7 items-center gap-1 rounded-xl border ${theme.borderClass} px-2 text-[11px] font-medium cursor-pointer hover:opacity-90`}
+            style={{
+              background: `radial-gradient(circle at 30% 30%, ${theme.secondaryHex}, ${theme.accentHex})`,
+              boxShadow: animationsPaused ? 'none' : theme.glowShadow,
+            }}
+            className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/35 cursor-pointer transition-transform hover:scale-105"
           >
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: theme.swatchHex }}
-            />
-            <Palette size={12} className={theme.accentText} />
+            <span className="h-2.5 w-2.5 rounded-full bg-black/25 border border-white/60" />
           </button>
         </div>
 
-        {/* Palette Popover (7 Themes + Eco Motion) */}
+        {/* Palette Bottom Sheet (7 Themes + Live Mini Preview + Eco Motion) */}
         {paletteOpen && (
-          <div
-            role="dialog"
-            aria-label="Agent Theme Selector"
-            className={`absolute right-2 top-10 z-40 w-56 rounded-2xl border ${theme.borderClass} ${
-              theme.isDark ? 'bg-[#090f1e]/98 text-slate-100' : 'bg-white/98 text-slate-900'
-            } p-2.5 shadow-2xl backdrop-blur-xl space-y-2`}
-          >
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-semibold">Agent Themes</span>
-              <button
-                type="button"
-                onClick={() => setPaletteOpen(false)}
-                aria-label="Close palette"
-                className="text-slate-400 hover:text-cyan-400 cursor-pointer"
-              >
-                <X size={13} />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 gap-1">
-              {AGENT_THEMES.map((item) => {
-                const selected = item.id === theme.id;
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-xs">
+            <button
+              type="button"
+              aria-label="Dismiss theme selector"
+              onClick={() => setPaletteOpen(false)}
+              className="absolute inset-0 cursor-default"
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Agent Theme Selector"
+              className={`relative z-10 w-full max-w-lg rounded-t-2xl rounded-b-none sm:rounded-2xl sm:mb-4 border ${theme.borderClass} ${
+                theme.isDark ? 'bg-[#090f1e] text-slate-100' : 'bg-white text-slate-900'
+              } p-4 shadow-2xl space-y-3 max-h-[82vh] overflow-y-auto`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Palette size={15} className={theme.accentText} />
+                  <span className="text-sm font-semibold">Agent Appearance</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(false)}
+                  aria-label="Close palette"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-2xl border border-white/15 text-slate-400 hover:text-cyan-400 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              {/* Live Mini Preview Card */}
+              {(() => {
+                const liveTheme = getAgentTheme(previewThemeId || theme.id);
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectAgentTheme(item.id);
-                      setPaletteOpen(false);
-                    }}
-                    className={`flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-medium cursor-pointer border ${
-                      selected
-                        ? theme.chipActiveClass
-                        : 'border-transparent hover:bg-white/5'
-                    }`}
+                  <div
+                    aria-label="Live theme mini preview"
+                    className={`rounded-2xl border ${liveTheme.borderClass} ${liveTheme.bgCode} ${liveTheme.textPrimary} overflow-hidden shadow-inner`}
                   >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className="h-3 w-3 rounded-full border border-white/25"
-                        style={{ backgroundColor: item.swatchHex }}
-                      />
-                      <span>{item.label}</span>
-                    </span>
-                    {selected && <CheckCircle2 size={12} />}
-                  </button>
+                    <div className={`flex items-center justify-between border-b ${liveTheme.borderClass} ${liveTheme.bgHeader} px-3 py-1.5 text-[10px]`}>
+                      <span className="flex items-center gap-1.5 font-mono font-semibold">
+                        <span
+                          className={`inline-block h-2.5 w-2.5 rounded-full bg-gradient-to-tr ${liveTheme.orbGradient}`}
+                          style={{ boxShadow: liveTheme.glowShadow }}
+                        />
+                        <span className={liveTheme.accentText}>index.html</span>
+                      </span>
+                      <span className={liveTheme.textMuted}>{liveTheme.label}</span>
+                    </div>
+                    <div className="px-3 py-2 font-mono text-[10px] leading-4 space-y-0.5">
+                      <div className={liveTheme.textMuted}>1  &lt;section class="hero"&gt;</div>
+                      <div className={`${liveTheme.diffAddBg} px-1 rounded-xs`}>
+                        2    &lt;h1&gt;Live Preview Ready&lt;/h1&gt;
+                        <span className={`ml-1 inline-block h-2.5 w-1 align-middle ${liveTheme.cursorColor}`} />
+                      </div>
+                      <div className={liveTheme.textMuted}>3  &lt;/section&gt;</div>
+                    </div>
+                  </div>
                 );
-              })}
+              })()}
+
+              <div className="grid grid-cols-2 gap-2">
+                {AGENT_THEMES.map((item) => {
+                  const selected = item.id === theme.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => setPreviewThemeId(item.id)}
+                      onFocus={() => setPreviewThemeId(item.id)}
+                      onClick={() => {
+                        onSelectAgentTheme(item.id);
+                        setPaletteOpen(false);
+                      }}
+                      className={`flex items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium cursor-pointer border ${
+                        selected
+                          ? item.chipActiveClass
+                          : `${theme.borderClass} bg-white/[0.03] hover:bg-white/[0.07]`
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/30"
+                          style={{ backgroundColor: item.swatchHex }}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {selected && <CheckCircle2 size={13} className="shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {onToggleEcoMode && (
+                <label className={`flex items-center justify-between rounded-2xl border ${theme.borderClass} bg-white/[0.03] px-3 py-2 text-xs cursor-pointer`}>
+                  <span>Eco battery (pause FX)</span>
+                  <input
+                    type="checkbox"
+                    checked={ecoMode}
+                    onChange={(e) => onToggleEcoMode(e.target.checked)}
+                    className="accent-cyan-500 h-4 w-4"
+                  />
+                </label>
+              )}
             </div>
-            {onToggleEcoMode && (
-              <label className="flex items-center justify-between border-t border-white/10 pt-2 px-1 text-[11px] cursor-pointer">
-                <span>Eco battery (pause FX)</span>
-                <input
-                  type="checkbox"
-                  checked={ecoMode}
-                  onChange={(e) => onToggleEcoMode(e.target.checked)}
-                  className="accent-cyan-500"
-                />
-              </label>
-            )}
           </div>
         )}
       </div>
 
-      {/* Live "On Call" Stage Inside Agent: Timer · Dual Waveforms · Mute · End · One-time "Only My Voice" Step */}
+      {/* Unified Slim "On Call" Bar Inside Agent: Timer · Dual Waveforms · Mute · Voice Lock Menu · End */}
       {callState !== 'disconnected' && (
         <div
           className={`border-b ${theme.borderClass} ${
             theme.isDark ? 'bg-[#081224]/95' : 'bg-sky-50/95'
-          } px-3 py-2 space-y-2 shrink-0 backdrop-blur-md`}
+          } px-3 py-1.5 space-y-1.5 shrink-0 backdrop-blur-md`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -931,7 +1030,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   onClick={onToggleCallMute}
                   aria-label={callMicMuted ? 'Unmute call mic' : 'Mute call mic'}
                   aria-pressed={callMicMuted}
-                  className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2 text-[11px] font-medium cursor-pointer ${
+                  className={`inline-flex h-7 items-center gap-1 rounded-2xl border px-2 text-[11px] font-medium cursor-pointer ${
                     callMicMuted
                       ? 'border-amber-500/60 bg-amber-500/20 text-amber-300'
                       : `${theme.borderClass} bg-white/5`
@@ -943,9 +1042,25 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               )}
               <button
                 type="button"
+                onClick={() => {
+                  setForceShowProfileStep((v) => !v);
+                  setProfileDismissed(false);
+                }}
+                title={speakerProfile ? 'Recalibrate Save My Voice' : 'Save My Voice (Only My Voice)'}
+                aria-label="Voice profile options"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-2xl border cursor-pointer ${
+                  speakerProfile
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : `${theme.borderClass} bg-white/5`
+                }`}
+              >
+                <ShieldCheck size={12} />
+              </button>
+              <button
+                type="button"
                 onClick={onToggleCall}
                 aria-label="End live call"
-                className="inline-flex h-7 items-center gap-1 rounded-xl bg-rose-600 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+                className="inline-flex h-7 items-center gap-1 rounded-2xl bg-rose-600 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
               >
                 <PhoneOff size={12} />
                 <span>End</span>
@@ -953,15 +1068,17 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             </div>
           </div>
 
-          {/* One-Time 10s "Only My Voice" On-Device Profile Calibration Step (strictly inside call) */}
-          {!speakerProfile && !profileDismissed && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+          {/* Compact Dismissible "Save My Voice" Chip (reopenable anytime via call bar icon) */}
+          {((!speakerProfile && !profileDismissed) || forceShowProfileStep) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px]">
               <div className="flex items-center gap-1.5 min-w-0">
                 <ShieldCheck size={13} className="text-emerald-400 shrink-0" />
                 <span className="truncate">
                   {calibratingVoice
-                    ? `Speak normally for ${calibrationSecondsLeft}s — stored strictly on this device`
-                    : 'Optional: save a 10s on-device voice profile so only your voice controls edits'}
+                    ? `Speak normally for ${calibrationSecondsLeft}s — stored on-device`
+                    : speakerProfile
+                      ? 'Voice locked on-device · tap to recalibrate'
+                      : 'Lock edits to your voice only (10s, on-device)'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -973,16 +1090,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setCalibratingVoice(true)}
-                      className="rounded-xl bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                      onClick={() => {
+                        setForceShowProfileStep(true);
+                        setCalibratingVoice(true);
+                      }}
+                      className="rounded-2xl bg-emerald-600 px-2.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
                     >
-                      Save My Voice (10s)
+                      {speakerProfile ? 'Recalibrate' : 'Save My Voice'}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         setVoiceProfileOnboardingDismissed(true);
                         setProfileDismissed(true);
+                        setForceShowProfileStep(false);
                       }}
                       aria-label="Skip voice profile"
                       className="text-slate-400 hover:text-white cursor-pointer"
@@ -1006,7 +1127,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               return (
                 <span
                   key={step}
-                  className={`rounded-xl border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-opacity ${
+                  className={`rounded-2xl border px-2.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-opacity ${
                     isCurrent
                       ? `${theme.chipActiveClass} ${!animationsPaused ? 'agent-step-chip-active' : ''}`
                       : 'border-white/10 opacity-45'
@@ -1023,6 +1144,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               style={{ backgroundColor: theme.accentHex }}
             />
           </div>
+        </div>
+      )}
+
+      {/* 1 Concise Live Status Strip above Code Viewport when code is active */}
+      {showActiveCode && totalLines > 0 && (
+        <div className={`flex items-center justify-between gap-2 border-b ${theme.borderClass} px-3 py-1 font-mono text-[10px] ${theme.textMuted} shrink-0`}>
+          <span className="truncate">
+            {isStreamingCode
+              ? `Writing ${displayedPath} · line ${totalLines}`
+              : isSmallTargetedEdit && focusLineNumber
+                ? `Updated ${displayedPath} · line ${focusLineNumber}`
+                : `${effectiveStatus} · ${displayedPath}`}
+          </span>
+          <span className="shrink-0 tabular-nums">{totalLines} lines</span>
         </div>
       )}
 
@@ -1232,12 +1367,12 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 placeholder={pendingApiKeyRequest.placeholder}
                 aria-label={pendingApiKeyRequest.label}
                 autoComplete="off"
-                className="flex-1 min-w-0 h-9 rounded-xl border border-amber-500/40 bg-[#0b1222] px-2.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                className="flex-1 min-w-0 h-9 rounded-2xl border border-amber-500/40 bg-[#0b1222] px-2.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
               />
               <button
                 type="submit"
                 disabled={!apiKeyDraft.trim() || savingApiKey}
-                className="inline-flex h-9 items-center gap-1 rounded-xl bg-cyan-600 px-3 text-xs font-semibold text-white disabled:opacity-45 cursor-pointer shrink-0"
+                className="inline-flex h-9 items-center gap-1 rounded-2xl bg-cyan-600 px-3 text-xs font-semibold text-white disabled:opacity-45 cursor-pointer shrink-0"
               >
                 <ShieldCheck size={13} />
                 <span>{savingApiKey ? 'Saving' : 'Save key'}</span>
@@ -1246,7 +1381,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 type="button"
                 onClick={onDismissApiKeyRequest}
                 aria-label="Skip API key"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 text-slate-400 hover:text-white cursor-pointer shrink-0"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-2xl border border-white/15 text-slate-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X size={13} />
               </button>
@@ -1267,7 +1402,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           {referenceImages.map((img) => (
             <div
               key={img.id}
-              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-white/5 pr-1.5 overflow-hidden shrink-0"
+              className="flex items-center gap-1.5 rounded-2xl border border-cyan-500/35 bg-white/5 pr-1.5 overflow-hidden shrink-0"
             >
               <img src={img.dataUrl} alt={img.name} className="h-7 w-7 object-cover" />
               <span className="max-w-[96px] truncate text-[10px] font-mono">
@@ -1286,7 +1421,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           {attachedLinks.map((lnk) => (
             <div
               key={lnk.id}
-              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-white/5 px-2 py-1 shrink-0"
+              className="flex items-center gap-1.5 rounded-2xl border border-cyan-500/35 bg-white/5 px-2.5 py-1 shrink-0"
             >
               <Link2 size={11} className={theme.accentText} />
               <span className="max-w-[140px] truncate text-[10px] font-mono">

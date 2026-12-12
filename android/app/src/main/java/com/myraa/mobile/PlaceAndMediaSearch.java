@@ -1,9 +1,14 @@
 package com.myraa.mobile;
 
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Environment;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -13,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -69,6 +75,54 @@ public final class PlaceAndMediaSearch {
     }
   }
 
+  public static final class VideoSearchOutcome {
+    public final boolean isDirectVideo;
+    public final File localMp4File;
+    public final String youtubeUrl;
+    public final String title;
+    public final String source;
+    public final String clipPageUrl;
+    public final String missingKeyNote;
+    public final String dedupItemKey;
+
+    public VideoSearchOutcome(
+        boolean isDirectVideo,
+        File localMp4File,
+        String youtubeUrl,
+        String title,
+        String source,
+        String clipPageUrl,
+        String missingKeyNote,
+        String dedupItemKey) {
+      this.isDirectVideo = isDirectVideo;
+      this.localMp4File = localMp4File;
+      this.youtubeUrl = youtubeUrl == null ? "" : youtubeUrl.trim();
+      this.title = title == null ? "" : title.trim();
+      this.source = source == null ? "" : source.trim();
+      this.clipPageUrl = clipPageUrl == null ? "" : clipPageUrl.trim();
+      this.missingKeyNote = missingKeyNote == null ? "" : missingKeyNote.trim();
+      this.dedupItemKey = dedupItemKey == null ? "" : dedupItemKey.trim();
+    }
+
+    public String formatLogNote() {
+      StringBuilder sb = new StringBuilder();
+      if (!title.isEmpty() || !source.isEmpty()) {
+        sb.append("Video sent: ").append(title.isEmpty() ? "clip" : title).append(", ").append(source.isEmpty() ? "YouTube" : source);
+      }
+      if (!missingKeyNote.isEmpty()) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(missingKeyNote);
+      }
+      return sb.toString();
+    }
+  }
+
+  private static final String KEY_SENT_VIDEOS_JSON = "wa_sent_videos_v1";
+  private static final long VIDEO_DEDUPE_TTL_MS = 30L * 24L * 60L * 60L * 1000L;
+  private static final long MAX_WHATSAPP_MP4_BYTES = 16L * 1024L * 1024L;
+  private static final int MAX_CLIP_DURATION_SEC = 60;
+  private static final Object VIDEO_DEDUPE_LOCK = new Object();
+
   private PlaceAndMediaSearch() {}
 
   public static boolean wantsMultiplePlaceOptions(String text) {
@@ -78,6 +132,7 @@ public final class PlaceAndMediaSearch {
   }
 
   public static PlaceSearchOutcome searchVerifiedPlaces(SharedPreferences prefs, String rawQuery) {
+    long deadlineMs = System.currentTimeMillis() + 7800L;
     String query = cleanPlaceSearchQuery(rawQuery);
     if (query.isEmpty()) query = "good restaurant";
     int desiredCount = wantsMultiplePlaceOptions(rawQuery) ? 3 : 1;
@@ -85,7 +140,7 @@ public final class PlaceAndMediaSearch {
     String missingNote = "";
     String placesKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_GOOGLE_PLACES);
     if (!placesKey.isEmpty()) {
-      List<PlaceResult> googlePlaces = queryGooglePlaces(placesKey, query);
+      List<PlaceResult> googlePlaces = queryGooglePlaces(placesKey, query, deadlineMs);
       if (!googlePlaces.isEmpty()) {
         KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_GOOGLE_PLACES, false);
         return new PlaceSearchOutcome(rankAndLimitPlaces(googlePlaces, desiredCount), "", "");
@@ -96,25 +151,27 @@ public final class PlaceAndMediaSearch {
     }
 
     String fsqKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_FOURSQUARE);
-    if (!fsqKey.isEmpty()) {
-      List<PlaceResult> fsqPlaces = queryFoursquarePlaces(fsqKey, query);
+    if (!fsqKey.isEmpty() && System.currentTimeMillis() < deadlineMs) {
+      List<PlaceResult> fsqPlaces = queryFoursquarePlaces(fsqKey, query, deadlineMs);
       if (!fsqPlaces.isEmpty()) {
         KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_FOURSQUARE, false);
         return new PlaceSearchOutcome(rankAndLimitPlaces(fsqPlaces, desiredCount), missingNote.isEmpty() ? "" : KeyVault.SERVICE_GOOGLE_PLACES, missingNote);
       }
-    } else {
+    } else if (fsqKey.isEmpty()) {
       KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_FOURSQUARE, true);
       if (missingNote.isEmpty()) missingNote = "key missing: " + KeyVault.SERVICE_FOURSQUARE;
     }
 
     // Real open-data fallback: OpenStreetMap Nominatim returns real existing venues & verified coordinates for Google Maps links.
-    List<PlaceResult> osmPlaces = queryNominatimPlaces(query);
-    if (!osmPlaces.isEmpty()) {
-      return new PlaceSearchOutcome(
-        rankAndLimitPlaces(osmPlaces, desiredCount),
-        placesKey.isEmpty() ? KeyVault.SERVICE_GOOGLE_PLACES : "",
-        missingNote
-      );
+    if (System.currentTimeMillis() < deadlineMs + 1500L) {
+      List<PlaceResult> osmPlaces = queryNominatimPlaces(query);
+      if (!osmPlaces.isEmpty()) {
+        return new PlaceSearchOutcome(
+          rankAndLimitPlaces(osmPlaces, desiredCount),
+          placesKey.isEmpty() ? KeyVault.SERVICE_GOOGLE_PLACES : "",
+          missingNote
+        );
+      }
     }
 
     return new PlaceSearchOutcome(
@@ -139,6 +196,558 @@ public final class PlaceAndMediaSearch {
     return AutoReplyBrain.searchYouTubeVerified(query);
   }
 
+  public static boolean isDirectFunnyClipRequest(String smartIntent, String query, String rawText) {
+    if ("song".equals(smartIntent)) return false;
+    String combined = ((query == null ? "" : query) + " " + (rawText == null ? "" : rawText)).toLowerCase(Locale.ROOT);
+    if (combined.matches(".*\\b(song|songs|gaana|gana|music|lyrics|trailer|teaser|scene|movie|film|tutorial|course|lecture|lesson|guide|how\\s+to|episode|full\\s+video|documentary|podcast|interview|highlights|news|review|recipe|youtube|yt\\s+link)\\b.*")) {
+      return false;
+    }
+    return combined.matches(".*\\b(funny|comedy|meme|memes|gif|gifs|laugh|lol|haha|joke|jokes|prank|fail|cute|cat|dog|reaction|clip|clips|short|reel|reels|mazedaar|hasi|hasane|moja|mojar)\\b.*")
+      || combined.matches(".*(?:send|bhejo|bhej|pathao|show|give)\\s+(?:me\\s+)?(?:a\\s+)?(?:video|clip|ek\\s+video|ekta\\s+video).*");
+  }
+
+  public static VideoSearchOutcome resolveVideoForReply(
+      Context context,
+      SharedPreferences prefs,
+      String recipientRaw,
+      String smartIntent,
+      String queryRaw,
+      String rawIncoming) {
+    long deadlineMs = System.currentTimeMillis() + 4500L;
+    cleanupStaleCachedVideos(context);
+    String query = (queryRaw == null || queryRaw.trim().isEmpty()) ? "funny meme clip" : queryRaw.trim();
+    String recipientNorm = AutoReplyBrain.extractNormalizedPhoneLast10(recipientRaw);
+    if (recipientNorm.isEmpty()) recipientNorm = recipientRaw == null ? "" : recipientRaw.trim().toLowerCase(Locale.ROOT);
+    StringBuilder missingNotes = new StringBuilder();
+
+    boolean wantDirectClip = context != null && isDirectFunnyClipRequest(smartIntent, query, rawIncoming);
+    if (wantDirectClip) {
+      // 1. User-curated Movies/DarkMask Videos folder (never read non-DarkMask gallery folders).
+      VideoSearchOutcome localMatch = searchLocalDarkMaskVideoFolder(context, prefs, recipientNorm, query);
+      if (localMatch != null) {
+        markVideoSentForRecipient(prefs, recipientNorm, localMatch.dedupItemKey);
+        return localMatch;
+      }
+
+      // 2. GIPHY MP4 clip.
+      String giphyKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_GIPHY);
+      if (!giphyKey.isEmpty() && System.currentTimeMillis() < deadlineMs) {
+        VideoSearchOutcome giphyRes = queryGiphyMp4Clip(context, prefs, recipientNorm, giphyKey, query);
+        if (giphyRes != null) {
+          KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_GIPHY, false);
+          markVideoSentForRecipient(prefs, recipientNorm, giphyRes.dedupItemKey);
+          return giphyRes;
+        }
+      } else if (giphyKey.isEmpty()) {
+        KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_GIPHY, true);
+        appendNote(missingNotes, "key missing: " + KeyVault.SERVICE_GIPHY);
+      }
+
+      // 3. Tenor MP4 clip.
+      String tenorKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_TENOR);
+      if (!tenorKey.isEmpty() && System.currentTimeMillis() < deadlineMs) {
+        VideoSearchOutcome tenorRes = queryTenorMp4Clip(context, prefs, recipientNorm, tenorKey, query);
+        if (tenorRes != null) {
+          KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_TENOR, false);
+          markVideoSentForRecipient(prefs, recipientNorm, tenorRes.dedupItemKey);
+          return tenorRes;
+        }
+      } else if (tenorKey.isEmpty()) {
+        KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_TENOR, true);
+        appendNote(missingNotes, "key missing: " + KeyVault.SERVICE_TENOR);
+      }
+
+      // 4. Pexels Video MP4 (<= 60s, <= 16MB).
+      String pexelsKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_PEXELS);
+      if (!pexelsKey.isEmpty() && System.currentTimeMillis() < deadlineMs) {
+        VideoSearchOutcome pexelsRes = queryPexelsMp4Clip(context, prefs, recipientNorm, pexelsKey, query);
+        if (pexelsRes != null) {
+          KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_PEXELS, false);
+          markVideoSentForRecipient(prefs, recipientNorm, pexelsRes.dedupItemKey);
+          return pexelsRes;
+        }
+      }
+
+      // 5. Pixabay Video MP4 (safeSearch, <= 60s, <= 16MB).
+      String pixabayKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_PIXABAY);
+      if (!pixabayKey.isEmpty() && System.currentTimeMillis() < deadlineMs) {
+        VideoSearchOutcome pixabayRes = queryPixabayMp4Clip(context, prefs, recipientNorm, pixabayKey, query);
+        if (pixabayRes != null) {
+          KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_PIXABAY, false);
+          markVideoSentForRecipient(prefs, recipientNorm, pixabayRes.dedupItemKey);
+          return pixabayRes;
+        }
+      }
+    }
+
+    // YouTube Data API v3 (safeSearch=strict) link + title ONLY (never rip/download YouTube videos).
+    String ytKey = readSafeNamedSecret(prefs, KeyVault.SERVICE_YOUTUBE_DATA);
+    AutoReplyBrain.VerifiedYouTubeResult yt = null;
+    if (!ytKey.isEmpty()) {
+      yt = queryYouTubeDataApiV3Unseen(prefs, recipientNorm, ytKey, query);
+      if (yt != null && yt.verified) {
+        KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_YOUTUBE_DATA, false);
+      }
+    } else {
+      KeyVault.setServiceNeeded(prefs, KeyVault.SERVICE_YOUTUBE_DATA, true);
+      if (!wantDirectClip) {
+        appendNote(missingNotes, "key missing: " + KeyVault.SERVICE_YOUTUBE_DATA);
+      }
+    }
+    if (yt == null || !yt.verified) {
+      yt = AutoReplyBrain.searchYouTubeVerified(query);
+    }
+    if (yt != null && yt.verified) {
+      markVideoSentForRecipient(prefs, recipientNorm, yt.url);
+    }
+    String title = yt != null && !yt.title.isEmpty() ? yt.title : query;
+    String url = yt != null ? yt.url : ("https://www.youtube.com/results?search_query=" + urlEncode(query));
+    return new VideoSearchOutcome(
+      false,
+      null,
+      url,
+      title,
+      yt != null && yt.verified ? "YouTube" : "YouTube search",
+      url,
+      missingNotes.toString(),
+      url
+    );
+  }
+
+  private static void appendNote(StringBuilder sb, String note) {
+    if (note == null || note.trim().isEmpty()) return;
+    if (sb.length() > 0) sb.append(" · ");
+    sb.append(note.trim());
+  }
+
+  private static void cleanupStaleCachedVideos(Context context) {
+    if (context == null) return;
+    try {
+      File dir = MediaShareProvider.getVideoCacheDir(context);
+      File[] files = dir.listFiles();
+      if (files == null) return;
+      long cutoff = System.currentTimeMillis() - 10L * 60L * 1000L;
+      for (int i = 0; i < files.length; i++) {
+        File f = files[i];
+        if (f != null && f.isFile() && f.lastModified() < cutoff) {
+          f.delete();
+        }
+      }
+    } catch (Exception ignored) {}
+  }
+
+  public static File getDarkMaskVideosDirectory() {
+    File moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
+    File dmDir = new File(moviesDir, "DarkMask Videos");
+    if (!dmDir.exists()) {
+      dmDir.mkdirs();
+    }
+    return dmDir;
+  }
+
+  private static VideoSearchOutcome searchLocalDarkMaskVideoFolder(
+      Context context,
+      SharedPreferences prefs,
+      String recipientNorm,
+      String query) {
+    try {
+      File dmDir = getDarkMaskVideosDirectory();
+      File[] files = dmDir.listFiles();
+      if (files == null || files.length == 0) return null;
+      String[] qTokens = query.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+      File bestUnseen = null;
+      int bestScore = -1;
+      for (int i = 0; i < files.length; i++) {
+        File f = files[i];
+        if (f == null || !f.isFile() || f.length() <= 0L || f.length() > MAX_WHATSAPP_MP4_BYTES) continue;
+        String lowerName = f.getName().toLowerCase(Locale.ROOT);
+        if (!lowerName.endsWith(".mp4")) continue;
+        String dedupId = "local:" + f.getName().toLowerCase(Locale.ROOT);
+        if (wasVideoSentRecently(prefs, recipientNorm, dedupId)) continue;
+        int score = 1;
+        for (int t = 0; t < qTokens.length; t++) {
+          String tok = qTokens[t];
+          if (tok.length() >= 3 && lowerName.contains(tok)) score += 10;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestUnseen = f;
+        }
+      }
+      if (bestUnseen == null) return null;
+      File out = new File(MediaShareProvider.getVideoCacheDir(context), "dm_" + System.currentTimeMillis() + ".mp4");
+      try (FileInputStream fis = new FileInputStream(bestUnseen); FileOutputStream fos = new FileOutputStream(out)) {
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = fis.read(buf)) != -1) {
+          fos.write(buf, 0, n);
+        }
+      }
+      if (!out.exists() || out.length() == 0L) return null;
+      String cleanTitle = bestUnseen.getName().replaceAll("(?i)\\.mp4$", "").replace('_', ' ').trim();
+      return new VideoSearchOutcome(
+        true,
+        out,
+        "",
+        cleanTitle.isEmpty() ? "DarkMask clip" : cleanTitle,
+        "Movies/DarkMask Videos",
+        "",
+        "",
+        "local:" + bestUnseen.getName().toLowerCase(Locale.ROOT)
+      );
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  private static VideoSearchOutcome queryGiphyMp4Clip(
+      Context context,
+      SharedPreferences prefs,
+      String recipientNorm,
+      String apiKey,
+      String query) {
+    HttpsURLConnection conn = null;
+    try {
+      String cleanQ = cleanVideoSearchQuery(query);
+      String endpoint = cleanQ.isEmpty()
+        ? ("https://api.giphy.com/v1/gifs/trending?api_key=" + urlEncode(apiKey) + "&limit=10&rating=pg")
+        : ("https://api.giphy.com/v1/gifs/search?api_key=" + urlEncode(apiKey) + "&q=" + urlEncode(cleanQ) + "&limit=10&rating=pg&lang=en");
+      URL url = new URL(endpoint);
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setConnectTimeout(1500);
+      conn.setReadTimeout(2200);
+      if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+      JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
+      JSONArray data = root.optJSONArray("data");
+      if (data == null) return null;
+      for (int i = 0; i < data.length(); i++) {
+        JSONObject item = data.optJSONObject(i);
+        if (item == null) continue;
+        String id = item.optString("id", "").trim();
+        String dedupId = id.isEmpty() ? item.optString("url", "") : ("giphy:" + id);
+        if (!dedupId.isEmpty() && wasVideoSentRecently(prefs, recipientNorm, dedupId)) continue;
+        JSONObject images = item.optJSONObject("images");
+        if (images == null) continue;
+        JSONObject variant = images.optJSONObject("original");
+        if (variant == null || variant.optString("mp4", "").trim().isEmpty()) {
+          variant = images.optJSONObject("downsized_small");
+        }
+        if (variant == null) continue;
+        String mp4Url = variant.optString("mp4", "").trim();
+        long mp4Size = variant.optLong("mp4_size", 0L);
+        if (mp4Url.isEmpty() || mp4Size > MAX_WHATSAPP_MP4_BYTES) continue;
+        File downloaded = downloadMp4ToCache(context, mp4Url, "giphy_" + (id.isEmpty() ? String.valueOf(i) : id));
+        if (downloaded != null) {
+          String title = item.optString("title", "").trim();
+          String pageUrl = item.optString("url", "").trim();
+          return new VideoSearchOutcome(true, downloaded, pageUrl, title.isEmpty() ? query : title, "GIPHY", pageUrl, "", dedupId);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static VideoSearchOutcome queryTenorMp4Clip(
+      Context context,
+      SharedPreferences prefs,
+      String recipientNorm,
+      String apiKey,
+      String query) {
+    HttpsURLConnection conn = null;
+    try {
+      String cleanQ = cleanVideoSearchQuery(query);
+      if (cleanQ.isEmpty()) cleanQ = "funny comedy";
+      URL url = new URL(
+        "https://tenor.googleapis.com/v2/search?q=" + urlEncode(cleanQ)
+          + "&key=" + urlEncode(apiKey)
+          + "&limit=10&contentfilter=high&media_filter=mp4");
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setConnectTimeout(1500);
+      conn.setReadTimeout(2200);
+      if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+      JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
+      JSONArray results = root.optJSONArray("results");
+      if (results == null) return null;
+      for (int i = 0; i < results.length(); i++) {
+        JSONObject item = results.optJSONObject(i);
+        if (item == null) continue;
+        String id = item.optString("id", "").trim();
+        String dedupId = id.isEmpty() ? item.optString("itemurl", "") : ("tenor:" + id);
+        if (!dedupId.isEmpty() && wasVideoSentRecently(prefs, recipientNorm, dedupId)) continue;
+        JSONObject media = item.optJSONObject("media_formats");
+        if (media == null) continue;
+        JSONObject mp4Obj = media.optJSONObject("mp4");
+        if (mp4Obj == null || mp4Obj.optString("url", "").trim().isEmpty()) {
+          mp4Obj = media.optJSONObject("nanomp4");
+        }
+        if (mp4Obj == null) continue;
+        String mp4Url = mp4Obj.optString("url", "").trim();
+        long size = mp4Obj.optLong("size", 0L);
+        if (mp4Url.isEmpty() || size > MAX_WHATSAPP_MP4_BYTES) continue;
+        File downloaded = downloadMp4ToCache(context, mp4Url, "tenor_" + (id.isEmpty() ? String.valueOf(i) : id));
+        if (downloaded != null) {
+          String title = item.optString("content_description", "").trim();
+          String pageUrl = item.optString("itemurl", "").trim();
+          return new VideoSearchOutcome(true, downloaded, pageUrl, title.isEmpty() ? query : title, "Tenor", pageUrl, "", dedupId);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static VideoSearchOutcome queryPexelsMp4Clip(
+      Context context,
+      SharedPreferences prefs,
+      String recipientNorm,
+      String apiKey,
+      String query) {
+    HttpsURLConnection conn = null;
+    try {
+      String cleanQ = cleanVideoSearchQuery(query);
+      if (cleanQ.isEmpty()) cleanQ = "funny laugh";
+      URL url = new URL("https://api.pexels.com/videos/search?query=" + urlEncode(cleanQ) + "&per_page=8");
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setConnectTimeout(1500);
+      conn.setReadTimeout(2200);
+      conn.setRequestProperty("Authorization", apiKey);
+      if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+      JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
+      JSONArray videos = root.optJSONArray("videos");
+      if (videos == null) return null;
+      for (int i = 0; i < videos.length(); i++) {
+        JSONObject vid = videos.optJSONObject(i);
+        if (vid == null) continue;
+        int dur = vid.optInt("duration", 0);
+        if (dur > MAX_CLIP_DURATION_SEC) continue;
+        String id = String.valueOf(vid.optLong("id", i));
+        String dedupId = "pexels:" + id;
+        if (wasVideoSentRecently(prefs, recipientNorm, dedupId)) continue;
+        JSONArray files = vid.optJSONArray("video_files");
+        if (files == null) continue;
+        String chosenUrl = "";
+        int bestWidth = 0;
+        for (int f = 0; f < files.length(); f++) {
+          JSONObject vf = files.optJSONObject(f);
+          if (vf == null) continue;
+          if (!"video/mp4".equalsIgnoreCase(vf.optString("file_type", ""))) continue;
+          int w = vf.optInt("width", 0);
+          String link = vf.optString("link", "").trim();
+          if (link.isEmpty()) continue;
+          if (chosenUrl.isEmpty() || (w >= 360 && w <= 720 && (bestWidth > 720 || w > bestWidth))) {
+            chosenUrl = link;
+            bestWidth = w;
+          }
+        }
+        if (chosenUrl.isEmpty()) continue;
+        File downloaded = downloadMp4ToCache(context, chosenUrl, "pexels_" + id);
+        if (downloaded != null) {
+          String pageUrl = vid.optString("url", "").trim();
+          return new VideoSearchOutcome(true, downloaded, pageUrl, cleanQ + " clip", "Pexels", pageUrl, "", dedupId);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static VideoSearchOutcome queryPixabayMp4Clip(
+      Context context,
+      SharedPreferences prefs,
+      String recipientNorm,
+      String apiKey,
+      String query) {
+    HttpsURLConnection conn = null;
+    try {
+      String cleanQ = cleanVideoSearchQuery(query);
+      if (cleanQ.isEmpty()) cleanQ = "funny comedy";
+      URL url = new URL("https://pixabay.com/api/videos/?key=" + urlEncode(apiKey) + "&q=" + urlEncode(cleanQ) + "&safesearch=true&per_page=8");
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setConnectTimeout(1500);
+      conn.setReadTimeout(2200);
+      if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+      JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
+      JSONArray hits = root.optJSONArray("hits");
+      if (hits == null) return null;
+      for (int i = 0; i < hits.length(); i++) {
+        JSONObject hit = hits.optJSONObject(i);
+        if (hit == null) continue;
+        int dur = hit.optInt("duration", 0);
+        if (dur > MAX_CLIP_DURATION_SEC) continue;
+        String id = String.valueOf(hit.optLong("id", i));
+        String dedupId = "pixabay:" + id;
+        if (wasVideoSentRecently(prefs, recipientNorm, dedupId)) continue;
+        JSONObject videos = hit.optJSONObject("videos");
+        if (videos == null) continue;
+        JSONObject variant = videos.optJSONObject("medium");
+        if (variant == null || variant.optString("url", "").trim().isEmpty() || variant.optLong("size", 0L) > MAX_WHATSAPP_MP4_BYTES) {
+          variant = videos.optJSONObject("small");
+        }
+        if (variant == null) continue;
+        String mp4Url = variant.optString("url", "").trim();
+        long size = variant.optLong("size", 0L);
+        if (mp4Url.isEmpty() || size > MAX_WHATSAPP_MP4_BYTES) continue;
+        File downloaded = downloadMp4ToCache(context, mp4Url, "pixabay_" + id);
+        if (downloaded != null) {
+          String title = hit.optString("tags", cleanQ).trim();
+          String pageUrl = hit.optString("pageURL", "").trim();
+          return new VideoSearchOutcome(true, downloaded, pageUrl, title.isEmpty() ? cleanQ : title, "Pixabay", pageUrl, "", dedupId);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
+  private static File downloadMp4ToCache(Context context, String mp4Url, String prefix) {
+    if (context == null || mp4Url == null || !mp4Url.startsWith("https://")) return null;
+    HttpsURLConnection conn = null;
+    try {
+      URL url = new URL(mp4Url);
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setInstanceFollowRedirects(true);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(3400);
+      int status = conn.getResponseCode();
+      if (status < 200 || status >= 300) return null;
+      long contentLen = conn.getContentLengthLong();
+      if (contentLen > MAX_WHATSAPP_MP4_BYTES) return null;
+      File out = new File(MediaShareProvider.getVideoCacheDir(context),
+        prefix.replaceAll("[^a-zA-Z0-9_-]", "_") + "_" + (System.currentTimeMillis() % 100000L) + ".mp4");
+      try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(out)) {
+        byte[] buf = new byte[16384];
+        long total = 0L;
+        int n;
+        while ((n = is.read(buf)) != -1) {
+          total += n;
+          if (total > MAX_WHATSAPP_MP4_BYTES) {
+            fos.close();
+            out.delete();
+            return null;
+          }
+          fos.write(buf, 0, n);
+        }
+      }
+      if (!out.exists() || out.length() < 1024L) {
+        if (out.exists()) out.delete();
+        return null;
+      }
+      return out;
+    } catch (Exception ignored) {
+      return null;
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+  }
+
+  private static String cleanVideoSearchQuery(String text) {
+    if (text == null) return "";
+    return text.trim()
+      .replaceAll("(?i)\\b(please|pls|plz|bhai|yaar|bro|dost|ekta|ek|send|bhejo|bhej|bhej\\s+do|pathao|dao|de\\s+do|share|video|clip|clips|status|reel)\\b", " ")
+      .replaceAll("[?!.,\"']+", " ")
+      .replaceAll("\\s+", " ")
+      .trim();
+  }
+
+  private static boolean wasVideoSentRecently(SharedPreferences prefs, String recipientNorm, String itemKey) {
+    if (prefs == null || recipientNorm == null || recipientNorm.isEmpty() || itemKey == null || itemKey.isEmpty()) return false;
+    long now = System.currentTimeMillis();
+    synchronized (VIDEO_DEDUPE_LOCK) {
+      try {
+        String raw = prefs.getString(KEY_SENT_VIDEOS_JSON, "{}");
+        JSONObject obj = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+        long ts = obj.optLong(recipientNorm + "|" + itemKey, 0L);
+        return ts > 0L && (now - ts) < VIDEO_DEDUPE_TTL_MS;
+      } catch (Exception ignored) {
+        return false;
+      }
+    }
+  }
+
+  public static void markVideoSentForRecipient(SharedPreferences prefs, String recipientNorm, String itemKey) {
+    if (prefs == null || recipientNorm == null || recipientNorm.isEmpty() || itemKey == null || itemKey.isEmpty()) return;
+    long now = System.currentTimeMillis();
+    synchronized (VIDEO_DEDUPE_LOCK) {
+      try {
+        String raw = prefs.getString(KEY_SENT_VIDEOS_JSON, "{}");
+        JSONObject obj = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+        JSONObject pruned = new JSONObject();
+        Iterator<String> keys = obj.keys();
+        int count = 0;
+        while (keys.hasNext() && count < 290) {
+          String k = keys.next();
+          long ts = obj.optLong(k, 0L);
+          if (ts > 0L && (now - ts) < VIDEO_DEDUPE_TTL_MS) {
+            pruned.put(k, ts);
+            count++;
+          }
+        }
+        pruned.put(recipientNorm + "|" + itemKey, now);
+        prefs.edit().putString(KEY_SENT_VIDEOS_JSON, pruned.toString()).apply();
+      } catch (Exception ignored) {}
+    }
+  }
+
+  private static AutoReplyBrain.VerifiedYouTubeResult queryYouTubeDataApiV3Unseen(
+      SharedPreferences prefs,
+      String recipientNorm,
+      String apiKey,
+      String query) {
+    HttpsURLConnection conn = null;
+    try {
+      URL url = new URL(
+        "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=6&safeSearch=strict&q="
+          + urlEncode(query)
+          + "&key=" + urlEncode(apiKey)
+      );
+      conn = (HttpsURLConnection) url.openConnection();
+      conn.setInstanceFollowRedirects(false);
+      conn.setRequestMethod("GET");
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2600);
+      conn.setRequestProperty("Accept", "application/json");
+      if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+        JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
+        JSONArray items = root.optJSONArray("items");
+        if (items != null) {
+          AutoReplyBrain.VerifiedYouTubeResult firstValid = null;
+          for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            JSONObject idObj = item.optJSONObject("id");
+            String videoId = idObj == null ? "" : idObj.optString("videoId", "").trim();
+            if (videoId.length() != 11) continue;
+            JSONObject snippet = item.optJSONObject("snippet");
+            String title = snippet == null ? "" : snippet.optString("title", "").trim();
+            String channel = snippet == null ? "" : snippet.optString("channelTitle", "").trim();
+            String watchUrl = "https://www.youtube.com/watch?v=" + videoId;
+            if (!title.isEmpty()) {
+              AutoReplyBrain.VerifiedYouTubeResult candidate = new AutoReplyBrain.VerifiedYouTubeResult(true, watchUrl, title, channel);
+              if (firstValid == null) firstValid = candidate;
+              if (!wasVideoSentRecently(prefs, recipientNorm, watchUrl)) {
+                return candidate;
+              }
+            }
+          }
+          return firstValid;
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (conn != null) conn.disconnect();
+    }
+    return null;
+  }
+
   private static String cleanPlaceSearchQuery(String text) {
     if (text == null) return "";
     String cleaned = text.trim()
@@ -149,9 +758,9 @@ public final class PlaceAndMediaSearch {
     return cleaned.isEmpty() ? text.trim() : cleaned;
   }
 
-  private static List<PlaceResult> queryGooglePlaces(String apiKey, String query) {
+  private static List<PlaceResult> queryGooglePlaces(String apiKey, String query, long deadlineMs) {
     List<PlaceResult> results = queryGooglePlacesNew(apiKey, query);
-    if (!results.isEmpty()) return results;
+    if (!results.isEmpty() || System.currentTimeMillis() >= deadlineMs) return results;
     return queryGooglePlacesLegacy(apiKey, query);
   }
 
@@ -163,8 +772,8 @@ public final class PlaceAndMediaSearch {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(false);
       conn.setRequestMethod("POST");
-      conn.setConnectTimeout(2500);
-      conn.setReadTimeout(4500);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2600);
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "application/json");
       conn.setRequestProperty("X-Goog-Api-Key", apiKey);
@@ -224,8 +833,8 @@ public final class PlaceAndMediaSearch {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(false);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(2500);
-      conn.setReadTimeout(4500);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2600);
       if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
         JSONObject root = new JSONObject(readUpTo(conn.getInputStream(), 262144));
         JSONArray results = root.optJSONArray("results");
@@ -257,12 +866,12 @@ public final class PlaceAndMediaSearch {
     return out;
   }
 
-  private static List<PlaceResult> queryFoursquarePlaces(String apiKey, String query) {
+  private static List<PlaceResult> queryFoursquarePlaces(String apiKey, String query, long deadlineMs) {
     List<PlaceResult> out = new ArrayList<>();
     // Support current Foursquare Service API keys (places-api.foursquare.com + Bearer + version header)
     // as well as legacy v3 keys (api.foursquare.com/v3).
     out = queryFoursquareNew(apiKey, query);
-    if (!out.isEmpty()) return out;
+    if (!out.isEmpty() || System.currentTimeMillis() >= deadlineMs) return out;
     return queryFoursquareLegacyV3(apiKey, query);
   }
 
@@ -274,8 +883,8 @@ public final class PlaceAndMediaSearch {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(false);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(2500);
-      conn.setReadTimeout(4000);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2400);
       conn.setRequestProperty("Accept", "application/json");
       conn.setRequestProperty("Authorization", apiKey.startsWith("Bearer ") ? apiKey : ("Bearer " + apiKey));
       conn.setRequestProperty("X-Places-Api-Version", "2025-06-17");
@@ -297,8 +906,8 @@ public final class PlaceAndMediaSearch {
       conn = (HttpsURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(false);
       conn.setRequestMethod("GET");
-      conn.setConnectTimeout(2500);
-      conn.setReadTimeout(4000);
+      conn.setConnectTimeout(1800);
+      conn.setReadTimeout(2400);
       conn.setRequestProperty("Accept", "application/json");
       conn.setRequestProperty("Authorization", apiKey);
       if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {

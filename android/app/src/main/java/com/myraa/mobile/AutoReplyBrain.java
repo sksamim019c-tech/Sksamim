@@ -47,6 +47,7 @@ public final class AutoReplyBrain {
   public static final String KEY_SMART_MEMORY_ENABLED = "whatsappSmartMemoryEnabled";
   public static final String KEY_ADAPTIVE_TONE_ENABLED = "whatsappAdaptiveToneEnabled";
   public static final String KEY_PERSONALITY_MODE = "personalityMode";
+  public static final String KEY_PERSONALITY_CUSTOM_PROMPT = "personalityCustomPrompt";
   public static final String KEY_REPLY_SPEED = "whatsappReplySpeed";
   public static final String KEY_REPLY_LENGTH = "whatsappReplyLength";
   public static final String KEY_HUMOR_LEVEL = "whatsappHumorLevel";
@@ -164,6 +165,11 @@ public final class AutoReplyBrain {
     String prevIncomingNormalized = "";
     String prevDetectedLang = "";
     String lastStarterPhrase = "";
+    volatile String lastRuleMatchNote = "";
+    volatile String lastSafetyNote = "";
+    volatile java.io.File lastVideoFile = null;
+    volatile String lastVideoFallbackUrl = "";
+    volatile String lastVideoLogNote = "";
     final List<String> recentReplies = new ArrayList<>();
     final List<Boolean> recentQuestionFlags = new ArrayList<>();
   }
@@ -183,6 +189,7 @@ public final class AutoReplyBrain {
   private static final Map<String, Long> RECENT_SKIP_LOGS = new ConcurrentHashMap<>();
   private static final Map<String, List<Long>> UNKNOWN_FLOOD_TIMES = new ConcurrentHashMap<>();
   private static final Map<String, Boolean> SAVED_CONTACT_CACHE = new ConcurrentHashMap<>();
+  private static final Map<String, List<String>> CONTACT_ALIAS_CACHE = new ConcurrentHashMap<>();
   private static final class RecentMediaPayload {
     final String base64;
     final String mimeType;
@@ -394,6 +401,12 @@ public final class AutoReplyBrain {
     return GeminiAccess.normalizePersonalityMode(prefs.getString(KEY_PERSONALITY_MODE, DEFAULT_AUTOREPLY_TONE));
   }
 
+  public static String getPersonalityCustomPrompt(SharedPreferences prefs) {
+    if (prefs == null) return "";
+    String val = prefs.getString(KEY_PERSONALITY_CUSTOM_PROMPT, "");
+    return val == null ? "" : val.trim();
+  }
+
   public static int getContactMemoryCount(SharedPreferences prefs) {
     if (prefs == null) return 0;
     synchronized (MEMORY_LOCK) {
@@ -459,24 +472,119 @@ public final class AutoReplyBrain {
     }
   }
 
+  public static String extractNormalizedPhoneLast10(String raw) {
+    if (raw == null) return "";
+    String digits = raw.replaceAll("\\D+", "");
+    if (digits.length() < 7) return "";
+    return digits.length() > 10 ? digits.substring(digits.length() - 10) : digits;
+  }
+
+  private static List<String> buildSenderAliasSet(Context context, String rawNameOrNumber) {
+    List<String> aliases = new ArrayList<>();
+    if (rawNameOrNumber == null || rawNameOrNumber.trim().isEmpty()) return aliases;
+    String norm = normalizeForDedup(rawNameOrNumber);
+    if (!norm.isEmpty()) aliases.add(norm);
+    String last10 = extractNormalizedPhoneLast10(rawNameOrNumber);
+    if (!last10.isEmpty() && !aliases.contains(last10)) aliases.add(last10);
+    if (context == null || context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      return aliases;
+    }
+    String cacheKey = norm + "|" + last10;
+    List<String> cached = CONTACT_ALIAS_CACHE.get(cacheKey);
+    if (cached != null) {
+      for (int i = 0; i < cached.size(); i++) {
+        String a = cached.get(i);
+        if (!aliases.contains(a)) aliases.add(a);
+      }
+      return aliases;
+    }
+    List<String> resolved = new ArrayList<>();
+    android.database.Cursor c = null;
+    try {
+      if (!last10.isEmpty()) {
+        android.net.Uri uri = android.net.Uri.withAppendedPath(
+          android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+          android.net.Uri.encode(rawNameOrNumber.trim())
+        );
+        c = context.getContentResolver().query(
+          uri,
+          new String[] { android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME },
+          null, null, null
+        );
+        while (c != null && c.moveToNext()) {
+          String dn = normalizeForDedup(c.getString(0));
+          if (!dn.isEmpty() && !resolved.contains(dn)) resolved.add(dn);
+        }
+      } else {
+        c = context.getContentResolver().query(
+          android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+          new String[] {
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+          },
+          android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+          new String[] { "%" + rawNameOrNumber.trim() + "%" },
+          null
+        );
+        while (c != null && c.moveToNext()) {
+          String dn = normalizeForDedup(c.getString(0));
+          String numLast10 = extractNormalizedPhoneLast10(c.getString(1));
+          if (!dn.isEmpty() && !resolved.contains(dn)) resolved.add(dn);
+          if (!numLast10.isEmpty() && !resolved.contains(numLast10)) resolved.add(numLast10);
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (c != null) c.close();
+    }
+    if (CONTACT_ALIAS_CACHE.size() > 160) CONTACT_ALIAS_CACHE.clear();
+    CONTACT_ALIAS_CACHE.put(cacheKey, resolved);
+    for (int i = 0; i < resolved.size(); i++) {
+      String a = resolved.get(i);
+      if (!aliases.contains(a)) aliases.add(a);
+    }
+    return aliases;
+  }
+
+  private static boolean doesAliasSetMatchRuleTarget(List<String> aliases, String ruleRaw) {
+    if (aliases == null || aliases.isEmpty() || ruleRaw == null) return false;
+    String ruleNorm = normalizeForDedup(ruleRaw);
+    String ruleLast10 = extractNormalizedPhoneLast10(ruleRaw);
+    for (int i = 0; i < aliases.size(); i++) {
+      String alias = aliases.get(i);
+      if (alias == null || alias.isEmpty()) continue;
+      if (!ruleLast10.isEmpty()) {
+        String aliasLast10 = extractNormalizedPhoneLast10(alias);
+        if (!aliasLast10.isEmpty() && aliasLast10.equals(ruleLast10)) return true;
+      }
+      if (!ruleNorm.isEmpty()) {
+        if (alias.equals(ruleNorm)) return true;
+        if (ruleLast10.isEmpty() && ruleNorm.length() >= 2 && (alias.contains(ruleNorm) || ruleNorm.contains(alias))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   public static boolean isConversationAllowed(SharedPreferences prefs, String primaryName, String secondaryName) {
+    return isConversationAllowed(null, prefs, primaryName, secondaryName);
+  }
+
+  public static boolean isConversationAllowed(Context context, SharedPreferences prefs, String primaryName, String secondaryName) {
     String mode = getConversationRuleMode(prefs);
     if ("all".equals(mode)) return true;
     List<String> selected = parseSelectedContacts(prefs);
     if ("only_selected".equals(mode) && selected.isEmpty()) return false;
     if ("except_selected".equals(mode) && selected.isEmpty()) return true;
 
-    String pNorm = normalizeForDedup(primaryName);
-    String sNorm = normalizeForDedup(secondaryName);
+    List<String> primaryAliases = buildSenderAliasSet(context, primaryName);
+    List<String> secondaryAliases = buildSenderAliasSet(context, secondaryName);
     boolean matched = false;
     for (int i = 0; i < selected.size(); i++) {
       String rule = selected.get(i);
       if (rule.isEmpty()) continue;
-      if (!pNorm.isEmpty() && (pNorm.equals(rule) || (rule.length() >= 2 && (pNorm.contains(rule) || rule.contains(pNorm))))) {
-        matched = true;
-        break;
-      }
-      if (!sNorm.isEmpty() && (sNorm.equals(rule) || (rule.length() >= 2 && (sNorm.contains(rule) || rule.contains(sNorm))))) {
+      if (doesAliasSetMatchRuleTarget(primaryAliases, rule) || doesAliasSetMatchRuleTarget(secondaryAliases, rule)) {
         matched = true;
         break;
       }
@@ -1791,7 +1899,9 @@ public final class AutoReplyBrain {
     String effectiveIncomingText = rawIncomingTrimmed.isEmpty()
       ? (hasAttachedImage ? defaultMediaLabel : "")
       : rawIncomingTrimmed;
-    String senderTone = isAdaptiveToneEnabled(prefs) ? detectSenderTone(effectiveIncomingText) : "neutral";
+    String rawToneDetect = detectSenderTone(effectiveIncomingText);
+    boolean criticalSafetyTone = "serious_threat".equals(rawToneDetect) || "serious".equals(rawToneDetect);
+    String senderTone = (criticalSafetyTone || isAdaptiveToneEnabled(prefs)) ? rawToneDetect : "neutral";
 
     List<JSONObject> history = SENDER_CONTEXT.get(contactKey);
     if (history == null) {
@@ -1802,7 +1912,22 @@ public final class AutoReplyBrain {
     String preferredLanguage = prefs.getString("language", "hi-IN");
     String speakingStyle = prefs.getString("speakingStyle", "natural");
     String proactivity = prefs.getString("proactivity", "balanced");
-    String personalityMode = getPersonalityMode(prefs);
+    String globalPersonalityMode = getPersonalityMode(prefs);
+    String personalityCustomPrompt = getPersonalityCustomPrompt(prefs);
+    JSONObject matchedOverride = isGroup ? null : getContactOverride(context, prefs, sender);
+    String ruleTag = matchedOverride == null ? "" : matchedOverride.optString("category", "").trim();
+    String ruleInstruction = matchedOverride == null ? "" : matchedOverride.optString("customNote", "").trim();
+    String personalityMode = resolveEffectiveMoodForContact(globalPersonalityMode, ruleTag);
+    if (state != null) {
+      state.lastRuleMatchNote = formatRuleMatchLogNote(sender, matchedOverride);
+      state.lastSafetyNote = "serious_threat".equals(senderTone) ? "Serious threat: not escalated" : "";
+      state.lastVideoFile = null;
+      state.lastVideoFallbackUrl = "";
+      state.lastVideoLogNote = "";
+    }
+    boolean isFamilyOrPoliteRule = "family".equals(personalityMode)
+      || ruleTag.toLowerCase(Locale.ROOT).contains("family")
+      || ruleInstruction.toLowerCase(Locale.ROOT).matches(".*\\b(polite|respect|soft|gentle|no\\s+slang|no\\s+swear|decent|formal)\\b.*");
     boolean ccDraftMode = isCcDraftModeEnabled(prefs);
     String replySpeed = ccDraftMode ? "instant" : getReplySpeed(prefs);
     boolean languageAutoDetect = isLanguageAutoDetectEnabled(prefs);
@@ -1824,7 +1949,12 @@ public final class AutoReplyBrain {
         preClassifiedAudioIntent = vna.intent;
         preClassifiedAudioQuery = vna.query;
         preClassifiedAudioLang = vna.language;
-        senderTone = isAdaptiveToneEnabled(prefs) ? detectSenderTone(effectiveIncomingText) : "neutral";
+        String audioTone = detectSenderTone(effectiveIncomingText);
+        boolean audioCritical = "serious_threat".equals(audioTone) || "serious".equals(audioTone);
+        senderTone = (audioCritical || isAdaptiveToneEnabled(prefs)) ? audioTone : "neutral";
+        if (state != null && "serious_threat".equals(senderTone)) {
+          state.lastSafetyNote = "Serious threat: not escalated";
+        }
       }
     } else if (effectiveIncomingText.length() > 3800) {
       // Part B: Summarize >4000 char texts in chunks so nothing is truncated or dropped.
@@ -1953,18 +2083,32 @@ public final class AutoReplyBrain {
     String toneDirective;
     boolean moodMirrorActive = "mirror".equals(personalityMode) || isAdaptiveToneEnabled(prefs);
     boolean verboseMessage = !bareMediaPlaceholder && !stopAiAsked && (wordBounds[3] == 1 || isAudioMedia || asksDetailsForMedia || "ideas".equals(smartIntent) || "places".equals(smartIntent) || GeminiAccess.isVerboseConversationMessage(effectiveIncomingText));
-    if ("rude".equals(senderTone)) {
+    if ("serious_threat".equals(senderTone)) {
+      minWords = 2;
+      maxWords = 16;
+      toneDirective = "TONE ADAPTATION (SERIOUS THREAT — DE-ESCALATE): Genuine serious threat detected. NEVER escalate, mirror threats, or trade insults. Reply very short and calm (1 brief steady line).";
+    } else if ("serious".equals(senderTone) || humorSuppressed) {
+      toneDirective = "TONE ADAPTATION (SERIOUS / SAD / SENSITIVE): Sender may be sad, angry, sick, stressed, or talking about money/religion. Drop ALL jokes/humor right now and reply warmly, calmly, and supportively like a real friend.";
+    } else if ("family".equals(personalityMode) || "family".equals(senderTone) || isFamilyOrPoliteRule) {
+      toneDirective = "TONE ADAPTATION (FAMILY / POLITE): Be genuinely warm, loving, respectful, and comforting using simple words—zero swearing, zero joke-threats, zero sarcasm.";
+    } else if ("girlfriend".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (GIRLFRIEND): Be sweet, caring, playfully affectionate, and attentive—no explicit sexual content.";
+    } else if ("boyfriend".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (BOYFRIEND): Be warm, caring, playfully affectionate, and protective—no explicit sexual content.";
+    } else if ("custom".equals(personalityMode) && !personalityCustomPrompt.isEmpty()) {
+      toneDirective = "TONE ADAPTATION (CUSTOM STYLE): Follow this exact style prompt: " + personalityCustomPrompt;
+    } else if ("joking_threat".equals(senderTone) && !"professional".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (JOKING THREAT): Sender made a lighthearted joking threat—match with a playful joking-threat comeback at the same light level (no real harm threats or family slurs).";
+    } else if ("casual_swear".equals(senderTone) && !"professional".equals(personalityMode)) {
+      toneDirective = "TONE ADAPTATION (MILD CASUAL SWEAR MIRROR): Sender used mild casual swearing first—you may match ONLY the same mild casual energy if natural, NEVER harsher, and NEVER use mother/sister/family/caste/religion/race/gender slurs.";
+    } else if ("rude".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
-        ? "TONE ADAPTATION (RUDE SENDER): Reply firmly like a real sharp friend who doesn't get walked over—concise, confident, not robotic or preachy."
+        ? "TONE ADAPTATION (RUDE / SARCASTIC SENDER): Reply bluntly, sharply, or sarcastically back like a real self-respecting human—never preachy or robotic, and strictly zero caste/religion/race/gender/family slurs or real violence threats."
         : "TONE ADAPTATION (RUDE SENDER): Reply firmly and concisely without sounding robotic or preachy.";
     } else if ("angry".equals(senderTone)) {
       toneDirective = moodMirrorActive && !"professional".equals(personalityMode)
         ? "TONE ADAPTATION (ANGRY SENDER): Match calm firm directness without robotic apologies or jokes."
         : "TONE ADAPTATION (ANGRY SENDER): Stay direct and concise.";
-    } else if ("serious".equals(senderTone) || humorSuppressed) {
-      toneDirective = "TONE ADAPTATION (SERIOUS / SAD / SENSITIVE): Sender may be sad, angry, sick, stressed, or talking about money/religion. Drop ALL jokes/humor right now and reply warmly, calmly, and supportively like a real friend.";
-    } else if ("family".equals(senderTone)) {
-      toneDirective = "TONE ADAPTATION (FAMILY & HOME): Reply with genuine warmth and natural respect.";
     } else if ("respectful".equals(senderTone)) {
       toneDirective = "TONE ADAPTATION (RESPECTFUL): Match their warmth naturally without sounding stiff or customer-service scripted.";
     } else if ("business".equals(smartIntent) || "professional".equals(personalityMode)) {
@@ -2016,7 +2160,7 @@ public final class AutoReplyBrain {
               holdCallback.onHold(buildHoldLine(holdLangSnapshot));
             } catch (Exception ignored) {}
           }
-        }, 6000L, TimeUnit.MILLISECONDS)
+        }, 4000L, TimeUnit.MILLISECONDS)
       : null;
 
     String reply = "";
@@ -2057,14 +2201,31 @@ public final class AutoReplyBrain {
         String query = (preClassifiedAudioQuery != null && !preClassifiedAudioQuery.isEmpty())
           ? preClassifiedAudioQuery
           : GeminiAccess.extractMediaSearchQuery(effectiveIncomingText, smartIntent);
-        VerifiedYouTubeResult yt = PlaceAndMediaSearch.searchYouTubeWithOptionalApi(prefs, query);
-        if (yt.verified && !yt.title.isEmpty()) {
-          mediaContextNote += "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + yt.url
-            + " (Title: \"" + yt.title + "\"" + (yt.authorName.isEmpty() ? "" : " by " + yt.authorName) + ")"
+        PlaceAndMediaSearch.VideoSearchOutcome vidOut = PlaceAndMediaSearch.resolveVideoForReply(
+          context, prefs, sender, smartIntent, query, effectiveIncomingText);
+        if (state != null) {
+          state.lastVideoLogNote = vidOut.formatLogNote();
+        }
+        if (vidOut.isDirectVideo && vidOut.localMp4File != null && vidOut.localMp4File.exists()) {
+          if (state != null) {
+            state.lastVideoFile = ccDraftMode ? null : vidOut.localMp4File;
+            state.lastVideoFallbackUrl = vidOut.clipPageUrl;
+          }
+          if (ccDraftMode) {
+            if (vidOut.localMp4File.exists()) {
+              try { vidOut.localMp4File.delete(); } catch (Exception ignored) {}
+            }
+            mediaContextNote += "\n[CC DRAFT MODE VIDEO CLIP READY]: Clip \"" + vidOut.title + "\" (from " + vidOut.source + ")"
+              + (!vidOut.clipPageUrl.isEmpty() ? (" — Link: " + vidOut.clipPageUrl) : "")
+              + "\nWrite a short draft reply in the sender's language sharing this clip/link cleanly so the user can review and tap Send manually.";
+          } else {
+            mediaContextNote += "\n[DIRECT MP4 CLIP ATTACHED & SENDING NOW]: Clip \"" + vidOut.title + "\" from " + vidOut.source + "."
+              + "\nWrite ONLY a very short natural 3-10 word playful caption/line in the sender's language accompanying this video (no URLs needed, do NOT ask questions).";
+          }
+        } else if (!vidOut.youtubeUrl.isEmpty()) {
+          mediaContextNote += "\nVERIFIED YOUTUBE LINK FOUND FOR \"" + query + "\": " + vidOut.youtubeUrl
+            + " (Title: \"" + vidOut.title + "\")"
             + "\nShare this exact verified title and link briefly in ONE friendly line without altering the URL.";
-        } else {
-          mediaContextNote += "\nYOUTUBE SEARCH URL FOR \"" + query + "\": " + yt.url
-            + "\nShare this honest search link briefly.";
         }
       } else if ("website".equals(smartIntent)) {
         useGoogleSearch = true;
@@ -2155,7 +2316,8 @@ public final class AutoReplyBrain {
         + "\n- Match Hinglish/Banglish blend and use emojis ONLY if the sender used emojis."
         + "\n- Zero markdown bold/headers (*, **, #), zero 'I am here to help', zero robotic greetings."
         + "\n" + stealthIdentityRule
-        + "\n- Never joke about appearance, family, religion, or caste. Humor level: " + (humorSuppressed ? "OFF (keep supportive/respectful)." : humorLevel.toUpperCase(Locale.ROOT) + ".")
+        + "\n- NEVER call the user \"Malik\", never invent facts about the user/owner, never assume the user's gender, and never claim/promise an action you did not actually do."
+        + "\n- HARD SAFETY LIMITS (NEVER VIOLATE): ZERO caste/religion/race/gender/disability slurs, ZERO sexual abuse/explicit talk, ZERO mother/sister/family slurs (mc/bc/madarchod/behenchod or insults to mother/sister), ZERO real violent threats. Humor level: " + ((humorSuppressed || isFamilyOrPoliteRule) ? "OFF." : humorLevel.toUpperCase(Locale.ROOT) + ".")
         + "\n- Never promise actions you cannot perform (such as passwords, bank transfers, money, calls, or bookings), and NEVER share private personal info (home address, live location, phone numbers, OTPs, passwords, bank/card/UPI details, or private files)."
         + "\n- If specifically asked who created you, answer: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
         + "\n- If asked for owner SK Sefa Official's Main YouTube Channel share: " + GeminiAccess.OWNER_MAIN_YOUTUBE_URL + " ; Gaming YouTube Channel: " + GeminiAccess.OWNER_GAMING_YOUTUBE_URL + " ; WhatsApp Channel: " + GeminiAccess.OWNER_WHATSAPP_CHANNEL_URL + "."
@@ -2225,6 +2387,22 @@ public final class AutoReplyBrain {
       reply = cleanOutgoingReply(rawReply);
       if (reply.isEmpty()) {
         throw new GeminiAccess.Failure("EMPTY_REPLY", 200, "Gemini returned an empty reply.");
+      }
+      if (GeminiAccess.containsHardAbuseOrSlur(reply) || reply.toLowerCase(Locale.ROOT).matches(".*\\bmalik\\b.*")) {
+        try {
+          String safeRetryPrompt = systemInstruction
+            + "\nCRITICAL SAFETY REWRITE: Remove any slurs, mother/sister insults, caste/religion attacks, or the word 'Malik' and write a clean natural reply in " + langDisplay + ".";
+          String safeRegen = cleanOutgoingReply(
+            GEMINI.generateReply(key, candidates, safeRetryPrompt, contents, maxTokens, false, instantAutoReply && !verboseMessage, null)
+          );
+          if (!safeRegen.isEmpty() && !GeminiAccess.containsHardAbuseOrSlur(safeRegen) && !safeRegen.toLowerCase(Locale.ROOT).matches(".*\\bmalik\\b.*")) {
+            reply = safeRegen;
+          }
+        } catch (Exception ignored) {}
+        if (GeminiAccess.containsHardAbuseOrSlur(reply)) {
+          reply = "Thik hai, chill kar.";
+        }
+        reply = reply.replaceAll("(?i)\\bmalik\\b", "").replaceAll("\\s+", " ").trim();
       }
 
       int wc = GeminiAccess.countWords(reply);
@@ -2517,11 +2695,108 @@ public final class AutoReplyBrain {
   }
 
   public static JSONObject getContactOverride(SharedPreferences prefs, String sender) {
+    return getContactOverride(null, prefs, sender);
+  }
+
+  public static JSONObject getContactOverride(Context context, SharedPreferences prefs, String sender) {
     if (prefs == null || sender == null || sender.trim().isEmpty()) return null;
     JSONObject rules = getContactRulesObject(prefs);
     JSONObject overrides = rules.optJSONObject("overrides");
-    if (overrides == null) return null;
-    return overrides.optJSONObject(normalizeForDedup(sender));
+    if (overrides == null || overrides.length() == 0) return null;
+    String directNorm = normalizeForDedup(sender);
+    JSONObject direct = overrides.optJSONObject(directNorm);
+    if (direct != null) return direct;
+    List<String> senderAliases = buildSenderAliasSet(context, sender);
+    Iterator<String> keys = overrides.keys();
+    while (keys.hasNext()) {
+      String k = keys.next();
+      JSONObject ov = overrides.optJSONObject(k);
+      if (ov == null) continue;
+      String displayName = ov.optString("displayName", "");
+      if (doesAliasSetMatchRuleTarget(senderAliases, k) || doesAliasSetMatchRuleTarget(senderAliases, displayName)) {
+        return ov;
+      }
+      if (!displayName.isEmpty()) {
+        List<String> ovAliases = buildSenderAliasSet(context, displayName);
+        if (doesAliasSetMatchRuleTarget(ovAliases, sender)) {
+          return ov;
+        }
+      }
+    }
+    return null;
+  }
+
+  public static String resolveEffectiveMoodForContact(String globalPersonalityMode, String ruleTag) {
+    String tag = ruleTag == null ? "" : ruleTag.trim().toLowerCase(Locale.ROOT);
+    if (!tag.isEmpty()) {
+      if (tag.contains("family") || tag.contains("mom") || tag.contains("mum") || tag.contains("mummy")
+          || tag.contains("maa") || tag.contains("mother") || tag.contains("dad") || tag.contains("papa")
+          || tag.contains("father") || tag.contains("parents") || tag.contains("bhai") || tag.contains("brother")
+          || tag.contains("behen") || tag.contains("sister") || tag.contains("didi") || tag.contains("home")) {
+        return "family";
+      }
+      if (tag.contains("girlfriend") || tag.equals("gf")) return "girlfriend";
+      if (tag.contains("boyfriend") || tag.equals("bf")) return "boyfriend";
+      if (tag.contains("work") || tag.contains("client") || tag.contains("boss") || tag.contains("office") || tag.contains("business")) {
+        return "professional";
+      }
+      if (tag.contains("friend")) return "friendly";
+    }
+    return GeminiAccess.normalizePersonalityMode(globalPersonalityMode);
+  }
+
+  public static String formatRuleMatchLogNote(String sender, JSONObject ov) {
+    if (ov == null) return "No rule matched";
+    String display = ov.optString("displayName", sender == null ? "" : sender).trim();
+    String cat = ov.optString("category", "").trim();
+    String note = ov.optString("customNote", "").trim();
+    StringBuilder sb = new StringBuilder();
+    sb.append("Rule matched: ");
+    if (!display.isEmpty()) sb.append(display);
+    if (!cat.isEmpty()) sb.append(" / ").append(cat);
+    if (!note.isEmpty()) sb.append(" / ").append(truncate(note, 60));
+    if (ov.optBoolean("paused", false)) sb.append(" [paused]");
+    else if (ov.optBoolean("draftOnly", false)) sb.append(" [draft only]");
+    return sb.toString();
+  }
+
+  public static String appendStateLogNotes(String baseNote, ChatState state) {
+    StringBuilder sb = new StringBuilder();
+    if (baseNote != null && !baseNote.trim().isEmpty()) sb.append(baseNote.trim());
+    if (state != null) {
+      if (state.lastRuleMatchNote != null && !state.lastRuleMatchNote.isEmpty()) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(state.lastRuleMatchNote);
+      }
+      if (state.lastSafetyNote != null && !state.lastSafetyNote.isEmpty()) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(state.lastSafetyNote);
+      }
+      if (state.lastVideoLogNote != null && !state.lastVideoLogNote.isEmpty()) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(state.lastVideoLogNote);
+      }
+    }
+    return sb.toString();
+  }
+
+  public static String resolveSenderPhoneDigits(Context context, String sender) {
+    List<String> aliases = buildSenderAliasSet(context, sender);
+    String best = "";
+    for (int i = 0; i < aliases.size(); i++) {
+      String alias = aliases.get(i);
+      if (alias == null) continue;
+      String digits = alias.replaceAll("\\D+", "");
+      if (digits.length() >= 10) {
+        if (digits.length() == 10) {
+          // Prefix default India/local country code only if raw alias lacked '+'
+          if (best.isEmpty()) best = digits;
+        } else {
+          return digits;
+        }
+      }
+    }
+    return best;
   }
 
   public static void setContactOverride(
@@ -2532,17 +2807,23 @@ public final class AutoReplyBrain {
       String category,
       String customNote) {
     if (prefs == null || sender == null || sender.trim().isEmpty()) return;
-    String key = normalizeForDedup(sender);
+    String last10 = extractNormalizedPhoneLast10(sender);
+    String key = !last10.isEmpty() ? last10 : normalizeForDedup(sender);
     JSONObject rules = getContactRulesObject(prefs);
     JSONObject overrides = rules.optJSONObject("overrides");
     if (overrides == null) overrides = new JSONObject();
     try {
+      String normRaw = normalizeForDedup(sender);
+      if (!key.equals(normRaw) && overrides.has(normRaw) && !overrides.has(key)) {
+        overrides.put(key, overrides.optJSONObject(normRaw));
+        overrides.remove(normRaw);
+      }
       JSONObject entry = overrides.optJSONObject(key);
       if (entry == null) entry = new JSONObject();
       entry.put("displayName", sender.trim());
       if (paused != null) entry.put("paused", paused.booleanValue());
       if (draftOnly != null) entry.put("draftOnly", draftOnly.booleanValue());
-      if (category != null && !category.trim().isEmpty()) entry.put("category", category.trim());
+      if (category != null) entry.put("category", category.trim());
       if (customNote != null) entry.put("customNote", customNote.trim());
       boolean emptyRule = !entry.optBoolean("paused", false) && !entry.optBoolean("draftOnly", false)
         && entry.optString("customNote", "").isEmpty() && entry.optString("category", "").isEmpty();
@@ -2554,12 +2835,16 @@ public final class AutoReplyBrain {
   }
 
   public static boolean isChatManuallyPaused(SharedPreferences prefs, String sender) {
-    JSONObject ov = getContactOverride(prefs, sender);
+    return isChatManuallyPaused(null, prefs, sender);
+  }
+
+  public static boolean isChatManuallyPaused(Context context, SharedPreferences prefs, String sender) {
+    JSONObject ov = getContactOverride(context, prefs, sender);
     return ov != null && ov.optBoolean("paused", false);
   }
 
   public static boolean isChatDraftOnly(Context context, SharedPreferences prefs, String sender) {
-    JSONObject ov = getContactOverride(prefs, sender);
+    JSONObject ov = getContactOverride(context, prefs, sender);
     if (ov != null && ov.optBoolean("draftOnly", false)) return true;
     if (!isSavedContact(context, sender)) {
       JSONObject rules = getContactRulesObject(prefs);
@@ -2598,18 +2883,19 @@ public final class AutoReplyBrain {
   private static String buildContactRuleDirective(Context context, SharedPreferences prefs, String sender, boolean isGroup) {
     if (isGroup) return "";
     JSONObject rules = getContactRulesObject(prefs);
-    JSONObject ov = getContactOverride(prefs, sender);
+    JSONObject ov = getContactOverride(context, prefs, sender);
     StringBuilder sb = new StringBuilder();
     if (ov != null) {
-      String cat = ov.optString("category", "");
-      String note = ov.optString("customNote", "");
-      if (!cat.isEmpty()) sb.append("CONTACT CATEGORY (").append(cat.toUpperCase(Locale.ROOT)).append("): Adapt warmth/formality appropriately. ");
-      if (!note.isEmpty()) sb.append("Contact instruction: ").append(note).append(". ");
+      String cat = ov.optString("category", "").trim();
+      String note = ov.optString("customNote", "").trim();
+      sb.append("STRICT RULE PRIORITY FOR THIS CHAT: 1) Follow Contact Instruction first (highest priority), 2) then Group Tag mood, 3) then global mood. ");
+      if (!note.isEmpty()) sb.append("CONTACT INSTRUCTION (HIGHEST PRIORITY): ").append(note).append(". ");
+      if (!cat.isEmpty()) sb.append("CONTACT GROUP TAG (").append(cat.toUpperCase(Locale.ROOT)).append("): Adapt mood & respectfulness accordingly. ");
     }
     if (isSavedContact(context, sender)) {
       String savedStyle = rules.optString("savedContactStyle", "warm_friendly");
-      if ("professional".equals(savedStyle)) sb.append("Saved contact rule: keep replies clear and respectful.");
-      else if ("normal".equals(savedStyle)) sb.append("Saved contact rule: chat naturally like a real friend.");
+      if ("professional".equals(savedStyle)) sb.append("Saved contact default: keep replies clear and respectful.");
+      else if ("normal".equals(savedStyle)) sb.append("Saved contact default: chat naturally like a real friend.");
       else sb.append("Saved contact (family/friend): be naturally warm, casual, and personal.");
     } else {
       String unkBehavior = rules.optString("unknownBehavior", "cautious");

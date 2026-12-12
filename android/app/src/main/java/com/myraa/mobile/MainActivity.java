@@ -227,6 +227,8 @@ public class MainActivity extends Activity {
   private volatile MediaPlayer activeMediaPlayer;
   private volatile HttpsURLConnection activeTtsConnection;
   private volatile boolean foreground;
+  private static volatile boolean sAppForeground;
+  public static boolean isAppForeground() { return sAppForeground; }
   private volatile String allowExternalAppsStatus = "unknown";
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -714,6 +716,7 @@ public class MainActivity extends Activity {
       "voiceName", prefs.getString("voiceName", "Aoede"),
       "speakingStyle", prefs.getString("speakingStyle", "natural"),
       "personalityMode", GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)),
+      "personalityCustomPrompt", prefs.getString("personalityCustomPrompt", ""),
       "voicePitch", prefs.getInt("voicePitch", 0),
       "dndManual", prefs.getBoolean("dndManual", false),
       "fallbackAllowed", prefs.getBoolean("fallbackAllowed", true),
@@ -778,6 +781,7 @@ public class MainActivity extends Activity {
       "memoryContactsCount", AutoReplyBrain.getContactMemoryCount(prefs),
       "conversationRuleMode", AutoReplyBrain.getConversationRuleMode(prefs),
       "personalityMode", AutoReplyBrain.getPersonalityMode(prefs),
+      "personalityCustomPrompt", AutoReplyBrain.getPersonalityCustomPrompt(prefs),
       "notificationAccessGranted", WhatsAppAutoReplyService.isNotificationAccessEnabled(this),
       "listenerConnected", WhatsAppAutoReplyService.listenerConnected,
       "directReplyAccessGranted", WhatsAppDirectReplyService.isAccessibilityEnabled(this),
@@ -825,6 +829,9 @@ public class MainActivity extends Activity {
         final String rawSpeakingStyle = input.optString("speakingStyle", prefs.getString("speakingStyle", "natural"));
         final String speakingStyle = Arrays.asList("natural", "anime").contains(rawSpeakingStyle) ? rawSpeakingStyle : "natural";
         final String personalityMode = GeminiAccess.normalizePersonalityMode(input.optString("personalityMode", prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE)));
+        final String personalityCustomPrompt = input.has("personalityCustomPrompt")
+          ? input.optString("personalityCustomPrompt", "").trim()
+          : prefs.getString("personalityCustomPrompt", "");
         final String rawProactivity = input.optString("proactivity", prefs.getString("proactivity", "balanced"));
         final String proactivity = Arrays.asList("quiet", "balanced", "lively").contains(rawProactivity) ? rawProactivity : "balanced";
         final String rawBgModel = input.optString("backgroundModel", prefs.getString("backgroundModel", "auto"));
@@ -861,6 +868,7 @@ public class MainActivity extends Activity {
                   .putString("voiceName", voiceName)
                   .putString("speakingStyle", speakingStyle)
                   .putString("personalityMode", personalityMode)
+                  .putString("personalityCustomPrompt", personalityCustomPrompt)
                   .putString("proactivity", proactivity)
                   .putString("backgroundModel", backgroundModel)
                   .putInt("voicePitch", voicePitch)
@@ -991,6 +999,8 @@ public class MainActivity extends Activity {
             && !host.equals("unsplash.com") && !host.equals("www.unsplash.com")
             && !host.equals("pexels.com") && !host.equals("www.pexels.com")
             && !host.equals("pixabay.com") && !host.equals("www.pixabay.com")
+            && !host.equals("giphy.com") && !host.equals("www.giphy.com") && !host.equals("developers.giphy.com")
+            && !host.equals("developers.google.com")
             && !googleMapsAllowed) return;
         runOnUiThread(() -> {
           try {
@@ -1169,6 +1179,11 @@ public class MainActivity extends Activity {
           ));
         } else if (activatingAiMax && !prefs.contains(AutoReplyBrain.KEY_PERSONALITY_MODE)) {
           edit.putString(AutoReplyBrain.KEY_PERSONALITY_MODE, AutoReplyBrain.DEFAULT_AUTOREPLY_TONE);
+        }
+        if (input.has("personalityCustomPrompt")) {
+          String customStyle = input.optString("personalityCustomPrompt", "").trim();
+          edit.putString(AutoReplyBrain.KEY_PERSONALITY_CUSTOM_PROMPT, customStyle);
+          edit.putString("personalityCustomPrompt", customStyle);
         }
 
         if (input.has("selectedConversations")) {
@@ -1729,9 +1744,10 @@ public class MainActivity extends Activity {
         String headerName = payload.optString("headerName", "Authorization").trim();
         String headerPrefix = payload.optString("headerPrefix", "");
         String secretValue = service.isEmpty() ? "" : KeyVault.readNamedSecret(prefs, service);
-        if ("pixabay".equals(service) && targetUrlRaw.contains("{{API_KEY}}")) {
+        if (("pixabay".equals(service) || "giphy".equals(service) || "tenor".equals(service))
+            && targetUrlRaw.contains("{{API_KEY}}")) {
           if (secretValue.isEmpty()) {
-            return json("ok", false, "status", 401, "data", JSONObject.NULL, "error", "Pixabay API key not configured.").toString();
+            return json("ok", false, "status", 401, "data", JSONObject.NULL, "error", "API key not configured.").toString();
           }
           targetUrlRaw = targetUrlRaw.replace("{{API_KEY}}", URLEncoder.encode(secretValue, "UTF-8"));
         }
@@ -1761,7 +1777,11 @@ public class MainActivity extends Activity {
         conn.setReadTimeout(12000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        if (!secretValue.isEmpty() && !"pixabay".equals(service) && headerName.matches("[A-Za-z0-9_-]{1,64}")) {
+        if (!secretValue.isEmpty()
+            && !"pixabay".equals(service)
+            && !"giphy".equals(service)
+            && !"tenor".equals(service)
+            && headerName.matches("[A-Za-z0-9_-]{1,64}")) {
           conn.setRequestProperty(headerName, headerPrefix + secretValue);
         }
         Object bodyObj = payload.opt("body");
@@ -2932,6 +2952,7 @@ public class MainActivity extends Activity {
         String preferredLang = prefs.getString("language", "hi-IN");
         String speakingStyle = prefs.getString("speakingStyle", "natural");
         String personalityMode = GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE));
+        String personalityCustomPrompt = AutoReplyBrain.getPersonalityCustomPrompt(prefs);
         String proactivity = prefs.getString("proactivity", "balanced");
         boolean bareMediaPlaceholder = GeminiAccess.isMediaNotificationPlaceholder(text);
         boolean stopAiAsked = GeminiAccess.isStopAiRequest(text);
@@ -2975,8 +2996,8 @@ public class MainActivity extends Activity {
         String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
         String systemInstruction = "[Current Date & Time: " + nowDateTime + "]\n"
           + personality
-          + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity, personalityMode)
-          + GeminiAccess.buildTurnDirective(text, preferredLang, personalityMode)
+          + GeminiAccess.buildLanguageAndStyleRules(preferredLang, speakingStyle, proactivity, personalityMode, personalityCustomPrompt)
+          + GeminiAccess.buildTurnDirective(text, preferredLang, personalityMode, personalityCustomPrompt)
           + smartContextNote
           + buildMemoryContextSnippet()
           + "\nCHAT STYLE & HONESTY RULES: Keep everyday replies short, crisp, and natural like a real human friend texting (1–2 brief sentences max unless the user explicitly asks for code, writing, or a detailed explanation). Never dump YouTube links, video URLs, or website links unless the user explicitly asks you to send/find/search/share a link, video, or song. If something is unclear or refers to unseen media, ask ONE brief natural clarifying question instead of guessing or repeating canned greetings."
@@ -3173,14 +3194,18 @@ public class MainActivity extends Activity {
           + "- Delete obsolete files with: DELETE_FILE: path/to/file.ext\n"
           + "- Rename/move files with: RENAME_FILE: old/path.ext -> new/path.ext\n"
           + "- Install packages (npm/pip) with: INSTALL_PACKAGE: package-name\n"
-          + "End with a crisp 1-2 sentence plain-language summary naming what you built (so voice readout stays concise).";
+          + "End completed build/edit turns cleanly with a concise localized completion line matching the user's language (e.g. 'Done. What should I do next?' in English, 'Ho gaya. Ab aage kya karun?' in Hinglish, 'हो गया। अब आगे क्या करूँ?' in Hindi, or Bengali equivalent) followed by 2-3 specific next-step suggestions tailored to the current files.";
 
         String configuredModel = payload.optString("model", prefs.getString("model", "gemini-3.5-flash"));
         boolean fallbackAllowed = prefs.getBoolean("fallbackAllowed", true);
         if (!"auto".equals(configuredModel) && !configuredModel.matches("[A-Za-z0-9._-]{1,100}")) {
           throw new Exception("Invalid Coding Studio model identifier.");
         }
-        List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, false);
+        String lowPrompt = prompt.toLowerCase(Locale.ROOT);
+        boolean isSmallQuickEdit = prompt.length() <= 240
+          && !contextBlock.isEmpty()
+          && !lowPrompt.matches(".*\\b(?:build\\s+(?:a|an|full|complete|new)|create\\s+(?:a|an|full|complete|new)|make\\s+(?:a|an|new)\\s+(?:website|app|store|dashboard|game)|from\\s+scratch|scaffold|entire\\s+app)\\b.*");
+        List<String> candidates = GeminiAccess.buildCandidateModels(configuredModel, fallbackAllowed, isSmallQuickEdit);
         final String reply = provider.streamReply(
           key,
           candidates,
@@ -3520,8 +3545,12 @@ public class MainActivity extends Activity {
     pendingLiveContext = null;
     final int mine = liveGeneration.incrementAndGet();
     if (foreground && (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
-      try { startForegroundService(new Intent(this, LiveVoiceService.class)); allowBackgroundLive = true; }
-      catch (RuntimeException ignored) { allowBackgroundLive = false; }
+      try {
+        Intent liveIntent = new Intent(this, LiveVoiceService.class);
+        liveIntent.putExtra(LiveVoiceService.EXTRA_SHOW_OVERLAY, false);
+        startForegroundService(liveIntent);
+        allowBackgroundLive = true;
+      } catch (RuntimeException ignored) { allowBackgroundLive = false; }
     }
     liveNetwork.execute(() -> {
       try {
@@ -3539,6 +3568,7 @@ public class MainActivity extends Activity {
           if (!voiceName.matches("[A-Za-z0-9_-]{1,40}")) voiceName = "Aoede";
           String speakingStyle = prefs.getString("speakingStyle", "natural");
           String personalityMode = GeminiAccess.normalizePersonalityMode(prefs.getString("personalityMode", GeminiAccess.DEFAULT_PERSONALITY_MODE));
+          String personalityCustomPrompt = AutoReplyBrain.getPersonalityCustomPrompt(prefs);
           String preferredLanguage = prefs.getString("language", "hi-IN");
           String proactivity = prefs.getString("proactivity", "balanced");
           String nowDateTime = new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy, h:mm a z", Locale.US).format(new java.util.Date());
@@ -3551,7 +3581,7 @@ public class MainActivity extends Activity {
             ? "[Current Date & Time: " + nowDateTime + "]\n"
               + "You are DARK MASK AI — LEAD DEVELOPER inside the AI Developer Office, speaking on a live voice call with the developer.\n"
               + "Developer & Creator identity rule: " + GeminiAccess.CREATOR_OWNER_RESPONSE + "\n"
-              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
+              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode, personalityCustomPrompt)
               + officeContext
               + "\nVOICE CALL ENGINEERING CONDUCT:\n"
               + "- Talk like a sharp, friendly staff software engineer on a real phone call: concise, practical, collaborative, never robotic.\n"
@@ -3561,7 +3591,7 @@ public class MainActivity extends Activity {
               + "- Never guess garbled/unclear speech; if uncertain, politely ask them to repeat once."
             : "[Current Date & Time: " + nowDateTime + "]\n"
               + personality
-              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode)
+              + GeminiAccess.buildLanguageAndStyleRules(preferredLanguage, speakingStyle, proactivity, personalityMode, personalityCustomPrompt)
               + buildMemoryContextSnippet()
               + "\nDeveloper identity rule: Whenever asked who you are, say naturally: \"Main DARK MASK AI hoon. Aapki personal AI friend aur assistant.\" Whenever asked who created, developed, made, or owns you, always answer with this exact sentence: \"" + GeminiAccess.CREATOR_OWNER_RESPONSE + "\""
               + "\nYou are DARK MASK AI on Android. Talk like a real warm, funny, respectful human friend—never like a stiff support bot and never say you were on 'AI mode' unprompted. Keep everyday spoken replies crisp, natural, and concise (1–2 brief sentences unless the user asks for details or code). NEVER send or read out unsolicited YouTube/website links unless explicitly requested. If anything is unclear, ask ONE brief natural clarifying question instead of guessing. NEVER repeat default greetings like 'How are you?', 'How is everything?', 'What are you doing?', 'Tell me more', 'Kya haal chaal hain?', or 'Sab badhiya?'. Remember the ongoing conversation context, stay on topic, understand playful teasing vs genuine anger (calm & smart with rude users, witty & friendly with playful friends, immediately empathetic if the user is upset). Automatically match Hindi Devanagari, Hinglish, mixed Hindi+English, Bengali script, Roman Banglish, or English—never force Hindi if someone speaks Bengali or English."
@@ -3719,12 +3749,18 @@ public class MainActivity extends Activity {
 
   @Override protected void onPause() {
     foreground = false;
+    sAppForeground = false;
     super.onPause();
     speechDictationActive = false;
     codingSpeechDictationActive = false;
     stopNativeSpeechRecognizer();
     boolean permissionShowing = pendingPermissionCode != 0 || pendingWebPermissionRequest != null || filePathCallback != null || pendingLiveId != null || pendingVoiceLang != null || pendingCodingVoiceLang != null;
     boolean keep = allowBackgroundLive || permissionShowing;
+    if (allowBackgroundLive && LiveVoiceService.running && !permissionShowing) {
+      try {
+        startService(new Intent(this, LiveVoiceService.class).setAction(LiveVoiceService.ACTION_SHOW_OVERLAY));
+      } catch (RuntimeException ignored) {}
+    }
     if (web != null) {
       web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:" + allowBackgroundLive + ",permissionPrompt:" + permissionShowing + "}}))", null);
       if (!keep) web.onPause();
@@ -3735,8 +3771,14 @@ public class MainActivity extends Activity {
 
   @Override protected void onResume() {
     foreground = true;
+    sAppForeground = true;
     pendingPermissionCode = 0;
     super.onResume();
+    if (LiveVoiceService.running || LiveVoiceService.overlayVisible) {
+      try {
+        startService(new Intent(this, LiveVoiceService.class).setAction(LiveVoiceService.ACTION_HIDE_OVERLAY));
+      } catch (RuntimeException ignored) {}
+    }
     syncAutoReplyForegroundService();
     if (pendingUiAction != null) {
       Runnable action = pendingUiAction;
@@ -3817,7 +3859,9 @@ public class MainActivity extends Activity {
       KeyVault.SERVICE_FOURSQUARE,
       KeyVault.SERVICE_UNSPLASH,
       KeyVault.SERVICE_PEXELS,
-      KeyVault.SERVICE_PIXABAY
+      KeyVault.SERVICE_PIXABAY,
+      KeyVault.SERVICE_GIPHY,
+      KeyVault.SERVICE_TENOR
     };
     for (int i = 0; i < services.length; i++) {
       String svc = services[i];
@@ -3937,6 +3981,32 @@ public class MainActivity extends Activity {
       }
       if (KeyVault.SERVICE_PIXABAY.equals(service)) {
         URL url = new URL("https://pixabay.com/api/?key=" + java.net.URLEncoder.encode(key, "UTF-8") + "&q=nature&per_page=3");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_GIPHY.equals(service)) {
+        URL url = new URL("https://api.giphy.com/v1/gifs/trending?api_key=" + java.net.URLEncoder.encode(key, "UTF-8") + "&limit=1&rating=pg");
+        conn = (HttpsURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(7000);
+        int status = conn.getResponseCode();
+        if (status >= 200 && status < 300) return new String[] { "working", "" };
+        InputStream err = conn.getErrorStream();
+        String msg = err == null ? "" : new String(readLimited(err, 8192), StandardCharsets.UTF_8);
+        return new String[] { "invalid", summarizeHttpError(status, msg) };
+      }
+      if (KeyVault.SERVICE_TENOR.equals(service)) {
+        URL url = new URL("https://tenor.googleapis.com/v2/search?q=funny&key=" + java.net.URLEncoder.encode(key, "UTF-8") + "&limit=1&contentfilter=high");
         conn = (HttpsURLConnection) url.openConnection();
         conn.setInstanceFollowRedirects(false);
         conn.setRequestMethod("GET");

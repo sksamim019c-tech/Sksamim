@@ -41,11 +41,26 @@ import {
   type StudioProject,
 } from './types';
 
+export function isSmallTargetedEditPrompt(prompt: string, projectFileCount = 1): boolean {
+  const clean = String(prompt || '').trim();
+  if (!clean || clean.length > 260 || projectFileCount <= 0) return false;
+  const low = clean.toLowerCase();
+  if (
+    /\b(?:build\s+(?:a|an|full|complete|new)|create\s+(?:a|an|full|complete|new)|make\s+(?:a|an|new)\s+(?:website|app|store|dashboard|game)|from\s+scratch|scaffold|entire\s+app)\b/i.test(
+      low,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function buildWorkspaceContext(
   project: StudioProject,
   selectedCode?: string,
   terminalTail?: string[],
   runtimeLogs?: string[],
+  promptHint?: string,
 ): string {
   const files = project.nodes.filter((n) => n.kind === 'file');
   const fileTree = project.nodes
@@ -105,23 +120,48 @@ export function buildWorkspaceContext(
     parts.push(`Recent Terminal Output:\n${terminalTail.slice(-6).join('\n').slice(0, 2_500)}`);
   }
 
-  // Always prioritize package.json, requirements.txt, index.html, and files with errors
+  const hintKeywords = Array.from(
+    new Set(
+      String(promptHint || '')
+        .toLowerCase()
+        .split(/[^a-z0-9._-]+/)
+        .filter((tok) => tok.length >= 3),
+    ),
+  ).slice(0, 18);
+
   const priorityPaths = new Set(
     allProjectDiags.map((line) => line.split(':')[0]),
   );
+
+  const scoreFile = (f: StudioProject['nodes'][number]): number => {
+    const pathLow = f.path.toLowerCase();
+    let score =
+      (f.path === 'package.json' || f.path === 'requirements.txt' ? 10 : 0) +
+      (f.path === 'index.html' ? 8 : 0) +
+      (priorityPaths.has(f.path) ? 6 : 0);
+
+    if (hintKeywords.length > 0) {
+      const contentSample = (f.content || '').slice(0, 2500).toLowerCase();
+      for (const kw of hintKeywords) {
+        if (pathLow.includes(kw)) score += 14;
+        else if (contentSample.includes(kw)) score += 4;
+      }
+      if (/\b(?:css|style|color|theme|font|dark|light|responsive|layout)\b/i.test(promptHint || '') && /\.(?:css|scss)$/i.test(pathLow)) {
+        score += 12;
+      }
+      if (/\b(?:product|price|item|catalog|menu|shop|store|cart)\b/i.test(promptHint || '') && /(?:products\.json|cart|shop|store)/i.test(pathLow)) {
+        score += 12;
+      }
+      if (/\b(?:test|assert|unit)\b/i.test(promptHint || '') && /test/i.test(pathLow)) {
+        score += 12;
+      }
+    }
+    return score;
+  };
+
   const secondaryFiles = files
     .filter((f) => f.path !== activeFile?.path && !f.path.startsWith('dist/'))
-    .sort((a, b) => {
-      const aScore =
-        (a.path === 'package.json' || a.path === 'requirements.txt' ? 10 : 0) +
-        (a.path === 'index.html' ? 8 : 0) +
-        (priorityPaths.has(a.path) ? 6 : 0);
-      const bScore =
-        (b.path === 'package.json' || b.path === 'requirements.txt' ? 10 : 0) +
-        (b.path === 'index.html' ? 8 : 0) +
-        (priorityPaths.has(b.path) ? 6 : 0);
-      return bScore - aScore;
-    })
+    .sort((a, b) => scoreFile(b) - scoreFile(a))
     .slice(0, 6);
 
   for (const sf of secondaryFiles) {

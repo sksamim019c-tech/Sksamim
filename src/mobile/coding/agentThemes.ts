@@ -23,6 +23,12 @@ export interface AgentThemeSpec {
   diffRemoveBg: string;
   glowShadow: string;
   orbGradient: string;
+  bgHex: string;
+  headerHex: string;
+  codeBgHex: string;
+  borderHex: string;
+  textHex: string;
+  mutedHex: string;
 }
 
 export const AGENT_THEMES: AgentThemeSpec[] = [
@@ -49,6 +55,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/18 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(34, 211, 238, 0.34)',
     orbGradient: 'from-cyan-400 via-sky-500 to-blue-600',
+    bgHex: '#050811',
+    headerHex: 'rgba(7, 13, 26, 0.95)',
+    codeBgHex: '#04070f',
+    borderHex: 'rgba(34, 211, 238, 0.25)',
+    textHex: '#f1f5f9',
+    mutedHex: '#94a3b8',
   },
   {
     id: 'matrix-green',
@@ -73,6 +85,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/18 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(34, 197, 94, 0.34)',
     orbGradient: 'from-emerald-400 via-green-500 to-teal-600',
+    bgHex: '#020804',
+    headerHex: 'rgba(4, 17, 8, 0.95)',
+    codeBgHex: '#020703',
+    borderHex: 'rgba(34, 197, 94, 0.28)',
+    textHex: '#ecfdf5',
+    mutedHex: 'rgba(110, 231, 183, 0.7)',
   },
   {
     id: 'crimson-red',
@@ -97,6 +115,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/22 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(244, 63, 94, 0.35)',
     orbGradient: 'from-rose-400 via-red-500 to-orange-600',
+    bgHex: '#0b0406',
+    headerHex: 'rgba(20, 7, 11, 0.95)',
+    codeBgHex: '#080204',
+    borderHex: 'rgba(244, 63, 94, 0.28)',
+    textHex: '#fff1f2',
+    mutedHex: 'rgba(254, 205, 211, 0.65)',
   },
   {
     id: 'violet-pulse',
@@ -121,6 +145,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/18 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(168, 85, 247, 0.35)',
     orbGradient: 'from-fuchsia-400 via-purple-500 to-indigo-600',
+    bgHex: '#07040f',
+    headerHex: 'rgba(15, 8, 32, 0.95)',
+    codeBgHex: '#05030b',
+    borderHex: 'rgba(168, 85, 247, 0.28)',
+    textHex: '#faf5ff',
+    mutedHex: 'rgba(233, 213, 255, 0.68)',
   },
   {
     id: 'gold-black',
@@ -145,6 +175,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/18 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(245, 158, 11, 0.34)',
     orbGradient: 'from-amber-300 via-yellow-500 to-orange-600',
+    bgHex: '#070602',
+    headerHex: 'rgba(18, 14, 4, 0.95)',
+    codeBgHex: '#050401',
+    borderHex: 'rgba(245, 158, 11, 0.3)',
+    textHex: '#fffbeb',
+    mutedHex: 'rgba(253, 230, 138, 0.68)',
   },
   {
     id: 'ice-blue',
@@ -169,6 +205,12 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/18 border-l-2 border-rose-400',
     glowShadow: '0 0 22px rgba(96, 165, 250, 0.34)',
     orbGradient: 'from-sky-300 via-blue-500 to-indigo-600',
+    bgHex: '#040a14',
+    headerHex: 'rgba(8, 19, 38, 0.95)',
+    codeBgHex: '#030710',
+    borderHex: 'rgba(96, 165, 250, 0.28)',
+    textHex: '#f0f9ff',
+    mutedHex: 'rgba(186, 230, 253, 0.68)',
   },
   {
     id: 'light',
@@ -193,11 +235,31 @@ export const AGENT_THEMES: AgentThemeSpec[] = [
     diffRemoveBg: 'bg-rose-500/12 border-l-2 border-rose-600',
     glowShadow: '0 0 18px rgba(2, 132, 199, 0.20)',
     orbGradient: 'from-sky-400 via-blue-500 to-cyan-500',
+    bgHex: '#f8fafc',
+    headerHex: 'rgba(255, 255, 255, 0.95)',
+    codeBgHex: '#ffffff',
+    borderHex: '#e2e8f0',
+    textHex: '#0f172a',
+    mutedHex: '#64748b',
   },
 ];
 
 export function getAgentTheme(id?: AgentThemeId | null): AgentThemeSpec {
   return AGENT_THEMES.find((t) => t.id === id) || AGENT_THEMES[0];
+}
+
+export function getAgentCssVariables(theme: AgentThemeSpec): Record<string, string> {
+  return {
+    '--agent-bg': theme.bgHex,
+    '--agent-header': theme.headerHex,
+    '--agent-code-bg': theme.codeBgHex,
+    '--agent-border': theme.borderHex,
+    '--agent-text': theme.textHex,
+    '--agent-muted': theme.mutedHex,
+    '--agent-accent': theme.accentHex,
+    '--agent-cursor': theme.accentHex,
+    '--agent-orb': theme.swatchHex,
+  };
 }
 
 const AGENT_THEME_STORAGE_KEY = 'darkmask.agent.theme.v1';

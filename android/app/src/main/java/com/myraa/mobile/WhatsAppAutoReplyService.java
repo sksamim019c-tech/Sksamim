@@ -38,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -53,6 +54,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
   private static final String PREFS_NAME = AutoReplyBrain.PREFS_NAME;
   private static final String CHANNEL_ID = "myraa_autoreply";
   private static final int DAILY_DIGEST_NOTIF_ID = 7401;
+  private static final long BURST_DEBOUNCE_MS = 3500L;
 
   private static final class IncomingPayload {
     final String text;
@@ -106,11 +108,36 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     }
   }
 
+  private static final class PendingBurstTask {
+    final String senderKey;
+    final List<String> lines = new ArrayList<>();
+    ScheduledFuture<?> future;
+    String tagKey;
+    String pkg;
+    String sbnKey;
+    String senderDisplay;
+    long latestTimestamp;
+    boolean isGroup;
+    boolean ccMode;
+    boolean captureActive;
+    boolean autoSend;
+    boolean textEligibleForChat;
+    String finalSkipReason;
+    Notification.Action replyAction;
+    List<String> contextRoles;
+    List<String> contextTexts;
+    PendingBurstTask(String senderKey) {
+      this.senderKey = senderKey;
+    }
+  }
+
   public static volatile boolean listenerConnected;
 
   private static final Map<String, PendingDraftAction> PENDING_DRAFTS = new ConcurrentHashMap<>();
+  private final Map<String, PendingBurstTask> pendingBursts = new ConcurrentHashMap<>();
   private final ExecutorService executor = Executors.newFixedThreadPool(5);
   private final ScheduledExecutorService retryScheduler = Executors.newSingleThreadScheduledExecutor();
+  private final ScheduledExecutorService burstScheduler = Executors.newSingleThreadScheduledExecutor();
 
   private final BroadcastReceiver backlogScanReceiver = new BroadcastReceiver() {
     @Override
@@ -424,8 +451,8 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
 
     if (ccMode) {
       if ((isGroup && !allowGroups)
-          || AutoReplyBrain.isChatManuallyPaused(prefs, senderDisplay)
-          || !AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) {
+          || AutoReplyBrain.isChatManuallyPaused(this, prefs, senderDisplay)
+          || !AutoReplyBrain.isConversationAllowed(this, prefs, senderDisplay, conversationTitle)) {
         return;
       }
       if (AutoReplyBrain.wasMessageAlreadyReplied(prefs, tagKey, effectiveIncoming, payload.timestamp)
@@ -435,6 +462,16 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       if (!payload.contextRoles.isEmpty()) {
         AutoReplyBrain.syncExternalContextTurns(prefs, senderDisplay, isGroup, payload.contextRoles, payload.contextTexts);
       }
+      final String ccIncomingFinal = prependFlushedBurstText(senderKey, effectiveIncoming);
+      final long ccMsgTimestamp = payload.timestamp;
+      final String ccMediaDedup = payload.mediaDedupKey;
+      final boolean isAudioCc = payload.imageMimeType != null && payload.imageMimeType.toLowerCase(Locale.ROOT).startsWith("audio/");
+      if (!fromBacklog && !hasImage && !isAudioCc) {
+        debounceTextBurst(
+          prefs, senderKey, tagKey, pkg, sbn.getKey(), senderDisplay, effectiveIncoming, ccMsgTimestamp,
+          isGroup, true, captureActive, false, true, "", null, payload.contextRoles, payload.contextTexts);
+        return;
+      }
       final String pendingId = AutoReplyBrain.upsertIncomingMessage(
         this,
         prefs,
@@ -442,7 +479,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         pkg,
         senderDisplay,
         isGroup,
-        effectiveIncoming,
+        ccIncomingFinal,
         hasImage,
         "pending",
         null,
@@ -450,14 +487,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
           ? "CC mode active — open chat in WhatsApp to draft into compose box."
           : "CC mode active — preparing draft for WhatsApp compose box."
       );
-      final long ccMsgTimestamp = payload.timestamp;
-      final String ccMediaDedup = payload.mediaDedupKey;
       AutoReplyBrain.submitChatTask(senderKey, () -> {
         final AutoReplyBrain.ChatState ccState = AutoReplyBrain.acquireIncomingSlot(
-          prefs, tagKey, senderKey, effectiveIncoming, ccMsgTimestamp, false, ccMediaDedup);
+          prefs, tagKey, senderKey, ccIncomingFinal, ccMsgTimestamp, false, ccMediaDedup);
         if (ccState == null) return;
         processCcDraftInBackground(
-          prefs, ccState, pendingId, pkg, senderKey, senderDisplay, effectiveIncoming,
+          prefs, ccState, pendingId, pkg, senderKey, senderDisplay, ccIncomingFinal,
           ccMsgTimestamp, payload.imageBase64, payload.imageMimeType, payload.photoMeta, isGroup);
       });
       return;
@@ -472,9 +507,9 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       skipReason = paused ? "AI Max is currently paused globally." : "AI Max text auto-reply is turned off.";
     } else if (isGroup && !allowGroups) {
       skipReason = "Skipped group chat (Reply in groups is off).";
-    } else if (AutoReplyBrain.isChatManuallyPaused(prefs, senderDisplay)) {
+    } else if (AutoReplyBrain.isChatManuallyPaused(this, prefs, senderDisplay)) {
       skipReason = "AI Max manually paused for " + senderDisplay + ".";
-    } else if (!AutoReplyBrain.isConversationAllowed(prefs, senderDisplay, conversationTitle)) {
+    } else if (!AutoReplyBrain.isConversationAllowed(this, prefs, senderDisplay, conversationTitle)) {
       skipReason = "Skipped by conversation filter rules.";
     } else if (AutoReplyBrain.isUnknownContactBlocked(this, prefs, senderDisplay)) {
       skipReason = "Skipped unknown number by contact rule.";
@@ -501,17 +536,175 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     final String finalSkipReason = skipReason;
     final long msgTimestamp = payload.timestamp;
     final String mediaDedupKey = payload.mediaDedupKey;
+    final boolean isAudioNormal = payload.imageMimeType != null && payload.imageMimeType.toLowerCase(Locale.ROOT).startsWith("audio/");
 
+    // Coalesce rapid consecutive plain-text notifications (3.5s window) into one chronological burst reply.
+    if (!fromBacklog && !hasImage && !isAudioNormal && textEligibleForChat) {
+      debounceTextBurst(
+        prefs, senderKey, tagKey, pkg, sbnKey, senderDisplay, effectiveIncoming, msgTimestamp,
+        isGroup, false, captureActive, autoSend, textEligibleForChat, finalSkipReason, replyAction,
+        payload.contextRoles, payload.contextTexts);
+      return;
+    }
+
+    final String combinedIncoming = prependFlushedBurstText(senderKey, effectiveIncoming);
     AutoReplyBrain.submitChatTask(senderKey, () -> {
       final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(
-        prefs, tagKey, senderKey, effectiveIncoming, msgTimestamp, false, mediaDedupKey);
+        prefs, tagKey, senderKey, combinedIncoming, msgTimestamp, false, mediaDedupKey);
       if (state == null) return;
       processIncomingMessage(
-        prefs, state, pkg, sbnKey, senderDisplay, effectiveIncoming, msgTimestamp,
+        prefs, state, pkg, sbnKey, senderDisplay, combinedIncoming, msgTimestamp,
         payload.contextRoles, payload.contextTexts, payload.imageBase64, payload.imageMimeType,
         payload.photoMeta, payload.mediaErrorReason,
         isGroup, hasImage, replyAction, autoSend, textEligibleForChat, finalSkipReason);
     });
+  }
+
+  private void debounceTextBurst(
+      final SharedPreferences prefs,
+      final String senderKey,
+      String tagKey,
+      String pkg,
+      String sbnKey,
+      String senderDisplay,
+      String incomingLine,
+      long msgTimestamp,
+      boolean isGroup,
+      boolean ccMode,
+      boolean captureActive,
+      boolean autoSend,
+      boolean textEligibleForChat,
+      String finalSkipReason,
+      Notification.Action replyAction,
+      List<String> contextRoles,
+      List<String> contextTexts) {
+    final PendingBurstTask task;
+    synchronized (pendingBursts) {
+      PendingBurstTask existing = pendingBursts.get(senderKey);
+      if (existing == null) {
+        existing = new PendingBurstTask(senderKey);
+        pendingBursts.put(senderKey, existing);
+      } else if (existing.future != null) {
+        existing.future.cancel(false);
+      }
+      task = existing;
+      synchronized (task.lines) {
+        appendBurstLinesDeduped(task.lines, incomingLine);
+      }
+      task.tagKey = tagKey;
+      task.pkg = pkg;
+      task.sbnKey = sbnKey;
+      task.senderDisplay = senderDisplay;
+      if (msgTimestamp > 0L) task.latestTimestamp = msgTimestamp;
+      task.isGroup = isGroup;
+      task.ccMode = ccMode;
+      task.captureActive = captureActive;
+      task.autoSend = autoSend;
+      task.textEligibleForChat = textEligibleForChat;
+      task.finalSkipReason = finalSkipReason;
+      if (replyAction != null) task.replyAction = replyAction;
+      if (contextRoles != null && !contextRoles.isEmpty()) {
+        task.contextRoles = contextRoles;
+        task.contextTexts = contextTexts;
+      }
+      task.future = burstScheduler.schedule(() -> flushBurstTask(prefs, task), BURST_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+    }
+  }
+
+  private void flushBurstTask(final SharedPreferences prefs, final PendingBurstTask task) {
+    if (task == null) return;
+    synchronized (pendingBursts) {
+      if (pendingBursts.get(task.senderKey) != task) return;
+      pendingBursts.remove(task.senderKey);
+    }
+    final String combinedIncoming;
+    synchronized (task.lines) {
+      StringBuilder sb = new StringBuilder();
+      for (int i = 0; i < task.lines.size(); i++) {
+        String line = task.lines.get(i);
+        if (line == null || line.trim().isEmpty()) continue;
+        if (sb.length() > 0) sb.append("\n");
+        sb.append(line.trim());
+      }
+      combinedIncoming = sb.toString();
+    }
+    if (combinedIncoming.isEmpty()) return;
+    if (task.ccMode) {
+      final String pendingId = AutoReplyBrain.upsertIncomingMessage(
+        this,
+        prefs,
+        null,
+        task.pkg,
+        task.senderDisplay,
+        task.isGroup,
+        combinedIncoming,
+        false,
+        "pending",
+        null,
+        task.captureActive
+          ? "CC mode active — open chat in WhatsApp to draft into compose box."
+          : "CC mode active — preparing draft for WhatsApp compose box."
+      );
+      AutoReplyBrain.submitChatTask(task.senderKey, () -> {
+        final AutoReplyBrain.ChatState ccState = AutoReplyBrain.acquireIncomingSlot(
+          prefs, task.tagKey, task.senderKey, combinedIncoming, task.latestTimestamp, false, "");
+        if (ccState == null) return;
+        processCcDraftInBackground(
+          prefs, ccState, pendingId, task.pkg, task.senderKey, task.senderDisplay, combinedIncoming,
+          task.latestTimestamp, null, null, null, task.isGroup);
+      });
+    } else {
+      AutoReplyBrain.submitChatTask(task.senderKey, () -> {
+        final AutoReplyBrain.ChatState state = AutoReplyBrain.acquireIncomingSlot(
+          prefs, task.tagKey, task.senderKey, combinedIncoming, task.latestTimestamp, false, "");
+        if (state == null) return;
+        processIncomingMessage(
+          prefs, state, task.pkg, task.sbnKey, task.senderDisplay, combinedIncoming, task.latestTimestamp,
+          task.contextRoles, task.contextTexts, null, null, null, "",
+          task.isGroup, false, task.replyAction, task.autoSend, task.textEligibleForChat, task.finalSkipReason);
+      });
+    }
+  }
+
+  private String prependFlushedBurstText(String senderKey, String incomingText) {
+    PendingBurstTask existing;
+    synchronized (pendingBursts) {
+      existing = pendingBursts.remove(senderKey);
+    }
+    if (existing == null) return incomingText;
+    if (existing.future != null) existing.future.cancel(false);
+    synchronized (existing.lines) {
+      appendBurstLinesDeduped(existing.lines, incomingText);
+      StringBuilder sb = new StringBuilder();
+      for (int i = 0; i < existing.lines.size(); i++) {
+        String l = existing.lines.get(i);
+        if (l == null || l.trim().isEmpty()) continue;
+        if (sb.length() > 0) sb.append("\n");
+        sb.append(l.trim());
+      }
+      return sb.length() > 0 ? sb.toString() : incomingText;
+    }
+  }
+
+  private static void appendBurstLinesDeduped(List<String> acc, String rawIncoming) {
+    if (rawIncoming == null) return;
+    String[] parts = rawIncoming.split("\\r?\\n");
+    for (int i = 0; i < parts.length; i++) {
+      String line = parts[i] == null ? "" : parts[i].trim();
+      if (line.isEmpty()) continue;
+      String normLine = AutoReplyBrain.normalizeForDedup(line);
+      boolean alreadyNearTail = false;
+      int start = Math.max(0, acc.size() - 6);
+      for (int k = start; k < acc.size(); k++) {
+        if (normLine.equals(AutoReplyBrain.normalizeForDedup(acc.get(k)))) {
+          alreadyNearTail = true;
+          break;
+        }
+      }
+      if (!alreadyNearTail) {
+        acc.add(line);
+      }
+    }
   }
 
   private void processIncomingMessage(
@@ -621,19 +814,50 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
         }
 
         String photoNote = photoMeta != null ? photoMeta.formatLogNote() : "";
+        java.io.File directVideoFile = state.lastVideoFile;
+        if (directVideoFile != null && directVideoFile.exists()) {
+          if (shouldAutoSend && !AutoReplyBrain.isCcDraftModeEnabled(prefs)) {
+            String videoLogNote = AutoReplyBrain.appendStateLogNotes("", state);
+            WhatsAppDirectReplyService.armPendingVideoAutoSend(
+              this, prefs, pkg, sender, directVideoFile, replyText, incomingText, incomingId, videoLogNote);
+            if (WhatsAppDirectReplyService.launchWhatsAppVideoShareIntent(this, pkg, sender, directVideoFile, replyText)) {
+              AutoReplyBrain.updateIncomingTextResult(
+                this, prefs, incomingId, "prepared", replyText,
+                videoLogNote.isEmpty() ? "Sharing MP4 clip to WhatsApp…" : videoLogNote);
+              completed = true;
+              return;
+            }
+            // Fallback to link/caption text if direct share intent could not open WhatsApp
+            try { directVideoFile.delete(); } catch (Exception ignored) {}
+            if (state.lastVideoFallbackUrl != null && !state.lastVideoFallbackUrl.isEmpty() && !replyText.contains("http")) {
+              replyText = replyText + " " + state.lastVideoFallbackUrl;
+            }
+          } else {
+            try { directVideoFile.delete(); } catch (Exception ignored) {}
+            if (state.lastVideoFallbackUrl != null && !state.lastVideoFallbackUrl.isEmpty() && !replyText.contains("http")) {
+              replyText = replyText + " " + state.lastVideoFallbackUrl;
+            }
+          }
+        }
         if (shouldAutoSend && replyAction != null && replyAction.getRemoteInputs() != null && replyAction.actionIntent != null) {
           if (!holdSent[0]) {
             long typingDelay = AutoReplyBrain.computeTypingDelayMs(replyText);
             try { Thread.sleep(typingDelay); } catch (InterruptedException ignored) {}
           }
           if (sendInlineReply(replyAction, sbnKey, replyText)) {
-            String note = photoNote.isEmpty() ? "Auto-sent via WhatsApp notification reply." : photoNote;
+            String note = AutoReplyBrain.appendStateLogNotes(
+              photoNote.isEmpty() ? "Auto-sent via WhatsApp notification reply." : photoNote,
+              state
+            );
             AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "sent", note);
             AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "sent", replyText, note);
           } else {
-            String note = photoNote.isEmpty()
-              ? "WhatsApp inline reply expired; tap Approve & Send or open chat."
-              : (photoNote + " — WhatsApp inline reply expired; tap Approve & Send.");
+            String note = AutoReplyBrain.appendStateLogNotes(
+              photoNote.isEmpty()
+                ? "WhatsApp inline reply expired; tap Approve & Send or open chat."
+                : (photoNote + " — WhatsApp inline reply expired; tap Approve & Send."),
+              state
+            );
             storePendingDraftAndNotify(prefs, incomingId, replyAction, sbnKey, pkg, sender, incomingText, replyText, note);
           }
         } else {
@@ -643,6 +867,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
               ? "WhatsApp did not expose an inline reply action; reply prepared for review."
               : "Auto-send is off; draft prepared for 1-tap approval.");
           if (!photoNote.isEmpty()) reason = photoNote + " — " + reason;
+          reason = AutoReplyBrain.appendStateLogNotes(reason, state);
           storePendingDraftAndNotify(prefs, incomingId, replyAction, sbnKey, pkg, sender, incomingText, replyText, reason);
         }
         if (AutoReplyBrain.isDailyDigestEnabled(prefs)) {
@@ -700,9 +925,12 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
       // CC NEVER auto-sends in background; save draft so opening the chat fills the WhatsApp box immediately.
       AutoReplyBrain.savePendingCcDraft(this, prefs, senderKey, sender, incomingText, replyText, incomingId);
       String photoNote = photoMeta != null ? photoMeta.formatLogNote() : "";
-      String note = photoNote.isEmpty()
-        ? "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
-        : ("CC Draft Mode active (" + photoNote + ") — open chat in WhatsApp to draft into compose box.");
+      String note = AutoReplyBrain.appendStateLogNotes(
+        photoNote.isEmpty()
+          ? "CC Draft Mode active — open chat in WhatsApp to draft into compose box."
+          : ("CC Draft Mode active (" + photoNote + ") — open chat in WhatsApp to draft into compose box."),
+        state
+      );
       AutoReplyBrain.recordEvent(this, prefs, sender, incomingText, replyText, "prepared", note);
       AutoReplyBrain.updateIncomingTextResult(this, prefs, incomingId, "prepared", replyText, note);
       completed = true;
@@ -1207,6 +1435,7 @@ public final class WhatsAppAutoReplyService extends NotificationListenerService 
     } catch (Exception ignored) {}
     notifyStateChanged();
     retryScheduler.shutdownNow();
+    burstScheduler.shutdownNow();
     executor.shutdownNow();
     super.onDestroy();
   }

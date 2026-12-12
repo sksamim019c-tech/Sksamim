@@ -620,12 +620,21 @@ html.dark, html.dark body, html.dark #root {
 
 [data-agent-paused="true"] .agent-scan-sweep,
 [data-agent-paused="true"] .agent-orb-swirl,
+[data-agent-paused="true"] .agent-orb-done-burst,
+[data-agent-paused="true"] .agent-line-flash-overlay,
 [data-agent-paused="true"] .agent-step-chip-active,
 [data-agent-paused="true"] .cyber-progress-indeterminate,
 [data-agent-eco="true"] .agent-scan-sweep,
-[data-agent-eco="true"] .agent-step-chip-active {
+[data-agent-eco="true"] .agent-orb-swirl,
+[data-agent-eco="true"] .agent-orb-done-burst,
+[data-agent-eco="true"] .agent-line-flash-overlay,
+[data-agent-eco="true"] .agent-step-chip-active,
+[data-agent-eco="true"] .cyber-progress-indeterminate,
+[data-agent-eco="true"] .animate-pulse,
+[data-agent-eco="true"] .cyber-wave-bar {
   animation-play-state: paused !important;
   animation: none !important;
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

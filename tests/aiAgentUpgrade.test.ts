@@ -111,7 +111,7 @@ test('3. Multi-photo upload classifies Logo vs Product and supports Unsplash/Pex
   assert.equal(promptRequestsMediaAssets('put sample products on the page'), true);
   assert.match(aiProtocolSource, /hasStudioApiKey\('pixabay'\)/);
   assert.match(aiProtocolSource, /pixabay\.com\/api/);
-  assert.match(mainActivityJava, /"pixabay"\.equals\(service\) && targetUrlRaw\.contains\("\{\{API_KEY\}\}"\)/);
+  assert.match(mainActivityJava, /"pixabay"\.equals\(service\)[\s\S]{0,120}targetUrlRaw\.contains\("\{\{API_KEY\}\}"\)/);
 
   // Prompt instructs logo placement (header, favicon, footer, loading) + palette + design quality + CTA vs inspiration links
   assert.match(serverSource, /header navbar.*rel=\\"icon\\".*footer.*loading screen\/splash/);

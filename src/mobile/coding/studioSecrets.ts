@@ -65,6 +65,22 @@ export const PROVIDER_API_KEYS_CATALOG: ProviderApiKeyCatalogEntry[] = [
     stepsHint: '1. Sign in  2. Create key  3. Copy it',
     placeholder: 'Paste Pixabay API key...',
   },
+  {
+    id: 'giphy',
+    name: 'GIPHY API key',
+    description: 'Instant funny & reaction MP4 clips for WhatsApp auto-replies.',
+    getKeyUrl: 'https://developers.giphy.com/dashboard/',
+    stepsHint: '1. Sign in  2. Create API app  3. Copy key',
+    placeholder: 'Paste GIPHY API key...',
+  },
+  {
+    id: 'tenor',
+    name: 'Tenor API key',
+    description: 'Backup MP4 meme & reaction clip search for WhatsApp auto-replies.',
+    getKeyUrl: 'https://developers.google.com/tenor/guides/quickstart',
+    stepsHint: '1. Sign in  2. Get Tenor key  3. Copy it',
+    placeholder: 'AIza...',
+  },
 ];
 
 export interface StudioApiKeyRequirement {
@@ -118,6 +134,20 @@ const KNOWN_SERVICE_SPECS: Record<string, Omit<StudioApiKeyRequirement, 'reason'
     headerName: 'X-Pixabay-Key',
     headerPrefix: '',
     placeholder: 'Paste Pixabay API Key...',
+  },
+  giphy: {
+    service: 'giphy',
+    label: 'GIPHY API Key',
+    headerName: 'X-Giphy-Key',
+    headerPrefix: '',
+    placeholder: 'Paste GIPHY API key...',
+  },
+  tenor: {
+    service: 'tenor',
+    label: 'Tenor API Key',
+    headerName: 'X-Tenor-Key',
+    headerPrefix: '',
+    placeholder: 'AIza...',
   },
   stripe: {
     service: 'stripe',
@@ -185,6 +215,8 @@ export function createEmptyProviderKeysMap(): ProviderApiKeyStatesMap {
     unsplash: emptyProviderKeyState(),
     pexels: emptyProviderKeyState(),
     pixabay: emptyProviderKeyState(),
+    giphy: emptyProviderKeyState(),
+    tenor: emptyProviderKeyState(),
   };
 }
 

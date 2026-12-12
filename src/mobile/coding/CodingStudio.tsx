@@ -83,7 +83,10 @@ import {
 } from './codingModeRouter';
 import { CodeEditorPane, type StreamingEditorFile } from './CodeEditorPane';
 import { CodingAssistantPane } from './CodingAssistantPane';
-import { saveAttachedPhotosAsProjectWebpAssets } from './imageTools';
+import {
+  compressPickedImageInBackground,
+  saveAttachedPhotosAsProjectWebpAssets,
+} from './imageTools';
 import {
   loadOnDeviceSpeakerProfile,
   type OnDeviceSpeakerProfile,
@@ -271,30 +274,25 @@ function mapToolAliasToEnvKey(pkgName: string): { key: string; verifyCmd: string
   return null;
 }
 
-function readImageFileToReferenceItem(file: File): Promise<ReferenceImageItem | null> {
-  return new Promise((resolve) => {
-    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type) || file.size > 8 * 1024 * 1024) {
-      resolve(null);
-      return;
+async function readImageFileToReferenceItem(file: File): Promise<ReferenceImageItem | null> {
+  if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type) || file.size > 20 * 1024 * 1024) {
+    return null;
+  }
+  try {
+    const compressed = await compressPickedImageInBackground(file, 1600, 0.85);
+    if (!compressed.dataUrl.startsWith('data:image/')) {
+      return null;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl.startsWith('data:image/')) {
-        resolve(null);
-        return;
-      }
-      resolve({
-        id: makeNodeId(),
-        name: file.name || 'reference.png',
-        mimeType: file.type || 'image/png',
-        dataUrl,
-        addedAt: Date.now(),
-      });
+    return {
+      id: makeNodeId(),
+      name: file.name || 'reference.png',
+      mimeType: compressed.mimeType || file.type || 'image/jpeg',
+      dataUrl: compressed.dataUrl,
+      addedAt: Date.now(),
     };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
+  } catch {
+    return null;
+  }
 }
 
 export const CodingStudio: React.FC<CodingStudioProps> = ({
@@ -498,8 +496,17 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
   const lastConsumedPromptIdRef = useRef<string | null>(null);
   const latestStreamTextRef = useRef('');
   const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingTargetRef = useRef<{ path: string; language: StreamingEditorFile['language']; fullContent: string } | null>(null);
+  const typingDisplayedLenRef = useRef(0);
+  const typingPathRef = useRef('');
+  const typingRafRef = useRef<number | null>(null);
+  const typingVoiceHoldRef = useRef(false);
+  const typingClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const executeRawTerminalCommandRef = useRef<((cmd: string, targetSessionId?: string) => Promise<boolean>) | null>(null);
   const lastStableProjectIssuesRef = useRef(0);
+  const lastAutoFixedConsoleSigRef = useRef('');
+  const pendingRuntimeErrorsRef = useRef<string[]>([]);
+  const runtimeErrorBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const triggerLightHaptic = useCallback(() => {
     try {
@@ -665,7 +672,11 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
     () => runtimeLogs.some((l) => l.level === 'error'),
     [runtimeLogs],
   );
-  const hasAnyStudioError = totalProjectIssues > 0 || hasTerminalError || hasRuntimeError;
+  const hasAnyStudioError =
+    totalProjectIssues > 0 ||
+    hasTerminalError ||
+    hasRuntimeError ||
+    agentTestState.status === 'failing';
 
   // Call duration timer
   useEffect(() => {
@@ -1063,6 +1074,15 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
           setPreviewRefreshNonce((n) => n + 1);
           setShowPreviewSplitDesktop(true);
           triggerLightHaptic();
+          const writtenNode = nextProj.nodes.find((n) => n.kind === 'file' && n.path === opSummary.detail);
+          if (writtenNode && !isBinaryImageAssetPath(writtenNode.path)) {
+            typingVoiceHoldRef.current = true;
+            startOrFeedLiveTypingRef.current(
+              writtenNode.path,
+              writtenNode.language || 'text',
+              writtenNode.content || '',
+            );
+          }
         }
       }
     },
@@ -1265,10 +1285,111 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       clearTimeout(streamFlushTimerRef.current);
       streamFlushTimerRef.current = null;
     }
+    if (typingClearTimerRef.current) {
+      clearTimeout(typingClearTimerRef.current);
+      typingClearTimerRef.current = null;
+    }
+    if (typingRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(typingRafRef.current);
+      typingRafRef.current = null;
+    }
+    typingTargetRef.current = null;
+    typingDisplayedLenRef.current = 0;
+    typingPathRef.current = '';
+    typingVoiceHoldRef.current = false;
     latestStreamTextRef.current = '';
     setStreamingEditorFile(null);
     setStreamingCompletedPaths([]);
   }, []);
+
+  const startOrFeedLiveTyping = useCallback(
+    (targetPath: string, language: StreamingEditorFile['language'], fullContent: string) => {
+      if (typingClearTimerRef.current) {
+        clearTimeout(typingClearTimerRef.current);
+        typingClearTimerRef.current = null;
+      }
+      if (typingPathRef.current !== targetPath) {
+        typingPathRef.current = targetPath;
+        typingDisplayedLenRef.current = 0;
+      } else if (fullContent.length < typingDisplayedLenRef.current) {
+        typingDisplayedLenRef.current = Math.max(0, fullContent.length);
+      }
+      typingTargetRef.current = { path: targetPath, language, fullContent };
+
+      if (typeof requestAnimationFrame !== 'function') {
+        typingDisplayedLenRef.current = fullContent.length;
+        setStreamingEditorFile({
+          path: targetPath,
+          language,
+          content: fullContent,
+          lineCount: fullContent.split('\n').length,
+        });
+        return;
+      }
+
+      if (typingRafRef.current !== null) return;
+
+      const stepFrame = () => {
+        const target = typingTargetRef.current;
+        if (!target) {
+          typingRafRef.current = null;
+          return;
+        }
+        const totalLen = target.fullContent.length;
+        const curLen = typingDisplayedLenRef.current;
+        const remaining = totalLen - curLen;
+        if (remaining <= 0) {
+          typingRafRef.current = null;
+          setStreamingEditorFile({
+            path: target.path,
+            language: target.language,
+            content: target.fullContent,
+            lineCount: target.fullContent.split('\n').length,
+          });
+          if (typingVoiceHoldRef.current) {
+            typingVoiceHoldRef.current = false;
+            typingClearTimerRef.current = setTimeout(() => {
+              typingClearTimerRef.current = null;
+              setStreamingEditorFile(null);
+            }, 320);
+          }
+          return;
+        }
+
+        const step = ecoMode
+          ? Math.max(48, Math.ceil(remaining / 2))
+          : Math.max(3, Math.min(28, Math.ceil(remaining / 8)));
+        const nextLen = Math.min(totalLen, curLen + step);
+        typingDisplayedLenRef.current = nextLen;
+        const slice = target.fullContent.slice(0, nextLen);
+        setStreamingEditorFile({
+          path: target.path,
+          language: target.language,
+          content: slice,
+          lineCount: slice.split('\n').length,
+        });
+
+        if (nextLen < totalLen) {
+          typingRafRef.current = requestAnimationFrame(stepFrame);
+        } else {
+          typingRafRef.current = null;
+          if (typingVoiceHoldRef.current) {
+            typingVoiceHoldRef.current = false;
+            typingClearTimerRef.current = setTimeout(() => {
+              typingClearTimerRef.current = null;
+              setStreamingEditorFile(null);
+            }, 320);
+          }
+        }
+      };
+
+      typingRafRef.current = requestAnimationFrame(stepFrame);
+    },
+    [ecoMode],
+  );
+
+  const startOrFeedLiveTypingRef = useRef(startOrFeedLiveTyping);
+  startOrFeedLiveTypingRef.current = startOrFeedLiveTyping;
 
   const flushStreamToEditor = useCallback(
     (partialText: string) => {
@@ -1291,12 +1412,12 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
             prev[targetPath] !== undefined ? prev : { ...prev, [targetPath]: existingNode.content || '' },
           );
         }
-        setStreamingEditorFile({
-          path: targetPath,
-          language: progress.activeFile.language,
-          content: progress.activeFile.content,
-          lineCount,
-        });
+        typingVoiceHoldRef.current = false;
+        startOrFeedLiveTyping(
+          targetPath,
+          progress.activeFile.language,
+          progress.activeFile.content,
+        );
         setAgentStatusLine(`Writing ${targetPath}`);
         advanceAgentStep(
           'writing',
@@ -1330,7 +1451,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         setAgentStatusLine('Planning');
       }
     },
-    [advanceAgentStep, updateProject],
+    [advanceAgentStep, startOrFeedLiveTyping, updateProject],
   );
 
   const scheduleStreamFlush = useCallback(
@@ -1340,7 +1461,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
       streamFlushTimerRef.current = setTimeout(() => {
         streamFlushTimerRef.current = null;
         flushStreamToEditor(latestStreamTextRef.current);
-      }, 40);
+      }, 36);
     },
     [flushStreamToEditor],
   );
@@ -1709,6 +1830,8 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
       if (!isAutoFixPass) {
         autoFixAttemptCountRef.current = 0;
+        lastAutoFixedConsoleSigRef.current = '';
+        pendingRuntimeErrorsRef.current = [];
         setAgentHasActivity(true);
         setAgentFileBeforeEditMap({});
         setAgentTestState({ status: 'idle' });
@@ -1946,6 +2069,7 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         selectedCode,
         activeTermuxSession.entries.slice(-8).map((e) => e.text),
         runtimeLogsRef.current.map((l) => `[${l.level}] ${l.text}`),
+        prompt,
       );
 
       if (bridge?.codingChat) {
@@ -3866,7 +3990,45 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
 
   const handleConsoleEvent = useCallback((entry: PreviewConsoleLine) => {
     setRuntimeLogs((prev) => [...prev.slice(-49), entry]);
-  }, []);
+    if (entry.level === 'error' && entry.text?.trim()) {
+      const cleanErr = entry.text.trim().slice(0, 320);
+      if (!pendingRuntimeErrorsRef.current.includes(cleanErr)) {
+        pendingRuntimeErrorsRef.current = [...pendingRuntimeErrorsRef.current, cleanErr].slice(-4);
+      }
+      if (runtimeErrorBatchTimerRef.current) {
+        clearTimeout(runtimeErrorBatchTimerRef.current);
+      }
+      runtimeErrorBatchTimerRef.current = setTimeout(() => {
+        runtimeErrorBatchTimerRef.current = null;
+        if (aiBusy || autoFixAttemptCountRef.current >= MAX_AUTO_FIX_ATTEMPTS) return;
+        const collected = pendingRuntimeErrorsRef.current;
+        pendingRuntimeErrorsRef.current = [];
+        if (!collected.length) return;
+        const sig = collected.join(' | ').slice(0, 220);
+        if (sig === lastAutoFixedConsoleSigRef.current) return;
+        lastAutoFixedConsoleSigRef.current = sig;
+        autoFixAttemptCountRef.current += 1;
+        const attemptNum = autoFixAttemptCountRef.current;
+        setAgentStatusLine('Fixing');
+        setAgentTestState({
+          status: 'fixing',
+          detail: `Preview error (${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS}): ${collected[0].slice(0, 64)}`,
+        });
+        advanceAgentStep(
+          'fixing',
+          `Fixing (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS})`,
+          'running',
+          collected[0].slice(0, 80),
+        );
+        appendStudioLog('warning', `Auto-fixing Preview runtime error (${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS}): ${collected[0]}`, 'Fixing');
+        void sendPromptRef.current(
+          `Fix these live Preview runtime error(s) immediately (attempt ${attemptNum}/${MAX_AUTO_FIX_ATTEMPTS}) and return complete corrected FILE: blocks:\n${collected.join('\n')}`,
+          'text',
+          true,
+        );
+      }, 420);
+    }
+  }, [advanceAgentStep, aiBusy, appendStudioLog]);
 
   const handleClearConsole = useCallback(() => {
     setRuntimeLogs([]);
@@ -4724,8 +4886,10 @@ export const CodingStudio: React.FC<CodingStudioProps> = ({
         </div>
       </header>
 
-      {/* Persistent Active Voice Call Strip when user switches to Code / Preview / Debugger */}
-      {callState !== 'disconnected' && activeSection !== 'voice-call' && (
+      {/* Persistent Active Voice Call Strip when user switches away from AI Agent to Code / Preview / Debugger */}
+      {callState !== 'disconnected' &&
+        activeSection !== 'voice-call' &&
+        !(activeSection === 'ide' && mobilePane === 'agent') && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs font-sans shrink-0 ${
             callState === 'connecting'

@@ -446,6 +446,7 @@ export function MobileSettingsPanel({
   const [overrideCategoryDraft, setOverrideCategoryDraft] = useState('');
   const [overrideDraftMode, setOverrideDraftMode] = useState(false);
   const [overridePauseMode, setOverridePauseMode] = useState(false);
+  const [customStyleDraft, setCustomStyleDraft] = useState(autoReplyState.personalityCustomPrompt || '');
   const [tplKeywordsDraft, setTplKeywordsDraft] = useState('');
   const [tplReplyDraft, setTplReplyDraft] = useState('');
   const [testingVoice, setTestingVoice] = useState(false);
@@ -569,6 +570,10 @@ export function MobileSettingsPanel({
   useEffect(() => {
     setContactsDraft((autoReplyState.selectedConversations || []).join(', '));
   }, [autoReplyState.selectedConversations]);
+
+  useEffect(() => {
+    setCustomStyleDraft(autoReplyState.personalityCustomPrompt || '');
+  }, [autoReplyState.personalityCustomPrompt]);
 
   useEffect(() => {
     if (section !== 'voice' || !navigator.mediaDevices?.enumerateDevices) return;
@@ -1021,6 +1026,30 @@ export function MobileSettingsPanel({
                         );
                       })}
                     </div>
+                    {normalizePersonalityMode(nativeState.personalityMode) === 'custom' && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={customStyleDraft}
+                          onChange={(e) => setCustomStyleDraft(e.target.value)}
+                          placeholder="Write your own style (e.g. Reply like an elder brother, calm and short)"
+                          className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConfigureAutoReply({
+                              personalityMode: 'custom',
+                              personalityCustomPrompt: customStyleDraft.trim(),
+                            });
+                            setActionHint('Custom style saved.');
+                          }}
+                          className="min-h-[36px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                        >
+                          Save Style
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <Row
                     label="Proactive speech"
@@ -2061,6 +2090,10 @@ export function MobileSettingsPanel({
                                 { id: 'funny', label: 'Funny' },
                                 { id: 'roast', label: 'Roast' },
                                 { id: 'professional', label: 'Professional' },
+                                { id: 'family', label: 'Family' },
+                                { id: 'girlfriend', label: 'Girlfriend' },
+                                { id: 'boyfriend', label: 'Boyfriend' },
+                                { id: 'custom', label: 'Custom' },
                               ] as { id: WhatsAppToneStyle; label: string }[]
                             ).map((mode) => {
                               const active = currentTone === mode.id;
@@ -2072,15 +2105,7 @@ export function MobileSettingsPanel({
                                   aria-checked={active}
                                   onClick={() => {
                                     onConfigureAutoReply({ personalityMode: mode.id });
-                                    if (
-                                      mode.id === 'normal' ||
-                                      mode.id === 'friendly' ||
-                                      mode.id === 'funny' ||
-                                      mode.id === 'roast' ||
-                                      mode.id === 'professional'
-                                    ) {
-                                      patchNative({ personalityMode: mode.id });
-                                    }
+                                    patchNative({ personalityMode: normalizePersonalityMode(mode.id) as PersonalityMode });
                                     setActionHint(`Tone style updated to ${mode.label}.`);
                                   }}
                                   className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-medium transition cursor-pointer ${
@@ -2094,6 +2119,31 @@ export function MobileSettingsPanel({
                               );
                             })}
                           </div>
+                          {currentTone === 'custom' && (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <input
+                                type="text"
+                                aria-label="Write your own style"
+                                value={customStyleDraft}
+                                onChange={(e) => setCustomStyleDraft(e.target.value)}
+                                placeholder="Write your own style (e.g. Short, witty, polite with elders)"
+                                className="min-w-0 flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-cyan-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onConfigureAutoReply({
+                                    personalityMode: 'custom',
+                                    personalityCustomPrompt: customStyleDraft.trim(),
+                                  });
+                                  setActionHint('Custom style saved.');
+                                }}
+                                className="min-h-[38px] rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 text-xs font-medium text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                              >
+                                Save Style
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Reply length (short | match | detailed) */}
@@ -2531,7 +2581,7 @@ export function MobileSettingsPanel({
                                     type="text"
                                     value={overrideCategoryDraft}
                                     onChange={(e) => setOverrideCategoryDraft(e.target.value)}
-                                    placeholder="Group tag (Family / Client / Friend)"
+                                    placeholder="Group tag (Family / Girlfriend / Boyfriend / Work / Client / Friend)"
                                     className="h-9 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/30 px-3 text-xs text-slate-900 dark:text-white"
                                   />
                                 </div>

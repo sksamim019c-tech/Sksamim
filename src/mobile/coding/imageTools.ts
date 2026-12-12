@@ -220,6 +220,93 @@ function renderDataUrlScaledWebp(
 }
 
 /**
+ * Compresses user-picked image files off the immediate interaction turn (~1600px longest side)
+ * so high-megapixel camera photos stay crisp while uploading and storing fast.
+ */
+export async function compressPickedImageInBackground(
+  source: File | string,
+  maxDimension = 1600,
+  quality = 0.85,
+): Promise<{ dataUrl: string; mimeType: string; width: number; height: number }> {
+  await new Promise<void>((resolve) => {
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+  const srcDataUrl =
+    typeof source === 'string' ? source : await readBlobAsDataUrl(source);
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return {
+      dataUrl: srcDataUrl,
+      mimeType: typeof source === 'string' ? 'image/jpeg' : source.type || 'image/jpeg',
+      width: maxDimension,
+      height: Math.round(maxDimension * 0.75),
+    };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const natW = img.naturalWidth || maxDimension;
+        const natH = img.naturalHeight || maxDimension;
+        const longest = Math.max(natW, natH);
+        const scale = longest > maxDimension ? maxDimension / longest : 1;
+        const targetW = Math.max(1, Math.round(natW * scale));
+        const targetH = Math.max(1, Math.round(natH * scale));
+        if (scale >= 1 && srcDataUrl.length < 480_000) {
+          resolve({
+            dataUrl: srcDataUrl,
+            mimeType: typeof source === 'string' ? 'image/jpeg' : source.type || 'image/jpeg',
+            width: natW,
+            height: natH,
+          });
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({
+            dataUrl: srcDataUrl,
+            mimeType: typeof source === 'string' ? 'image/jpeg' : source.type || 'image/jpeg',
+            width: natW,
+            height: natH,
+          });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({
+          dataUrl: jpegUrl.startsWith('data:image/') ? jpegUrl : srcDataUrl,
+          mimeType: 'image/jpeg',
+          width: targetW,
+          height: targetH,
+        });
+      } catch {
+        resolve({
+          dataUrl: srcDataUrl,
+          mimeType: typeof source === 'string' ? 'image/jpeg' : source.type || 'image/jpeg',
+          width: maxDimension,
+          height: Math.round(maxDimension * 0.75),
+        });
+      }
+    };
+    img.onerror = () => {
+      resolve({
+        dataUrl: srcDataUrl,
+        mimeType: typeof source === 'string' ? 'image/jpeg' : source.type || 'image/jpeg',
+        width: maxDimension,
+        height: Math.round(maxDimension * 0.75),
+      });
+    };
+    img.src = srcDataUrl;
+  });
+}
+
+/**
  * Resizes and compresses a user photo or base64 image into WebP at responsive
  * sizes (`1200px` main + `640px` small) with clean `assets/<slug>.webp` paths.
  */

@@ -27,6 +27,9 @@ export const ALLOWED_EXTERNAL_HOSTS = new Set([
   'www.pexels.com',
   'pixabay.com',
   'www.pixabay.com',
+  'developers.giphy.com',
+  'giphy.com',
+  'developers.google.com',
 ]);
 
 export function isValidWhatsAppChannelUrl(raw: string): boolean {

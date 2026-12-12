@@ -26,6 +26,8 @@ public final class KeyVault {
   public static final String SERVICE_UNSPLASH = "unsplash";
   public static final String SERVICE_PEXELS = "pexels";
   public static final String SERVICE_PIXABAY = "pixabay";
+  public static final String SERVICE_GIPHY = "giphy";
+  public static final String SERVICE_TENOR = "tenor";
 
   private static final String KEY_ALIAS = "myraa.mobile.gemini.v1";
   private static final String STUDIO_KEY_ALIAS = "myraa.mobile.studio.secrets.v1";

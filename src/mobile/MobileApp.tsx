@@ -199,6 +199,7 @@ const DEFAULT_AUTOREPLY_STATE: WhatsAppAutoReplyState = {
   duplicateProtectionEnabled: true,
   replySpeed: 'instant',
   personalityMode: 'mirror',
+  personalityCustomPrompt: '',
   replyLength: 'match',
   humorLevel: 'light',
   languageAutoDetect: true,
@@ -2782,6 +2783,7 @@ export default function MobileApp() {
           aiMaxToggle === true ? true : (patch.dailyDigestEnabled ?? prev.dailyDigestEnabled ?? true),
         replySpeed: aiMaxToggle === true ? (patch.replySpeed ?? prev.replySpeed ?? 'instant') : (patch.replySpeed ?? prev.replySpeed ?? 'instant'),
         personalityMode: patch.personalityMode ?? prev.personalityMode ?? 'mirror',
+        personalityCustomPrompt: patch.personalityCustomPrompt ?? prev.personalityCustomPrompt ?? '',
         replyLength: patch.replyLength ?? prev.replyLength ?? 'match',
         humorLevel: patch.humorLevel ?? prev.humorLevel ?? 'light',
         schedule: patch.schedule ?? prev.schedule ?? DEFAULT_AUTOREPLY_STATE.schedule,
@@ -2817,6 +2819,9 @@ export default function MobileApp() {
         if (typeof patch.pauseMinutes === 'number') nativePayload.pauseMinutes = patch.pauseMinutes;
         if (patch.ruleMode !== undefined) nativePayload.ruleMode = patch.ruleMode;
         if (patch.personalityMode !== undefined) nativePayload.personalityMode = patch.personalityMode;
+        if (patch.personalityCustomPrompt !== undefined) {
+          nativePayload.personalityCustomPrompt = patch.personalityCustomPrompt;
+        }
         if (patch.replyLength !== undefined) nativePayload.replyLength = patch.replyLength;
         if (patch.humorLevel !== undefined) nativePayload.humorLevel = patch.humorLevel;
         if (patch.selectedConversations !== undefined) {
